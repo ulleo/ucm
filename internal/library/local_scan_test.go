@@ -290,6 +290,10 @@ func TestLocalCaseOnlyRenameKeepsIdentity(t *testing.T) {
 		}
 		return
 	}
+	src.Rules = []local.Rule{{Path: "Book", Merge: true}}
+	if _, err := s.SaveLocalSource(src); err == nil {
+		t.Fatal("通过旧大小写规则合并了已导入作品")
+	}
 	if err := os.Rename(next, old); err != nil {
 		t.Fatal(err)
 	}
@@ -301,6 +305,29 @@ func TestLocalCaseOnlyRenameKeepsIdentity(t *testing.T) {
 	applyLocal(t, s, src, p, library.LocalChoice{Path: "Book", Action: "replace", GID: gid})
 	if d, err := s.Detail(gid); err != nil || d.SourcePath != old || d.Title != "Book" {
 		t.Fatal(d, err)
+	}
+}
+
+func TestLocalCaseOnlyRenamePreservesMergedChapters(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: "Book", Merge: true, Artist: "作者"})
+	localPage(t, src.Root, "Book/春", "春")
+	localPage(t, src.Root, "Book/夏", "夏")
+	gid := groupedLocalBook(t, s, src, "Book")
+	old := filepath.Join(src.Root, "Book")
+	if err := os.Rename(old, filepath.Join(src.Root, "BOOK")); err != nil {
+		t.Fatal(err)
+	}
+	p := localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].State != "moved" || p.Items[0].GID != gid || p.Items[0].Item.Kind != "merge" {
+		t.Fatal(p)
+	}
+	applyLocal(t, s, src, p, library.LocalChoice{Path: "BOOK", Action: "move", GID: gid})
+	p = localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].State != "same" || p.Items[0].Item.Pages != 2 {
+		t.Fatal(p)
+	}
+	if _, err := os.Lstat(old); err == nil && len(p.Items[0].Item.Metadata.Tags) != 1 {
+		t.Fatal("大小写不同的同一目录丢失了原规则", p)
 	}
 }
 

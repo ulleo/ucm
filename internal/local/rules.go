@@ -1,16 +1,39 @@
 package local
 
 import (
+	"os"
 	"path"
+	"path/filepath"
 	"strings"
 )
 
-type rules map[string]Rule
+// SamePath accepts two spellings only when the volume itself resolves both
+// to the same entry. Distinct files on case-sensitive volumes stay distinct.
+func (src Source) SamePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	if !strings.EqualFold(a, b) {
+		return false
+	}
+	left, err := os.Lstat(filepath.Join(src.Root, filepath.FromSlash(a)))
+	if err != nil {
+		return false
+	}
+	right, err := os.Lstat(filepath.Join(src.Root, filepath.FromSlash(b)))
+	return err == nil && os.SameFile(left, right)
+}
+
+type rules struct {
+	src    Source
+	byName map[string][]Rule
+}
 
 func indexRules(src Source) rules {
-	index := make(rules, len(src.Rules))
+	index := rules{src: src, byName: make(map[string][]Rule, len(src.Rules))}
 	for _, r := range src.Rules {
-		index[r.Path] = r
+		key := strings.ToLower(r.Path)
+		index.byName[key] = append(index.byName[key], r)
 	}
 	return index
 }
@@ -18,7 +41,16 @@ func indexRules(src Source) rules {
 // A child-name convention applies at one level. Its resulting value can
 // still be inherited by the books beneath that child.
 func (index rules) at(parent Rule, dir string) Rule {
-	r := index[dir]
+	var r Rule
+	for _, candidate := range index.byName[strings.ToLower(dir)] {
+		if candidate.Path == dir {
+			r = candidate
+			break
+		}
+		if index.src.SamePath(candidate.Path, dir) {
+			r = candidate
+		}
+	}
 	name := path.Base(dir)
 	switch parent.Children {
 	case "artist":

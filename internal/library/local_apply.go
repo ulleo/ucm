@@ -58,7 +58,7 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 			case choice.Action == "move" && c.State == "moved",
 				choice.Action == "reconnect" && c.State == "reconnect" && c.GID != "",
 				choice.Action == "replace" && c.State == "changed":
-				if c.Item.Kind == "merge" && c.State != "changed" {
+				if c.Item.Kind == "merge" {
 					keepLocalMerge(&scan.src, c.Item.Path)
 					merged = true
 				}
