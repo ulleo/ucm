@@ -561,6 +561,82 @@ func TestLocalMovePreservesMergedBookAndSeparateZIP(t *testing.T) {
 	}
 }
 
+func detachMergedRoot(t *testing.T, s *library.Service, src local.Source) string {
+	t.Helper()
+	gid := groupedLocalBook(t, s, src, ".")
+	if _, err := s.Pack(gid); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := s.PreviewLocalRemoval(src.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveLocalSource(src.ID, plan.Token); err != nil {
+		t.Fatal(err)
+	}
+	return gid
+}
+
+func TestLocalReconnectMergedRootWithOnlyChapterDirectories(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: ".", Merge: true})
+	localPage(t, src.Root, "春", "春")
+	localPage(t, src.Root, "夏", "夏")
+	gid := detachMergedRoot(t, s, src)
+	next, err := s.SaveLocalSource(local.Source{Name: "新盘", Root: src.Root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := localPreview(t, s, next)
+	if len(p.Items) != 1 || p.Items[0].GID != gid || p.Items[0].State != "reconnect" || p.Items[0].Item.Path != "." ||
+		p.Items[0].Item.Kind != "merge" || p.Items[0].Item.Pages != 2 {
+		t.Fatal(p)
+	}
+	// A second copy in a ZIP must stay independent and remove the preselection.
+	writeLegacy(t, filepath.Join(src.Root, "合集.zip"), oldEntry{"春/1.jpg", "春", 0}, oldEntry{"夏/1.jpg", "夏", 0})
+	p = localPreview(t, s, next)
+	if len(p.Items) != 2 || p.Items[0].Item.Kind != "merge" || p.Items[1].Item.Kind != "zip" {
+		t.Fatal(p)
+	}
+	for _, c := range p.Items {
+		if c.State != "reconnect" || c.GID != "" || len(c.Matches) != 1 || c.Matches[0] != gid {
+			t.Fatal(p)
+		}
+	}
+	applyLocal(t, s, next, p, library.LocalChoice{Path: ".", Action: "reconnect", GID: gid})
+	if again := localPreview(t, s, next); len(again.Items) != 2 || again.Items[0].State != "same" ||
+		again.Items[0].GID != gid || again.Items[1].State != "duplicate" {
+		t.Fatal(again)
+	}
+}
+
+func TestLocalRootReconnectPreservesImportedAndIgnoredChapters(t *testing.T) {
+	for _, action := range []string{"import", "ignore"} {
+		t.Run(action, func(t *testing.T) {
+			s, src := newLocalSource(t, local.Rule{Path: ".", Merge: true})
+			localPage(t, src.Root, ".", "封面")
+			localPage(t, src.Root, "春", "正文")
+			gid := detachMergedRoot(t, s, src)
+			next, err := s.SaveLocalSource(local.Source{Name: "新盘", Root: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			localPage(t, next.Root, "春", "正文")
+			applyLocal(t, s, next, localPreview(t, s, next), library.LocalChoice{Path: "春", Action: action})
+			localPage(t, next.Root, ".", "封面")
+			p := localPreview(t, s, next)
+			if len(p.Items) == 0 || p.Items[0].Item.Path != "." || p.Items[0].Item.Kind != "dir" || p.Items[0].State != "new" {
+				t.Fatalf("根层封面吞并了已确认的章节：%+v", p)
+			}
+			if action == "import" && (len(p.Items) != 2 || p.Items[1].State != "same") || action == "ignore" && len(p.Items) != 1 {
+				t.Fatal(p)
+			}
+			if err := s.ApplyLocal(next.ID, p.Token, []library.LocalChoice{{Path: ".", Action: "reconnect", GID: gid}}); err == nil {
+				t.Fatal("允许接回并合并已确认的章节")
+			}
+		})
+	}
+}
+
 func TestLocalMergedMoveNeverClaimsImportedOrIgnoredChapters(t *testing.T) {
 	for _, action := range []string{"import", "ignore"} {
 		t.Run(action, func(t *testing.T) {
