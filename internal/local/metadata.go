@@ -43,7 +43,8 @@ func (f file) description(root *os.Root) (description, error) {
 			return d, fmt.Errorf("描述文件超过 8 MiB")
 		}
 	}
-	err := cbz.DecodeMetadata(&buf, &d)
+	data := bytes.TrimPrefix(buf.Bytes(), []byte("\ufeff"))
+	err := cbz.DecodeMetadata(bytes.NewReader(data), &d)
 	return d, err
 }
 
