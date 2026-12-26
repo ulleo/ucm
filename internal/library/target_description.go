@@ -140,7 +140,10 @@ func targetSeries(tx *sql.Tx, folder, name string) (int, error) {
 func (doc targetDescription) insertTags(tx *sql.Tx, gid, now string) error {
 	seen := make(map[TagKey]bool)
 	tags := strings.SplitSeq(doc.Tags, ", ")
-	if strings.HasPrefix(gid, "local:") && doc.Tags != "" {
+	parse := cbz.ParseTag
+	isLocal := strings.HasPrefix(gid, "local:")
+	if isLocal && doc.Tags != "" {
+		parse = cbz.ParseLocalTag
 		reader := csv.NewReader(strings.NewReader(doc.Tags))
 		reader.TrimLeadingSpace = true
 		rows, err := reader.ReadAll()
@@ -153,12 +156,12 @@ func (doc targetDescription) insertTags(tx *sql.Tx, gid, now string) error {
 		if raw == "" {
 			continue
 		}
-		ns, name, display := cbz.ParseTag(raw)
+		ns, name, display := parse(raw)
 		if ns == "" || name == "" {
 			return errors.New("标签缺少命名空间或原名")
 		}
 		_, suffix, _ := strings.Cut(name, "(")
-		if strings.ContainsAny(ns, "()") || display == "" && strings.Contains(suffix, ":") {
+		if strings.ContainsAny(ns, "()") || !isLocal && display == "" && strings.Contains(suffix, ":") {
 			return errors.New("无法确认标签的命名空间或原名，请核对：" + raw)
 		}
 		key := TagKey{ns, name}

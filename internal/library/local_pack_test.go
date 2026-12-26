@@ -454,6 +454,71 @@ func TestLocalPackChecksRegisteredPagesEvenWithMatchingDescription(t *testing.T)
 	}
 }
 
+func TestLocalTargetRecoveryDistinguishesLiteralAndTranslatedTags(t *testing.T) {
+	const artist = "Jane (edition: limited)"
+	s, src := newLocalSource(t, local.Rule{Path: ".", Artist: artist})
+	localPage(t, src.Root, "书", "图片")
+	gid := groupedLocalBook(t, s, src, "书")
+	keys := []library.TagKey{
+		{Namespace: "artist", Name: artist},
+		{Namespace: "tag", Name: "Alice(female:snow)"},
+		{Namespace: "female", Name: "snow"},
+		{Namespace: "tag", Name: `100%3A, "Jane" (artist:foo)`},
+		{Namespace: "character", Name: "ice"},
+	}
+	if _, err := s.SaveManga(gid, library.MangaEdit{Tags: keys}); err != nil {
+		t.Fatal(err)
+	}
+	// The first translation used to serialize identically to the literal Alice tag.
+	displays := map[string]string{"female": "tag:Alice", "character": "100%3A:冰"}
+	for ns, display := range displays {
+		defs, err := s.TagDefinitions(ns)
+		if err != nil || len(defs) != 1 {
+			t.Fatal(defs, err)
+		}
+		if _, err := s.UpdateTagDefinition(defs[0].ID, &display); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.Pack(gid); err != nil {
+		t.Fatal(err)
+	}
+	recovered := emptyTargetLibrary(t, s.Settings().Kavita)
+	if got := targetScan(t, recovered); got.New != 1 || got.Verified != 1 || got.Review != 0 {
+		t.Fatal(got)
+	}
+	d, err := recovered.Detail(gid)
+	if err != nil || len(d.Tags) != len(keys) {
+		t.Fatal(d, err)
+	}
+	for _, key := range keys {
+		if p, err := recovered.SearchByTag(1, key, "packed"); err != nil || p.Total != 1 || p.Items[0].GID != gid {
+			t.Fatal(key, d.Tags, err)
+		}
+	}
+	for _, tag := range d.Tags {
+		if tag.DisplayName != displays[tag.Namespace] {
+			t.Fatal(tag)
+		}
+	}
+}
+
+func TestLocalTargetRecoveryRequiresReviewForAmbiguousLegacyTags(t *testing.T) {
+	const xml = `<?xml version='1.0' encoding='utf-8'?>
+<ComicInfo>
+  <Title>书</Title>
+  <Series>书</Series>
+  <Volume>1</Volume>
+  <Tags>tag:Alice(female:snow)</Tags>
+  <Gid>local:00000000-0000-4000-8000-000000000000</Gid>
+</ComicInfo>`
+	root := t.TempDir()
+	writeLegacy(t, filepath.Join(root, "精选/书.cbz"), oldEntry{"ComicInfo.xml", xml, zip.Store}, oldEntry{"01.jpg", "图片", zip.Store})
+	if got := targetScan(t, emptyTargetLibrary(t, root)); got.New != 0 || got.Verified != 0 || got.Review != 1 {
+		t.Fatal("不能猜测旧包中有歧义的标签", got)
+	}
+}
+
 func TestLocalTargetRecoveryKeepsCommasInIndividualTagNames(t *testing.T) {
 	s, src := newLocalSource(t, local.Rule{Path: ".", Children: "artist", Group: `Studio "2", West`})
 	const rel = "Doe, Jane/书"

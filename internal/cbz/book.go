@@ -31,7 +31,7 @@ type metadata struct {
 	series, number                                                 string
 	special                                                        bool
 	title, folder, subtitle, notes, category, language, token, url string
-	groups                                                         map[string][]string
+	groups                                                         map[string][]tag
 	namespaces                                                     []string
 }
 
@@ -133,37 +133,34 @@ func readTags(db Reader, filter string, args ...any) (TagIndex, error) {
 }
 
 func (m *metadata) applyTags(tags []tag) {
-	m.groups = make(map[string][]string)
+	m.groups = make(map[string][]tag)
 	for _, t := range tags {
-		ns, name, display := t.namespace, t.name, t.display
+		ns, name := t.namespace, t.name
 		if _, ok := m.groups[ns]; !ok {
 			m.namespaces = append(m.namespaces, ns)
 		}
 		if ns == "language" && m.language == "" {
 			m.language = languageNames[strings.ToLower(name)]
 		}
-		m.groups[ns] = append(m.groups[ns], FormatTag(ns, name, display))
+		m.groups[ns] = append(m.groups[ns], t)
 	}
 }
 
 // FormatTag returns the text written to ComicInfo for a single tag.
 func FormatTag(ns, name, display string) string {
-	value := ns + ":" + name
-	display = strings.Join(strings.Fields(icons.ReplaceAllString(display, "")), " ")
-	if display != "" && display != name {
-		return display + "(" + value + ")"
-	}
-	return value
+	return tag{ns, name, display}.format(false)
 }
 
 func (m metadata) tags(namespaces ...string) string {
-	return strings.Join(m.tagValues(namespaces...), ", ")
+	return strings.Join(m.tagValues(false, namespaces...), ", ")
 }
 
-func (m metadata) tagValues(namespaces ...string) []string {
+func (m metadata) tagValues(local bool, namespaces ...string) []string {
 	var values []string
 	for _, ns := range namespaces {
-		values = append(values, m.groups[ns]...)
+		for _, t := range m.groups[ns] {
+			values = append(values, t.format(local))
+		}
 	}
 	return values
 }
@@ -205,8 +202,9 @@ func (m metadata) comicInfo(gid string, member bool) []byte {
 	add("Teams", m.tags("group"))
 	add("Coser", m.tags("cosplayer"))
 	add("Genre", Category(m.category))
-	tags := m.tagValues(m.namespaces...)
-	if strings.HasPrefix(gid, "local:") {
+	local := strings.HasPrefix(gid, "local:")
+	tags := m.tagValues(local, m.namespaces...)
+	if local {
 		// A directory name can include the separator. Use CSV quoting for
 		// those individual tags without changing the legacy EhViewer format.
 		for i, value := range tags {

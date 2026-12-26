@@ -57,3 +57,38 @@ func ParseTag(raw string) (ns, name, display string) {
 	ns, name, _ = strings.Cut(value, ":")
 	return ns, name, display
 }
+
+// In Tags, "tag:Alice(female:snow)" can mean either a literal name or a
+// translation containing a colon. Write ambiguous local tags as
+// :display:namespace:name, escaping separators before the literal name.
+var escapeTag = strings.NewReplacer("%", "%25", ":", "%3A")
+var unescapeTag = strings.NewReplacer("%25", "%", "%3A", ":")
+
+func (t tag) format(local bool) string {
+	value := t.namespace + ":" + t.name
+	display := strings.Join(strings.Fields(icons.ReplaceAllString(t.display, "")), " ")
+	if display == t.name {
+		display = ""
+	}
+	if display != "" {
+		value = display + "(" + value + ")"
+	}
+	if local {
+		ns, name, _ := ParseTag(value)
+		_, suffix, _ := strings.Cut(t.name, "(")
+		if ns != t.namespace || name != t.name || strings.Contains(display, ":") || strings.Contains(suffix, ":") {
+			return ":" + escapeTag.Replace(display) + ":" + escapeTag.Replace(t.namespace) + ":" + t.name
+		}
+	}
+	return value
+}
+
+func ParseLocalTag(raw string) (ns, name, display string) {
+	fields, escaped := strings.CutPrefix(raw, ":")
+	if !escaped {
+		return ParseTag(raw)
+	}
+	display, fields, _ = strings.Cut(fields, ":")
+	ns, name, _ = strings.Cut(fields, ":")
+	return unescapeTag.Replace(ns), name, unescapeTag.Replace(display)
+}
