@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/ulleo/ucm/internal/cbz"
 	"github.com/ulleo/ucm/internal/local"
 )
 
@@ -115,6 +116,8 @@ func (book *DetectedMember) detectLocal(r local.Record) {
 		book.seriesName = name
 	}
 	book.Chapter = localChapterNumber(chapter)
-	// A numeric Number can still belong to a special identified by its path.
-	book.IsSpecial = number.special || title.special || title.chapter == "" && source.special
+	// The path may identify a special, but an original range or fractional
+	// chapter must remain a regular number to survive packing.
+	special := number.special || title.special || title.chapter == "" && source.special
+	book.IsSpecial = special && cbz.ChapterLabel(book.Chapter, true) != ""
 }
