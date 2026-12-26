@@ -1,6 +1,7 @@
 package library_test
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -296,10 +297,15 @@ func TestLocalReconnectDetachedBookOnlyWhenBothSidesUnique(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	before := readBytes(t, filepath.Join(s.Settings().Kavita, packed.Path))
 	localPage(t, src.Root, "原件", "2")
 	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "原件", Action: "replace"})
 	localPage(t, src.Root, "未入库", "3")
 	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "未入库", Action: "import"})
+	src.Disabled = true
+	if _, err := s.SaveLocalSource(src); err != nil {
+		t.Fatal(err)
+	}
 	away := filepath.Join(t.TempDir(), "离线")
 	if err := os.Rename(s.Settings().Kavita, away); err != nil {
 		t.Fatal(err)
@@ -308,17 +314,23 @@ func TestLocalReconnectDetachedBookOnlyWhenBothSidesUnique(t *testing.T) {
 	if err != nil || plan.Keep != 1 || plan.Remove != 1 {
 		t.Fatal(plan, err)
 	}
+	if page, err := s.List(1); err != nil || page.Total != 2 {
+		t.Fatal("停用或预览移除改变了记录", page, err)
+	}
 	if err := s.RemoveLocalSource(src.ID, plan.Token); err != nil {
 		t.Fatal(err)
+	}
+	if page, err := s.List(1); err != nil || page.Total != 1 || page.Items[0].GID != gid {
+		t.Fatal("应仅删除未登记作品", page, err)
 	}
 	d, err := s.Detail(gid)
 	if err != nil || d.SourcePath != "" || d.Status != "organized" || d.PackedPath != packed.Path {
 		t.Fatal(d, err)
 	}
-	if _, err := os.Stat(filepath.Join(away, packed.Path)); err != nil {
-		t.Fatal(err)
+	if !bytes.Equal(before, readBytes(t, filepath.Join(away, packed.Path))) {
+		t.Fatal("移除来源改变了离线旧包")
 	}
-	src.ID = ""
+	src.ID, src.Disabled = "", false
 	src, err = s.SaveLocalSource(src)
 	if err != nil {
 		t.Fatal(err)
