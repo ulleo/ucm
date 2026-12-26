@@ -103,11 +103,11 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 			images = true
 		case !s.selected && strings.EqualFold(path.Ext(name), ".zip") && r.Mode != "images":
 			item, err := s.archive(rel, r)
-			if err != nil || item.Pages == 0 {
+			if err != nil {
 				s.gap(rel, err)
-				continue
+			} else if item.Pages > 0 {
+				archives = append(archives, item)
 			}
-			archives = append(archives, item)
 		}
 	}
 	for _, archive := range archives {
