@@ -4,22 +4,25 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"strings"
 
 	"github.com/ulleo/ucm/internal/cbz"
 )
 
 type Detail struct {
 	Manga
-	TitleJapanese string       `json:"title_japanese"`
-	SubTitle      string       `json:"sub_title"`
-	TargetFolder  string       `json:"target_folder"`
-	Notes         string       `json:"notes"`
-	SourcePath    string       `json:"source_path"`
-	SourceExists  bool         `json:"source_exists"`
-	PackedPath    string       `json:"packed_path"`
-	IsSpecial     bool         `json:"is_special"`
-	Tags          []Tag        `json:"tags"`
-	Series        []Membership `json:"series"`
+	TitleJapanese   string       `json:"title_japanese"`
+	SubTitle        string       `json:"sub_title"`
+	TargetFolder    string       `json:"target_folder"`
+	SuggestedFolder string       `json:"suggested_folder,omitempty"`
+	URL             string       `json:"url,omitempty"`
+	Notes           string       `json:"notes"`
+	SourcePath      string       `json:"source_path"`
+	SourceExists    bool         `json:"source_exists"`
+	PackedPath      string       `json:"packed_path"`
+	IsSpecial       bool         `json:"is_special"`
+	Tags            []Tag        `json:"tags"`
+	Series          []Membership `json:"series"`
 }
 
 type Tag struct {
@@ -50,6 +53,10 @@ func (s *Service) Detail(gid string) (*Detail, error) {
 // Don't hold a SQLite snapshot while waiting for an external drive.
 func (d *Detail) checkSource() {
 	info, err := os.Stat(d.SourcePath)
+	if d.SourceKind == "zip" {
+		d.SourceExists = err == nil && info.Mode().IsRegular()
+		return
+	}
 	d.SourceExists = err == nil && info.IsDir()
 }
 
@@ -77,6 +84,16 @@ func readDetail(db sqliteReader, gid string) (*Detail, error) {
 	}
 	if err != nil {
 		return nil, unsupported
+	}
+	if strings.HasPrefix(gid, "local:") {
+		d.SuggestedFolder, err = d.readSource(db)
+		if err != nil {
+			return nil, err
+		}
+		// A legacy EhViewer URL may contain a token. Only expose local metadata.
+		if err := db.QueryRow("SELECT coalesce(url,'') FROM manga WHERE gid=?", gid).Scan(&d.URL); err != nil {
+			return nil, err
+		}
 	}
 	tags, err := db.Query(`SELECT t.id, d.namespace, d.name, coalesce(d.display_name,''), coalesce(t.origin,'')
         FROM tags t JOIN tag_definitions d ON d.id=t.tag_def_id

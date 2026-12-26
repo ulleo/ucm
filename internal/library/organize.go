@@ -34,6 +34,12 @@ func tagFolder(t Tag) string {
 }
 
 func suggestedFolder(d *Detail) string {
+	if d.SuggestedFolder != "" {
+		if d.TargetFolder != "" && d.TargetFolder != "_unknown" {
+			return d.TargetFolder
+		}
+		return d.SuggestedFolder
+	}
 	byNamespace := map[string][]Tag{}
 	count := 0
 	for _, t := range d.Tags {

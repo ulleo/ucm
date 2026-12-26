@@ -13,6 +13,21 @@ func (s *Service) StartFetchTags(gids []string) (string, error) {
 	gids = slices.Clone(gids)
 	return s.startTask("fetching_tags", func(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) {
 		var result tasks.Result
+		targets, err := fetchTargets(db, gids)
+		if err != nil {
+			return result, err
+		}
+		if len(targets) == 0 {
+			// Keep the setup hint for an empty EhViewer library, but don't
+			// ask for credentials when the only books are local.
+			var localBooks bool
+			if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM manga WHERE gid GLOB 'local:*')").Scan(&localBooks); err != nil {
+				return result, err
+			}
+			if localBooks || gids != nil {
+				return result, nil
+			}
+		}
 		report(0, 0, "正在读取 EhViewer 导出库")
 		export, err := loadExport(p.Export)
 		if err != nil {
@@ -21,10 +36,6 @@ func (s *Service) StartFetchTags(gids []string) (string, error) {
 		if export == nil {
 			result.Warnings = append(result.Warnings, "EhViewer 导出库未配置或不存在，无法拉取标签。")
 			return result, nil
-		}
-		targets, err := fetchTargets(db, gids)
-		if err != nil {
-			return result, err
 		}
 		result.Total = len(targets)
 		client, configErr := newGalleryClient(p)
@@ -73,7 +84,7 @@ func fetchTargets(db *sql.DB, gids []string) ([]string, error) {
 		query = "SELECT gid FROM manga WHERE gid IN (SELECT value FROM json_each(?))"
 		args = append(args, string(data))
 	}
-	rows, err := db.Query(query+" ORDER BY rowid", args...)
+	rows, err := db.Query(query+" AND gid GLOB 'ehv:*' ORDER BY rowid", args...)
 	if err != nil {
 		return nil, err
 	}
