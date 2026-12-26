@@ -113,7 +113,7 @@ func reconcile(tx *sql.Tx, p Paths, available bool, conflicts map[string]bool, m
 				return err
 			}
 		}
-		review := reviewArchive(lib, book, r.root, use)
+		review := reviewArchive(tx, lib, book, r.root, use)
 		if err := review.apply(tx, r.gid); err != nil {
 			return err
 		}

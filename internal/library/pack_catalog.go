@@ -142,7 +142,7 @@ func (db *packSession) batchBook(p Paths, gid string, staged *packJob) (book cbz
 		if db.verified == nil {
 			db.verified, err = db.checkPaths(db, p)
 		}
-		if err == nil && reviewArchive(db.verified, book, "", skipPacking).verified {
+		if err == nil && reviewArchive(db, db.verified, book, "", skipPacking).verified {
 			return book, true, nil
 		}
 	}

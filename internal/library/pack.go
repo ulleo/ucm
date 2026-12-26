@@ -117,7 +117,7 @@ func recheckPack(db *packSession, p Paths, gid string) error {
 	if err != nil {
 		return err
 	}
-	review := reviewArchive(lib, book, "", failedPacking)
+	review := reviewArchive(tx, lib, book, "", failedPacking)
 	if !review.stale {
 		return nil
 	}

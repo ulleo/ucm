@@ -160,7 +160,7 @@ func verifyLibrarySwitch(p Paths) error {
 				return err
 			}
 			// The query above selects only books registered to a different root.
-			review := reviewArchive(lib, book, "", switchLibrary)
+			review := reviewArchive(tx, lib, book, "", switchLibrary)
 			if err := review.apply(tx, gid); err != nil {
 				return err
 			}

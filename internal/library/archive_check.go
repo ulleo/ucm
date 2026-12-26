@@ -3,6 +3,7 @@ package library
 import (
 	"database/sql"
 	"errors"
+	"strings"
 
 	"github.com/ulleo/ucm/internal/cbz"
 )
@@ -28,7 +29,7 @@ type archiveReview struct {
 	newRoot              string
 }
 
-func reviewArchive(lib *cbz.Library, book cbz.Book, registeredRoot string, use archiveUse) archiveReview {
+func reviewArchive(db cbz.Reader, lib *cbz.Library, book cbz.Book, registeredRoot string, use archiveUse) archiveReview {
 	packed := book.Status == "packed"
 	scanning := use == quickReconcile || use == deepReconcile
 	if !packed && !(scanning && book.Status == "organized") {
@@ -42,7 +43,7 @@ func reviewArchive(lib *cbz.Library, book cbz.Book, registeredRoot string, use a
 	case use == quickReconcile && packed && registeredRoot == lib.Root():
 		review.problem = lib.VerifyMetadata(book)
 	case skipPacking == use || failedPacking == use:
-		review.problem = lib.Verify(book)
+		review.problem = verifyForPacking(db, lib, book)
 		review.verified = review.problem == nil
 	default:
 		review.payload, review.problem = lib.VerifiedFingerprint(book)
@@ -70,6 +71,24 @@ func reviewArchive(lib *cbz.Library, book cbz.Book, registeredRoot string, use a
 		review.restored = scanning && !packed
 	}
 	return review
+}
+
+func verifyForPacking(db cbz.Reader, lib *cbz.Library, book cbz.Book) error {
+	if !strings.HasPrefix(book.GID, "local:") {
+		return lib.Verify(book)
+	}
+	previous, err := archivePayload(db, book.GID)
+	if err != nil {
+		return err
+	}
+	current, err := lib.VerifiedFingerprint(book)
+	if err != nil {
+		return err
+	}
+	if current != previous {
+		return errPayloadChanged
+	}
+	return nil
 }
 
 // Apply changes in the caller's transaction. A failed check never drops the

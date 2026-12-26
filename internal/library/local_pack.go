@@ -16,6 +16,12 @@ type localInput struct {
 	previous string
 }
 
+// Detaching a source keeps the accepted image hash. A record with only an
+// archive registration still relies on the separate payload check.
+func localImagesChanged(record local.Record, hash string) bool {
+	return record.Hash != "" && hash != record.Hash
+}
+
 func localOriginal(db sqliteReader, gid string) (*localInput, error) {
 	if !strings.HasPrefix(gid, "local:") {
 		return nil, nil
@@ -85,7 +91,7 @@ func (j *packJob) verifyLocalOutput() error {
 	if digest != j.digest {
 		return errors.New("本地 CBZ 写入结果与预期页序或内容不一致。")
 	}
-	if j.local.record.Hash != "" && hash != j.local.record.Hash {
+	if localImagesChanged(j.local.record, hash) {
 		return errors.New("旧 CBZ 与已确认的新版图片不一致，请接回新版原件后重打。")
 	}
 	prior := j.old
