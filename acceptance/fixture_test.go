@@ -27,6 +27,10 @@ func read(t *testing.T, path string) []byte {
 // The schema, metadata, XML and final records are outputs of the last Python
 // workflow. Only the temporary root in source_path varies between runs.
 func seed(t *testing.T, root string) {
+	seedLegacy(t, root, "")
+}
+
+func seedLegacy(t *testing.T, root, setupSQL string) {
 	paths := map[string]string{
 		"database": "organizer.db", "ehviewer_download": "downloads",
 		"ehviewer_database": "export.db", "kavita_library": "library",
@@ -44,6 +48,10 @@ func seed(t *testing.T, root string) {
 		_, err = db.Exec(string(read(t, "testdata/"+name+".sql")))
 		check(t, err)
 		if name == "organizer" {
+			if setupSQL != "" {
+				_, err = db.Exec(setupSQL)
+				check(t, err)
+			}
 			_, err = db.Exec("UPDATE manga SET source_path=? || replace(source_path, '/', ?)", root+string(os.PathSeparator), string(os.PathSeparator))
 			check(t, err)
 		}
@@ -106,22 +114,32 @@ func checkArchive(t *testing.T, path, n string, original bool) {
 	checkArchiveEntries(t, path, entries(t, n, original))
 }
 
-func checkArchiveEntries(t *testing.T, path string, want []entry) {
+func readArchive(t *testing.T, path string) []entry {
 	t.Helper()
 	cb, err := zip.OpenReader(path)
 	check(t, err)
 	defer cb.Close()
-	if len(cb.File) != len(want) {
-		t.Fatalf("%s 条目数 %d", path, len(cb.File))
-	}
-	for i, f := range cb.File {
+	var entries []entry
+	for _, f := range cb.File {
 		r, err := f.Open()
 		check(t, err)
 		data, err := io.ReadAll(r)
 		check(t, err)
 		check(t, r.Close())
-		if f.Name != want[i].name || !bytes.Equal(data, want[i].data) {
-			t.Fatalf("%s 条目 %d 与旧版结果不一致：%s", path, i, f.Name)
+		entries = append(entries, entry{f.Name, data})
+	}
+	return entries
+}
+
+func checkArchiveEntries(t *testing.T, path string, want []entry) {
+	t.Helper()
+	got := readArchive(t, path)
+	if len(got) != len(want) {
+		t.Fatalf("%s 条目数 %d", path, len(got))
+	}
+	for i, f := range got {
+		if f.name != want[i].name || !bytes.Equal(f.data, want[i].data) {
+			t.Fatalf("%s 条目 %d 与旧版结果不一致：%s", path, i, f.name)
 		}
 	}
 }
@@ -193,15 +211,19 @@ func checkLibrary(t *testing.T, folder string, rows tables, original bool) {
 func hashes(t *testing.T, root string) map[string][32]byte {
 	result := map[string][32]byte{}
 	check(t, filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil {
 			return err
-		}
-		if !d.Type().IsRegular() {
-			return fmt.Errorf("非普通样本文件 %s", path)
 		}
 		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
+		}
+		if d.IsDir() {
+			result[rel+"/"] = [32]byte{}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return fmt.Errorf("非普通样本文件 %s", path)
 		}
 		result[rel] = sha256.Sum256(read(t, path))
 		return nil
