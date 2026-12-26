@@ -4,10 +4,12 @@ import (
 	"archive/zip"
 	"bytes"
 	"database/sql"
+	"encoding/csv"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/ulleo/ucm/internal/cbz"
@@ -137,7 +139,17 @@ func targetSeries(tx *sql.Tx, folder, name string) (int, error) {
 // Tags. Reading only Tags preserves the order without duplicating these rows.
 func (doc targetDescription) insertTags(tx *sql.Tx, gid, now string) error {
 	seen := make(map[TagKey]bool)
-	for raw := range strings.SplitSeq(doc.Tags, ", ") {
+	tags := strings.SplitSeq(doc.Tags, ", ")
+	if strings.HasPrefix(gid, "local:") && doc.Tags != "" {
+		reader := csv.NewReader(strings.NewReader(doc.Tags))
+		reader.TrimLeadingSpace = true
+		rows, err := reader.ReadAll()
+		if err != nil || len(rows) != 1 {
+			return errors.New("本地 CBZ 的标签列表格式不正确")
+		}
+		tags = slices.Values(rows[0])
+	}
+	for raw := range tags {
 		if raw == "" {
 			continue
 		}

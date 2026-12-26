@@ -157,11 +157,15 @@ func FormatTag(ns, name, display string) string {
 }
 
 func (m metadata) tags(namespaces ...string) string {
+	return strings.Join(m.tagValues(namespaces...), ", ")
+}
+
+func (m metadata) tagValues(namespaces ...string) []string {
 	var values []string
 	for _, ns := range namespaces {
 		values = append(values, m.groups[ns]...)
 	}
-	return strings.Join(values, ", ")
+	return values
 }
 
 // ElementTree escapes only these characters in text nodes. Go's encoding/xml
@@ -201,7 +205,17 @@ func (m metadata) comicInfo(gid string, member bool) []byte {
 	add("Teams", m.tags("group"))
 	add("Coser", m.tags("cosplayer"))
 	add("Genre", Category(m.category))
-	add("Tags", m.tags(m.namespaces...))
+	tags := m.tagValues(m.namespaces...)
+	if strings.HasPrefix(gid, "local:") {
+		// A directory name can include the separator. Use CSV quoting for
+		// those individual tags without changing the legacy EhViewer format.
+		for i, value := range tags {
+			if strings.ContainsAny(value, ",\"\r\n") {
+				tags[i] = `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
+			}
+		}
+	}
+	add("Tags", strings.Join(tags, ", "))
 	add("LanguageISO", m.language)
 	if m.url == "" && m.token != "" && strings.HasPrefix(gid, "ehv:") {
 		m.url = "https://exhentai.org/g/" + strings.TrimPrefix(gid, "ehv:") + "/" + m.token

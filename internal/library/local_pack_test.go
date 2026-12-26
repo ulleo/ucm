@@ -449,3 +449,22 @@ func TestLocalPackChecksRegisteredPagesEvenWithMatchingDescription(t *testing.T)
 		})
 	}
 }
+
+func TestLocalTargetRecoveryKeepsCommasInIndividualTagNames(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: ".", Children: "artist", Group: `Studio "2", West`})
+	const rel = "Doe, Jane/书"
+	localPage(t, src.Root, rel, "图片")
+	gid := groupedLocalBook(t, s, src, rel)
+	if _, err := s.Pack(gid); err != nil {
+		t.Fatal(err)
+	}
+	recovered := emptyTargetLibrary(t, s.Settings().Kavita)
+	if got := targetScan(t, recovered); got.New != 1 || got.Verified != 1 || got.Review != 0 {
+		t.Fatal(got)
+	}
+	d, err := recovered.Detail(gid)
+	if err != nil || len(d.Tags) != 2 || d.Tags[0].Namespace != "artist" || d.Tags[0].Name != "Doe, Jane" ||
+		d.Tags[1].Namespace != "group" || d.Tags[1].Name != `Studio "2", West` {
+		t.Fatal(d, err)
+	}
+}
