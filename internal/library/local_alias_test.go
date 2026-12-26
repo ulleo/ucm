@@ -71,6 +71,34 @@ func TestLocalUnicodeMergeRuleSurvivesMove(t *testing.T) {
 	}
 }
 
+func TestLocalMergedAliasKeepsIdentityWithIgnoredSubtree(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: "Book", Merge: true}, local.Rule{Path: "Book/样本", Mode: "ignore"})
+	localPage(t, src.Root, "Book/1", "春")
+	localPage(t, src.Root, "Book/2", "夏")
+	localPage(t, src.Root, "Book/样本", "封面")
+	old, next := filepath.Join(src.Root, "Book"), filepath.Join(src.Root, "BOOK")
+	if _, err := os.Lstat(next); os.IsNotExist(err) {
+		t.Skip("卷区分大小写")
+	}
+	gid := groupedLocalBook(t, s, src, "Book")
+	if err := os.Rename(old, next); err != nil {
+		t.Fatal(err)
+	}
+	p := localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].GID != gid || p.Items[0].State != "moved" || p.Items[0].Item.Pages != 2 {
+		t.Error("忽略样本不应影响合并本改名", p)
+	}
+	localPage(t, src.Root, "BOOK/2", "新版")
+	p = localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].GID != gid || p.Items[0].State != "changed" || p.Items[0].Item.Pages != 2 {
+		t.Fatal("同一位置换图应等待确认", p)
+	}
+	applyLocal(t, s, src, p, library.LocalChoice{Path: "BOOK", Action: "replace", GID: gid})
+	if d, err := s.Detail(gid); err != nil || d.SourcePath != next {
+		t.Fatal(d, err)
+	}
+}
+
 func TestLocalUnscannedParentAliasProtectsMissingChapter(t *testing.T) {
 	for _, pair := range [][2]string{{"Book", "BOOK"}, {"が", "か\u3099"}, {"ß", "ss"}} {
 		t.Run(pair[0], func(t *testing.T) {

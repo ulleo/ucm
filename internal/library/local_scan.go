@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/ulleo/ucm/internal/local"
+	"github.com/ulleo/ucm/internal/safepath"
 )
 
 type LocalCandidate struct {
@@ -81,9 +82,10 @@ func scanLocal(db sqliteReader, database, id string) (localScan, error) {
 }
 
 func (scan *localScan) match(inv local.Inventory, books []localBook) {
-	present := make(map[string]bool)
+	present := make(map[string][]string)
 	for _, item := range inv.Items {
-		present[item.Path] = true
+		key := safepath.Key(item.Path)
+		present[key] = append(present[key], item.Path)
 	}
 	originals := make(map[string]localBook)
 	byHash := make(map[string][]string)
@@ -96,14 +98,17 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 		byHash[r.Hash] = append(byHash[r.Hash], b.GID)
 		if r.SourceID == scan.src.ID {
 			originals[r.Path] = b
-			if !present[r.Path] && local.Covers(scan.src, r.Path, r.Kind) && !slices.ContainsFunc(inv.Gaps, func(gap local.Gap) bool {
+			// Gaps prevent inferring absence, not recognizing an observed book.
+			if rel := scannedLocalPath(scan.src, r.Path, present); rel != "" {
+				if originals[rel].GID == "" {
+					originals[rel] = b
+				}
+			} else if local.Covers(scan.src, r.Path, r.Kind) && !slices.ContainsFunc(inv.Gaps, func(gap local.Gap) bool {
 				return underLocalPath(scan.src, gap.Path, r.Path) || r.Kind == "merge" && !gap.ZIP && underLocalPath(scan.src, r.Path, gap.Path)
 			}) {
 				// An empty or unreadable original cannot move or be cleaned up.
 				if _, err := os.Lstat(filepath.Join(scan.src.Root, filepath.FromSlash(r.Path))); os.IsNotExist(err) {
 					missing[b.GID] = true
-				} else if rel := renamedLocalPath(scan.src, r.Path, present); rel != "" && originals[rel].GID == "" {
-					originals[rel] = b
 				} else {
 					scan.Warnings = append(scan.Warnings, r.Path+" 未找到可用图片，已保留记录："+b.GID)
 				}
@@ -185,8 +190,12 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 
 // A case or Unicode spelling change can leave the old path accessible. Only use the
 // spelling returned by the scan if both names still identify the same entry.
-func renamedLocalPath(src local.Source, old string, present map[string]bool) string {
-	for rel := range present {
+func scannedLocalPath(src local.Source, old string, present map[string][]string) string {
+	paths := present[safepath.Key(old)]
+	if slices.Contains(paths, old) {
+		return old
+	}
+	for _, rel := range paths {
 		if src.SamePath(old, rel) {
 			return rel
 		}
