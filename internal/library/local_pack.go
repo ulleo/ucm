@@ -3,8 +3,10 @@ package library
 import (
 	"archive/zip"
 	"errors"
+	"path/filepath"
 	"strings"
 
+	"github.com/ulleo/ucm/internal/cbz"
 	"github.com/ulleo/ucm/internal/local"
 )
 
@@ -62,6 +64,47 @@ func (j *packJob) writeLocal(z *zip.Writer, prior archivePath) error {
 	}
 	j.digest = j.payload.Fingerprint()
 	if j.digest != input.previous {
+		return errPayloadChanged
+	}
+	return nil
+}
+
+// Validate the staged ZIP before publication, including the projected page
+// names. A matching GID alone never permits replacing someone else's pages.
+func (j *packJob) verifyLocalOutput() error {
+	staged := archivePath{dest: filepath.Join(j.dir.Name(), j.tmp), info: j.prepared}
+	f, z, err := staged.openOwned(j.book.GID, false)
+	if err != nil {
+		return err
+	}
+	hash, digest, err := local.Fingerprints(z)
+	f.Close()
+	if err != nil {
+		return err
+	}
+	if digest != j.digest {
+		return errors.New("本地 CBZ 写入结果与预期页序或内容不一致。")
+	}
+	if j.local.record.SourceID != "" && hash != j.local.record.Hash {
+		return errors.New("旧 CBZ 与已确认的新版图片不一致，请接回新版原件后重打。")
+	}
+	prior := j.old
+	if prior.info == nil {
+		prior = j.target
+	}
+	if prior.info == nil || j.result.Rebuild {
+		return nil
+	}
+	f, z, err = prior.openOwned(j.book.GID, false)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	previous, err := cbz.PayloadFingerprint(z)
+	if err != nil {
+		return err
+	}
+	if previous != j.local.previous {
 		return errPayloadChanged
 	}
 	return nil
