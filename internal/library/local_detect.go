@@ -10,11 +10,17 @@ import (
 	"github.com/ulleo/ucm/internal/local"
 )
 
+const localRange = `\d+(?:\.\d+)?(?:\s*[-~]\s*\d+(?:\.\d+)?)?`
+
 var (
 	localVolume   = regexp.MustCompile(`(?i)^(.*?)\s*Vol(?:ume)?\.?\s*([0-9]+)$`)
-	localChapter  = regexp.MustCompile(`(?i)^(.*?)(Ch(?:apter)?\.?|#|SP\.?|特典|第)\s*([0-9]+(?:\.[0-9]+)?(?:\s*[-~]\s*[0-9]+(?:\.[0-9]+)?)?)(?:[章节話话]|\s|$)`)
-	localNumber   = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?(?:\s*[-~]\s*[0-9]+(?:\.[0-9]+)?)?$`)
-	dateOrVersion = regexp.MustCompile(`(?i)(?:^|\s)(?:(?:19|20)\d{2}(?:[./年 -]?\d{1,2}){0,2}(?:\D|$)|\d{1,2}\s*月\s*\d{1,2}\s*日|(?:v(?:er(?:sion)?)?\.?|版本)\s*\d|\d+\.\d+\.\d+|\d+(?:\.\d+)?\s*版)`)
+	localChapter  = regexp.MustCompile(`(?i)^(.*?)(Ch(?:apter)?\.?|#|SP\.?|特典)\s*(` + localRange + `)(?:[章节話话]|\s|$)`)
+	localOrdinal  = regexp.MustCompile(`^(.*?)(第)\s*(` + localRange + `)\s*(?:[章节話话]|$)`)
+	localNumber   = regexp.MustCompile(`^` + localRange + `$`)
+	dateOrVersion = regexp.MustCompile(`(?i)(?:^|[\s\p{P}])(?:` +
+		`(?:19|20)\d{2}(?:[./年 -]?\d{1,2}){0,2}(?:\D|$)|(?:\d{1,2}[./ -]){2}(?:19|20)\d{2}(?:\D|$)|` +
+		`\d{1,2}\s*月\s*\d{1,2}\s*日|(?:v(?:er(?:sion)?)?\.?|版本|\p{Han}*版)\s*\d|` +
+		`\d+\.\d+\.\d+|(?:第\s*)?\d+(?:\.\d+)?\s*版)`)
 )
 
 type localEpisode struct {
@@ -25,7 +31,12 @@ type localEpisode struct {
 func localTitle(title string) localEpisode {
 	title = strings.TrimSpace(punctuation.Replace(strings.ReplaceAll(title, "_", " ")))
 	var e localEpisode
-	if m := localChapter.FindStringSubmatch(title); m != nil {
+	// An explicit chapter can coexist with an edition or publication date.
+	m := localChapter.FindStringSubmatch(title)
+	if m == nil {
+		m = localOrdinal.FindStringSubmatch(title)
+	}
+	if m != nil {
 		e.name, e.chapter = strings.TrimSpace(m[1]), m[3]
 		e.special = strings.HasPrefix(strings.ToUpper(m[2]), "SP") || m[2] == "特典"
 	} else if dateOrVersion.MatchString(cbz.ASCIIDigits(strings.Join(strings.Fields(title), " "))) {
