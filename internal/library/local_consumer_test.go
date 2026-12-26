@@ -97,3 +97,83 @@ func TestLocalBooksNeverRequestEhViewerMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalManualTagExclusionsArePerBookAndReversible(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: ".", Artist: "画师"})
+	localPage(t, src.Root, "春", "春")
+	localPage(t, src.Root, "秋", "秋")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "春", Action: "import"}, library.LocalChoice{Path: "秋", Action: "import"})
+	books := localPreview(t, s, src).Items
+	gid := books[0].GID
+	key := library.TagKey{Namespace: "artist", Name: "画师"}
+	if _, err := s.SaveManga(gid, library.MangaEdit{OriginalTags: []library.TagKey{key}, Tags: []library.TagKey{}}); err != nil {
+		t.Fatal(err)
+	}
+	reapply := func(artist string) {
+		t.Helper()
+		src.Rules[0].Artist = artist
+		if _, err := s.SaveLocalSource(src); err != nil {
+			t.Fatal(err)
+		}
+		applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "春", Action: "reapply"}, library.LocalChoice{Path: "秋", Action: "reapply"})
+	}
+	reapply("画师")
+	if p, err := s.SearchByTag(1, key, ""); err != nil || p.Total != 1 || p.Items[0].GID != books[1].GID {
+		t.Fatal("删除后自动补回或影响了其他作品", p, err)
+	}
+	if d, err := s.SaveManga(gid, library.MangaEdit{Tags: []library.TagKey{key}}); err != nil || len(d.Tags) != 1 || d.Tags[0].Origin != "manual" {
+		t.Fatal(d, err)
+	}
+	if _, err := s.SetTagManual(gid, key, false); err != nil {
+		t.Fatal(err)
+	}
+	reapply("另一画师")
+	if p, err := s.SearchByTag(1, key, ""); err != nil || p.Total != 0 {
+		t.Fatal("取消手动后未按规则更新", p, err)
+	}
+	reapply("画师")
+	if p, err := s.SearchByTag(1, key, ""); err != nil || p.Total != 2 {
+		t.Fatal("主动加回未解除排除", p, err)
+	}
+}
+
+func TestLocalExplicitEditsSurviveRuleChangesEvenWhenCleared(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: ".", Language: "ja"})
+	file := filepath.Join(src.Root, "春.zip")
+	writeLegacy(t, file, oldEntry{"01.jpg", "春", 0})
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "春.zip", Action: "import"})
+	gid := localPreview(t, s, src).Items[0].GID
+	edits := []library.MangaEdit{
+		{Title: new("暂定"), Notes: new("备注"), URL: new("https://example.org/"), Category: new("Manga")},
+		{Title: new("春"), Notes: new(""), URL: new(""), Category: new(""), Language: new("ja")},
+	}
+	for _, edit := range edits {
+		if _, err := s.SaveManga(gid, edit); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s = desktop(t, filepath.Dir(s.Settings().Database))
+	if _, err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	writeLegacy(t, file, oldEntry{"01.jpg", "春", 0}, oldEntry{"ComicInfo.xml", "<ComicInfo><Title>夏</Title><Web>https://example.org/</Web><Notes>备注</Notes><Genre>Manga</Genre><LanguageISO>en</LanguageISO></ComicInfo>", 0})
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "春.zip", Action: "reapply"})
+	d, err := s.Detail(gid)
+	if err != nil || d.Title != "春" || d.Notes != "" || d.URL != "" || d.Category != "" || d.Language != "en" {
+		t.Fatal(d, err)
+	}
+}
+
+func TestLocalAuthorReplacementSurvivesReapply(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: ".", Artist: "旧作者", Group: "社团"})
+	localPage(t, src.Root, "春", "春")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "春", Action: "import"})
+	gid := localPreview(t, s, src).Items[0].GID
+	if err := s.MoveManga(gid, library.MangaMove{Artist: new("新作者"), Group: new("")}); err != nil {
+		t.Fatal(err)
+	}
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "春", Action: "reapply"})
+	if d, err := s.Detail(gid); err != nil || len(d.Tags) != 1 || d.Tags[0].Name != "新作者" || d.Tags[0].Origin != "manual" {
+		t.Fatal(d, err)
+	}
+}

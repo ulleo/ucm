@@ -110,7 +110,17 @@ func (s *Service) MoveManga(gid string, move MangaMove) error {
 		if err != nil {
 			return err
 		}
-		return move.apply(tx, d, false)
+		if err := move.apply(tx, d, false); err != nil {
+			return err
+		}
+		if !strings.HasPrefix(gid, "local:") || (move.Category == nil && move.Artist == nil && move.Group == nil) {
+			return nil
+		}
+		saved, err := readDetail(tx, gid)
+		if err != nil {
+			return err
+		}
+		return rememberLocalEdit(tx, d, saved)
 	})
 }
 
