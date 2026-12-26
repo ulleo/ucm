@@ -1,6 +1,7 @@
 package cbz
 
 import (
+	"encoding/csv"
 	"encoding/xml"
 	"errors"
 	"io"
@@ -91,4 +92,15 @@ func ParseLocalTag(raw string) (ns, name, display string) {
 	display, fields, _ = strings.Cut(fields, ":")
 	ns, name, _ = strings.Cut(fields, ":")
 	return unescapeTag.Replace(ns), name, unescapeTag.Replace(display)
+}
+
+// SplitLocalTags reads the single CSV record emitted in a local CBZ's Tags.
+func SplitLocalTags(text string) ([]string, error) {
+	reader := csv.NewReader(strings.NewReader(text))
+	reader.TrimLeadingSpace = true
+	rows, err := reader.ReadAll()
+	if err != nil || len(rows) != 1 {
+		return nil, errors.New("本地 CBZ 的标签列表格式不正确")
+	}
+	return rows[0], nil
 }

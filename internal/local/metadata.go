@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -16,8 +17,41 @@ import (
 
 type description struct {
 	XMLName                                                         xml.Name `xml:"ComicInfo"`
+	IDs                                                             []string `xml:"Gid"`
 	Title, Series, Number, Volume, LanguageISO, Web, Summary, Notes string
 	Writer, Penciller, Teams, Characters, Tags, Genre               string
+}
+
+var localGID = regexp.MustCompile(`^local:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+func ValidGID(gid string) bool { return localGID.MatchString(gid) }
+
+// A local package repeats parts of Tags in unquoted fields such as Writer.
+// Require those fields to agree before skipping them. An external Gid alone
+// neither identifies a book nor establishes how its tags were formatted.
+func (d description) packagedTags() []Tag {
+	if len(d.IDs) != 1 || !ValidGID(d.IDs[0]) || d.Tags == "" || d.Penciller != "" {
+		return nil
+	}
+	values, err := cbz.SplitLocalTags(d.Tags)
+	if err != nil {
+		return nil
+	}
+	var tags []Tag
+	fields := make(map[string][]string)
+	for _, raw := range values {
+		ns, name, display := cbz.ParseLocalTag(raw)
+		if ns == "" || name == "" {
+			return nil
+		}
+		tags = append(tags, Tag{ns, name})
+		fields[ns] = append(fields[ns], cbz.FormatTag(ns, name, display))
+	}
+	if d.Writer != strings.Join(append(fields["artist"], fields["cosplayer"]...), ", ") ||
+		d.Teams != strings.Join(fields["group"], ", ") || d.Characters != strings.Join(fields["character"], ", ") {
+		return nil
+	}
+	return tags
 }
 
 func (f file) description(root *os.Root) (description, error) {
@@ -147,11 +181,17 @@ func (item *Item) metadata(root *os.Root, files []file, pages []file, r Rule) {
 			}
 		}
 	}
-	tags("artist", d.Writer, "cosplayer")
-	tags("artist", d.Penciller)
-	tags("group", d.Teams)
-	tags("character", d.Characters)
-	tags("tag", d.Tags)
+	if packed := d.packagedTags(); packed != nil {
+		for _, tag := range packed {
+			add(tag.Namespace, tag.Name)
+		}
+	} else {
+		tags("artist", d.Writer, "cosplayer")
+		tags("artist", d.Penciller)
+		tags("group", d.Teams)
+		tags("character", d.Characters)
+		tags("tag", d.Tags)
+	}
 	for _, genre := range list(d.Genre) {
 		genre = strings.TrimSpace(genre)
 		if m.Category == "" && cbz.Category(genre) != "" {

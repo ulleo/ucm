@@ -267,3 +267,55 @@ func TestLocalComicInfoKeepsNamesInTheirDedicatedFields(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalPreviewReadsOwnPackedTagsWithoutSplittingOrDuplicatingNames(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: ".", Artist: "Doe, Jane", Group: `Studio "2", West`})
+	localPage(t, src.Root, "书", "图")
+	gid := groupedLocalBook(t, s, src, "书")
+	want := []local.Tag{
+		{Namespace: "artist", Name: "Doe, Jane"},
+		{Namespace: "group", Name: `Studio "2", West`},
+		{Namespace: "character", Name: "Jane (edition: limited)"},
+		{Namespace: "cosplayer", Name: "Echo、甲"},
+		{Namespace: "tag", Name: `100%3A, "Jane" (artist:foo)`},
+	}
+	var keys []library.TagKey
+	for _, tag := range want {
+		keys = append(keys, library.TagKey{Namespace: tag.Namespace, Name: tag.Name})
+	}
+	if _, err := s.SaveManga(gid, library.MangaEdit{Tags: keys}); err != nil {
+		t.Fatal(err)
+	}
+	defs, err := s.TagDefinitions("artist")
+	if err != nil || len(defs) != 1 {
+		t.Fatal(defs, err)
+	}
+	display := `译名:简, "珍"`
+	if _, err := s.UpdateTagDefinition(defs[0].ID, &display); err != nil {
+		t.Fatal(err)
+	}
+	packed, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := readBytes(t, filepath.Join(s.Settings().Kavita, packed.Path))
+	if err := os.WriteFile(filepath.Join(src.Root, "副本.zip"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p := localPreview(t, s, src)
+	if len(p.Items) != 2 || p.Items[1].Item.Path != "副本.zip" || p.Items[1].State != "duplicate" ||
+		p.Items[1].GID != "" || !slices.Equal(p.Items[1].Item.Metadata.Tags, want) {
+		t.Fatal("副本应按包中原名读取各个标签，不能认领包内编号", p)
+	}
+}
+
+func TestLocalPreviewPreservesForeignListsWithLocalLookingGid(t *testing.T) {
+	s, src := newLocalSource(t)
+	const xml = "<ComicInfo><Gid>local:42</Gid><Tags>female:雪；标签</Tags></ComicInfo>"
+	writeLegacy(t, filepath.Join(src.Root, "外来.zip"), oldEntry{"1.jpg", "图", 0}, oldEntry{"ComicInfo.xml", xml, 0})
+	p := localPreview(t, s, src)
+	want := []local.Tag{{Namespace: "female", Name: "雪"}, {Namespace: "tag", Name: "标签"}}
+	if len(p.Items) != 1 || !slices.Equal(p.Items[0].Item.Metadata.Tags, want) {
+		t.Fatal(p)
+	}
+}

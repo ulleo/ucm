@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"bytes"
 	"database/sql"
-	"encoding/csv"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -23,7 +22,7 @@ type targetDescription struct {
 	Series, Number, Format, Tags                    string
 }
 
-var targetID = regexp.MustCompile(`^(ehv:\p{Nd}+|local:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$`)
+var targetEHV = regexp.MustCompile(`^ehv:\p{Nd}+$`)
 
 func readTargetDescription(z *zip.Reader) (targetDescription, []byte, error) {
 	var doc targetDescription
@@ -48,7 +47,7 @@ func readTargetDescription(z *zip.Reader) (targetDescription, []byte, error) {
 	if count != 1 {
 		return doc, nil, errors.New("根目录必须且只能有一份 ComicInfo.xml")
 	}
-	if len(doc.IDs) != 1 || !targetID.MatchString(doc.IDs[0]) {
+	if len(doc.IDs) != 1 || !targetEHV.MatchString(doc.IDs[0]) && !local.ValidGID(doc.IDs[0]) {
 		return doc, nil, errors.New("ComicInfo 的 Gid 缺失、冲突或格式不正确")
 	}
 	if strings.HasPrefix(doc.IDs[0], "local:") {
@@ -144,13 +143,11 @@ func (doc targetDescription) insertTags(tx *sql.Tx, gid, now string) error {
 	isLocal := strings.HasPrefix(gid, "local:")
 	if isLocal && doc.Tags != "" {
 		parse = cbz.ParseLocalTag
-		reader := csv.NewReader(strings.NewReader(doc.Tags))
-		reader.TrimLeadingSpace = true
-		rows, err := reader.ReadAll()
-		if err != nil || len(rows) != 1 {
-			return errors.New("本地 CBZ 的标签列表格式不正确")
+		values, err := cbz.SplitLocalTags(doc.Tags)
+		if err != nil {
+			return err
 		}
-		tags = slices.Values(rows[0])
+		tags = slices.Values(values)
 	}
 	for raw := range tags {
 		if raw == "" {
