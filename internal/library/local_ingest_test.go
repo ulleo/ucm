@@ -195,3 +195,29 @@ func TestLocalPreviewUsesComicInfoWithPerFieldFallback(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalZipIgnoresDotComponentsWithoutAcceptingUnsafePaths(t *testing.T) {
+	s, src := newLocalSource(t)
+	const rel = "卷.zip"
+	file := filepath.Join(src.Root, rel)
+	const xml = "<ComicInfo><Title>四季</Title></ComicInfo>"
+	writeLegacy(t, file, oldEntry{"./包装/1.jpg", "壹", zip.Store}, oldEntry{"包装/./2.png", "贰", zip.Store},
+		oldEntry{"./包装/ComicInfo.xml", xml, zip.Store}, oldEntry{"包装/../3.jpg", "上级", zip.Store},
+		oldEntry{"/4.jpg", "绝对", zip.Store}, oldEntry{"C:/5.jpg", "盘符", zip.Store},
+		oldEntry{"./.隐藏/6.jpg", "隐藏", zip.Store})
+	p := localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].Item.Pages != 2 || p.Items[0].Item.Metadata.Title != "四季" {
+		t.Fatal(p)
+	}
+	gid := groupedLocalBook(t, s, src, rel)
+	packed, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkLocalCBZ(t, filepath.Join(s.Settings().Kavita, packed.Path), gid, oldEntry{"1.jpg", "壹", 0}, oldEntry{"2.png", "贰", 0})
+	writeLegacy(t, file, oldEntry{"包装/1.jpg", "壹", zip.Deflate}, oldEntry{"包装/2.png", "贰", zip.Store},
+		oldEntry{"包装/ComicInfo.xml", xml, zip.Store})
+	if next := localPreview(t, s, src); len(next.Items) != 1 || next.Items[0].State != "same" || next.Items[0].GID != gid {
+		t.Fatal(next)
+	}
+}
