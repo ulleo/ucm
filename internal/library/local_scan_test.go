@@ -497,3 +497,29 @@ func TestLocalPartialScanKeepsUnreadableArchiveAndHandlesOtherBooks(t *testing.T
 		t.Fatal(got)
 	}
 }
+
+func TestLocalDirectoryReplacedByZipWithSamePagesNeedsConfirmation(t *testing.T) {
+	s, src := newLocalSource(t)
+	const rel = "书.zip"
+	localPage(t, src.Root, rel, "图")
+	gid := groupedLocalBook(t, s, src, rel)
+	file := filepath.Join(src.Root, rel)
+	if err := os.Rename(file, filepath.Join(t.TempDir(), rel)); err != nil {
+		t.Fatal(err)
+	}
+	writeLegacy(t, file, oldEntry{"01.jpg", "图", 0})
+	p := localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].GID != gid || p.Items[0].State != "changed" || p.Items[0].Item.Kind != "zip" {
+		t.Fatal(p)
+	}
+	if _, err := s.Pack(gid); err == nil {
+		t.Fatal("未确认原件类型变化就打包")
+	}
+	applyLocal(t, s, src, p, library.LocalChoice{Path: rel, GID: gid, Action: "replace"})
+	if d, err := s.Detail(gid); err != nil || d.SourceKind != "zip" || d.Status != "pending" {
+		t.Fatal(d, err)
+	}
+	if r, err := s.Pack(gid); err != nil || r.Rebuild || r.Pages != 1 {
+		t.Fatal(r, err)
+	}
+}

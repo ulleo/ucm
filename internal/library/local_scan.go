@@ -127,7 +127,7 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 		if known {
 			c.GID = b.GID
 			c.State = "same"
-			if b.Record.Hash != item.Hash {
+			if b.Record.Kind != item.Kind || b.Record.Hash != item.Hash {
 				c.State = "changed"
 			}
 		} else if ids := slices.Concat(eligible[item.Hash], recovered[item.Payload]); len(ids) > 0 {
