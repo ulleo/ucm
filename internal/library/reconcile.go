@@ -47,7 +47,7 @@ func (r scanRecord) missing(lib *cbz.Library) bool {
 
 func reconcile(tx *sql.Tx, p Paths, available bool, conflicts map[string]bool, mode scanMode, report tasks.Report, result *tasks.Result) error {
 	rows, err := tx.Query(`SELECT gid,source_path,coalesce(packed_path,''),status,
-		`+rootQuery+` FROM manga ORDER BY gid`, initialArchiveRoot)
+		`+rootQuery+` FROM manga WHERE gid NOT GLOB 'local:*' ORDER BY gid`, initialArchiveRoot)
 	if err != nil {
 		return err
 	}
