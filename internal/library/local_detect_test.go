@@ -214,3 +214,16 @@ func TestLocalSeriesFillsMissingHintsFromPathAndRechecksBeforeApplying(t *testin
 		t.Fatal("接受了线索变更前的预览")
 	}
 }
+
+func TestLocalSeriesDoesNotRepeatVolumeFromDirectory(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: ".", Children: "series"})
+	const rel = "四季 Vol.02/春.zip"
+	writeLegacy(t, filepath.Join(src.Root, rel), oldEntry{"1.jpg", "图", 0},
+		oldEntry{"ComicInfo.xml", "<ComicInfo><Volume>2</Volume><Number>3</Number></ComicInfo>", 0})
+	gid := groupedLocalBook(t, s, src, rel)
+	p, err := s.DetectSeries([]string{gid})
+	if err != nil || len(p.Groups) != 1 || p.Groups[0].Name != "四季 Vol.02" ||
+		len(p.Groups[0].Members) != 1 || p.Groups[0].Members[0].Chapter != "3" {
+		t.Fatal(p, err)
+	}
+}
