@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/ulleo/ucm/internal/cbz"
@@ -128,18 +129,25 @@ func (item *Item) metadata(root *os.Root, files []file, pages []file, r Rule) {
 	list := func(text string) []string {
 		return strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(",，;；、", r) })
 	}
-	tags := func(namespace, text string) {
+	tags := func(namespace, text string, extra ...string) {
+		accepts := func(ns string) bool {
+			return ns == namespace || slices.Contains(extra, ns)
+		}
 		for _, raw := range list(text) {
 			raw = strings.TrimSpace(raw)
-			ns, name, _ := cbz.ParseTag(raw)
-			if name != "" && ns != "" {
-				add(strings.ToLower(ns), name)
+			ns, name, _ := cbz.ParseLocalTag(raw)
+			ns = strings.ToLower(ns)
+			if name != "" && ns != "" && (namespace == "tag" || accepts(ns)) {
+				add(ns, name)
+			} else if prefix, literal, ok := strings.Cut(raw, ":"); ok && literal != "" && accepts(strings.ToLower(prefix)) {
+				// Writer can contain a literal such as artist:Jane (edition: limited).
+				add(strings.ToLower(prefix), literal)
 			} else {
 				add(namespace, raw)
 			}
 		}
 	}
-	tags("artist", d.Writer)
+	tags("artist", d.Writer, "cosplayer")
 	tags("artist", d.Penciller)
 	tags("group", d.Teams)
 	tags("character", d.Characters)
