@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ulleo/ehv-organizer/internal/cbz"
-	"github.com/ulleo/ehv-organizer/internal/safepath"
+	"github.com/ulleo/ucm/internal/cbz"
+	"github.com/ulleo/ucm/internal/safepath"
 )
 
 type archivePath struct {

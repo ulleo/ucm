@@ -1,8 +1,10 @@
-# EHV Organizer
+# ucm
 
-EHV Organizer 是一款适用于 **macOS 和 Windows** 的本地漫画整理工具。你可以将 EhViewer 下载的漫画按作者、社团或系列分组，编辑标题和标签，再生成带 `ComicInfo.xml` 的 CBZ，供 Kavita 读取。
+ucm（ulleo Comic Manager）是一款适用于 **macOS 和 Windows** 的本地漫画整理工具。你可以将 EhViewer 下载的漫画按作者、社团或系列分组，编辑标题和标签，再生成带 `ComicInfo.xml` 的 CBZ，供 Kavita 读取。
 
 **下载源始终只读。** 整理结果保存在本地 SQLite 工作库中，CBZ 写入单独的目标书库。扫描、编辑和打包都能离线完成，按需联网补全标签。
+
+[下载预览版](https://github.com/ulleo/ucm/releases) · [反馈问题](https://github.com/ulleo/ucm/issues)
 
 [构建应用](#本地构建与启动) · [第一次入库](#第一次入库) · [浏览和整理](#浏览和整理) · [常见问题](#常见问题) · [备份与日志](#备份与日志) · [开发与测试](#测试与验证)
 
@@ -17,8 +19,8 @@ npm run package
 
 | 平台 | 环境要求 | 构建产物 |
 | --- | --- | --- |
-| macOS | macOS 13.0 起，构建需要 Xcode 命令行工具 | `build/EHV Organizer.app` |
-| Windows | 运行需要 WebView2 | `build/EHV Organizer.exe` |
+| macOS | macOS 13.0 起，构建需要 Xcode 命令行工具 | `build/ucm.app` |
+| Windows | 运行需要 WebView2 | `build/ucm.exe` |
 
 构建完成后，双击对应的应用即可启动。macOS 本地构建使用临时签名，未公证。Windows 产物没有发行签名。
 
@@ -141,6 +143,8 @@ npm run package
 
 恢复时先在副本上核对下载源和书库路径，抽查几本漫画的「源目录」和「目标目录」，确认对应关系后再扫描。若数据库旁还有 `-wal`、`-shm` 或 `-journal` 文件，请保留整套文件，使用 SQLite 的备份功能获取一致的数据库副本。
 
+ucm 沿用原名 EHV Organizer 的设置和日志目录。升级后无需移动工作库或复制配置文件。
+
 | 平台 | 设置与日志所在目录 |
 | --- | --- |
 | macOS | `~/Library/Application Support/EHV Organizer/` |
@@ -161,6 +165,8 @@ npm run package
 
 ## 测试与验证
 
+界面和桌面打包共用[图标源文件](frontend/public/ucm.svg)。配色、构图和缩放检查见[应用图标设计](docs/app-icon.md)。
+
 项目使用 Go、Wails 3、Vue 3、TypeScript 和 Tailwind CSS。[应用入口](main.go)注册 Wails 服务，[前端](frontend/src/)通过 [bridge.ts](frontend/src/bridge.ts) 调用 [Go 业务代码](internal/)。依赖在仓库根目录管理。
 
 在仓库根目录运行 `npm ci` 安装依赖。`npm run dev` 会构建前端并启动应用。Go 编译时会嵌入 `frontend/dist/`，因此首次编译或修改界面后，要先构建前端。
@@ -173,6 +179,8 @@ go vet ./...
 ```
 
 [双平台工作流](.github/workflows/desktop.yml)在 macOS 和 Windows 上分别构建应用，验证两次启动、恢复工作库和正常退出。常规测试只使用隔离的合成数据，不启动应用。
+
+手动运行 Desktop 工作流时，macOS 会先合并 Apple 芯片和 Intel 两种架构，再执行启动验收。验收通过后，工作流上传通用 DMG 和 Windows x64 ZIP，产物名称包含构建提交号。
 
 <details>
 <summary>在本地验证应用启动和工作库恢复</summary>
@@ -200,4 +208,4 @@ go test ./internal/library -run '^$' -bench '^BenchmarkBatchPackLargePages$' -be
 
 ## 许可证
 
-EHV Organizer 的项目代码采用 [GNU 通用公共许可证第 3 版](LICENSE)，仅限第 3 版（`GPL-3.0-only`）。
+ucm 的项目代码采用 [GNU 通用公共许可证第 3 版](LICENSE)，仅限第 3 版（`GPL-3.0-only`）。

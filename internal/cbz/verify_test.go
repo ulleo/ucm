@@ -4,7 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"database/sql"
-	"github.com/ulleo/ehv-organizer/internal/cbz"
+	"github.com/ulleo/ucm/internal/cbz"
 	"os"
 	"path/filepath"
 	"strings"

@@ -12,8 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/ulleo/ehv-organizer/internal/cbz"
-	"github.com/ulleo/ehv-organizer/internal/trash"
+	"github.com/ulleo/ucm/internal/cbz"
+	"github.com/ulleo/ucm/internal/trash"
 )
 
 type Removal struct {

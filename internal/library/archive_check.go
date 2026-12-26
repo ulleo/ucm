@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/ulleo/ehv-organizer/internal/cbz"
+	"github.com/ulleo/ucm/internal/cbz"
 )
 
 // A metadata check can maintain an existing claim but cannot restore one.

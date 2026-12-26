@@ -2,8 +2,8 @@
 /build/
 /frontend/dist/
 node_modules/
-/ehv-organizer
-/ehv-organizer.exe
+/ucm
+/ucm.exe
 
 # Local environments left by older checkouts
 .venv/

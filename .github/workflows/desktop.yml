@@ -1,6 +1,7 @@
 name: Desktop
 
 'on':
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]
@@ -32,7 +33,42 @@ jobs:
       - run: npm test
       - name: 构建本地桌面应用
         run: npm run package
+      - name: 合并 macOS 发布版的两种架构
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'macOS'
+        run: |
+          binary=build/ucm.app/Contents/MacOS/ucm
+          arch=$(go env GOARCH)
+          cp "$binary" "build/ucm-$arch"
+          if [ "$arch" = arm64 ]; then other=amd64; else other=arm64; fi
+          CGO_ENABLED=1 GOARCH="$other" node package.mjs
+          lipo -create "$binary" "build/ucm-$arch" -output build/ucm-universal
+          mv build/ucm-universal "$binary"
+          lipo "$binary" -verify_arch arm64
+          lipo "$binary" -verify_arch x86_64
+          codesign --force --sign - build/ucm.app
       - name: 验证桌面功能、产物启动、重开与旧库恢复
         env:
           EHV_TEST_LAUNCH: '1'
         run: go test -count=1 ./...
+      - name: 制作 macOS 通用安装镜像
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'macOS'
+        run: |
+          mkdir build/image
+          ditto build/ucm.app build/image/ucm.app
+          ln -s /Applications build/image/Applications
+          cp LICENSE build/image/LICENSE.txt
+          hdiutil create -volname ucm -srcfolder build/image -fs HFS+ -format UDZO build/ucm.dmg
+          hdiutil verify build/ucm.dmg
+      - name: 制作 Windows x64 压缩包
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Windows'
+        run: |
+          Copy-Item LICENSE build/LICENSE.txt
+          Compress-Archive -Path build/ucm.exe, build/LICENSE.txt -DestinationPath build/ucm.zip
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: ucm-${{ runner.os }}-${{ github.sha }}
+          path: |
+            build/ucm.dmg
+            build/ucm.zip
+          if-no-files-found: error

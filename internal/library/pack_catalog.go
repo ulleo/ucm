@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 
-	"github.com/ulleo/ehv-organizer/internal/cbz"
+	"github.com/ulleo/ucm/internal/cbz"
 )
 
 // SQLite's data_version and total_changes are connection-local. Keep the

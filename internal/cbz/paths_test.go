@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ulleo/ehv-organizer/internal/cbz"
+	"github.com/ulleo/ucm/internal/cbz"
 )
 
 func TestMissingFileReservesPortableNames(t *testing.T) {

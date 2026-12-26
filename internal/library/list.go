@@ -11,7 +11,7 @@ import (
 
 var (
 	unreadable  = errors.New("无法读取整理库，请确认文件存在并有读取权限。")
-	unsupported = errors.New("不支持此数据库结构，请选择 EHV Organizer 的整理库。")
+	unsupported = errors.New("不支持此数据库结构，请选择 ucm 的整理库。")
 )
 
 type Stats struct {

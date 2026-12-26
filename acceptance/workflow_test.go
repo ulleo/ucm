@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ulleo/ehv-organizer/internal/library"
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/library"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 func TestSwitchAndRestore(t *testing.T) {

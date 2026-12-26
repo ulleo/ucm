@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"testing"
 
-	"github.com/ulleo/ehv-organizer/internal/library"
+	"github.com/ulleo/ucm/internal/library"
 )
 
 func TestSeriesCreateAndReopen(t *testing.T) {

@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/ulleo/ehv-organizer/internal/safepath"
+	"github.com/ulleo/ucm/internal/safepath"
 )
 
 // Library resolves the reservations for one filesystem check.

@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/tasks"
 	_ "modernc.org/sqlite"
 )
 
@@ -120,7 +120,7 @@ func openReadOnly(path string) (*sql.DB, error) {
 		db.Close()
 	}
 	if ehviewer {
-		return nil, errors.New("选中的是 EhViewer 导出库，请选择 EHV Organizer 的整理库。")
+		return nil, errors.New("选中的是 EhViewer 导出库，请选择 ucm 的整理库。")
 	}
 	if !organizer {
 		return nil, unsupported

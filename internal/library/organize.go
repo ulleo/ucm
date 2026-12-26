@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 var (

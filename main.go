@@ -6,17 +6,20 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/ulleo/ehv-organizer/internal/library"
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/library"
+	"github.com/ulleo/ucm/internal/tasks"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
 //go:embed all:frontend/dist
 var assets embed.FS
 
+//go:embed frontend/dist/ucm.png
+var appIcon []byte
+
 func chooseLibrary() (string, error) {
 	return application.Get().Dialog.OpenFile().
-		SetTitle("选择 EHV Organizer 整理库").
+		SetTitle("选择 ucm 整理库").
 		CanChooseFiles(true).
 		CanCreateDirectories(false).
 		PromptForSingleSelection()
@@ -33,6 +36,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	// Keep the existing profile and single-instance key across the rename.
 	books := library.NewDesktop(chooseLibrary, filepath.Join(configDir, "EHV Organizer", "desktop.yaml"))
 	library.EnableDiagnostics(books)
 	files := &library.Dialogs{Library: books, Pick: choosePath, OpenFolder: func(path string) error {
@@ -41,7 +45,8 @@ func main() {
 		return application.Get().Browser.OpenURL(address)
 	}}
 	app := application.New(application.Options{
-		Name:           "EHV Organizer",
+		Name:           "ucm",
+		Icon:           appIcon,
 		SingleInstance: &application.SingleInstanceOptions{UniqueID: "com.github.ulleo.ehv-organizer"},
 		Services: []application.Service{
 			application.NewService(books),
@@ -56,7 +61,7 @@ func main() {
 		app.Event.Emit("ehv:task-progress", p)
 	})
 	app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title: "EHV Organizer",
+		Title: "ucm",
 		Width: 1120, Height: 760,
 		MinWidth: 820, MinHeight: 520,
 		URL: "/",

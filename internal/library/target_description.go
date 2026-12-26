@@ -10,7 +10,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/ulleo/ehv-organizer/internal/cbz"
+	"github.com/ulleo/ucm/internal/cbz"
 )
 
 type targetDescription struct {

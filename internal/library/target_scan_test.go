@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ulleo/ehv-organizer/internal/library"
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/library"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 func targetScan(t *testing.T, s *library.Service) *tasks.Result {

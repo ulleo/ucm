@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ulleo/ehv-organizer/internal/library"
+	"github.com/ulleo/ucm/internal/library"
 )
 
 func TestRecoverFromTargetLibrary(t *testing.T) {

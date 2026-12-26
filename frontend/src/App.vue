@@ -79,15 +79,8 @@ async function load(restore = false) {
   <main class="flex h-screen flex-col" :aria-busy="busy">
     <header class="app-bar flex shrink-0 items-center gap-3 border-b border-slate-200 bg-white">
       <div class="flex min-w-0 items-center gap-3">
-        <div class="grid size-9 shrink-0 place-items-center rounded-[10px] bg-teal-800 shadow-xs">
-          <svg class="size-7" viewBox="0 0 28 28" fill="none" aria-hidden="true">
-            <rect x="4" y="6" width="5" height="16" rx="1.3" fill="#99f6e4"/>
-            <rect x="10.5" y="4" width="5" height="18" rx="1.3" fill="white"/>
-            <path d="M12 8h2m-2 10h2M5.5 17h2" stroke="#115e59" stroke-linecap="round"/>
-            <rect x="16" y="7" width="5" height="16" rx="1.3" transform="rotate(-15 16 7)" fill="#fcd18b"/>
-          </svg>
-        </div>
-        <span class="shrink-0 text-lg font-semibold tracking-tight" :class="{ 'max-[1030px]:hidden': page }">EHV Organizer</span>
+        <img src="/ucm.svg" alt="" class="size-9 shrink-0 scale-[calc(1024/824)]">
+        <span class="shrink-0 text-lg font-semibold tracking-tight" :class="{ 'max-[1030px]:hidden': page }">ucm</span>
         <div v-if="page" class="min-w-0 min-[1031px]:ml-1 min-[1031px]:border-l min-[1031px]:border-slate-200 min-[1031px]:pl-4">
           <div class="truncate text-sm font-semibold" :title="page.name">{{ page.name }}</div>
           <div class="flex items-center gap-1.5 whitespace-nowrap text-xs text-slate-600">

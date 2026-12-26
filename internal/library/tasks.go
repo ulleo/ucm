@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 func (s *Service) TaskProgress(id string) (tasks.Progress, error) {

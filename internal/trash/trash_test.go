@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ulleo/ehv-organizer/internal/trash"
+	"github.com/ulleo/ucm/internal/trash"
 )
 
 func TestNativeRecycle(t *testing.T) {

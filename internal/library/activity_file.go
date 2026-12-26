@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ulleo/ehv-organizer/internal/safepath"
+	"github.com/ulleo/ucm/internal/safepath"
 )
 
 const (

@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/ulleo/ehv-organizer/internal/library"
+	"github.com/ulleo/ucm/internal/library"
 )
 
 // A gallery can appear between two edits without a catalog change.

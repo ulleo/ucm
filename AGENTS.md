@@ -37,7 +37,7 @@ go vet ./...
 
 ### Issue tracker
 
-新任务和规格使用 `ulleo/ehv-organizer` 的 GitHub Issues。详见 `docs/agents/issue-tracker.md`。
+新任务和规格使用 `ulleo/ucm` 的 GitHub Issues。详见 `docs/agents/issue-tracker.md`。
 
 ### Triage labels
 

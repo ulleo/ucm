@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 func TestPackProgressLargePage(t *testing.T) {

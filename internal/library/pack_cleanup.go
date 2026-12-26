@@ -5,7 +5,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/ulleo/ehv-organizer/internal/safepath"
+	"github.com/ulleo/ucm/internal/safepath"
 )
 
 // Restrict cleanup to the confirmed copy in the original library. A new

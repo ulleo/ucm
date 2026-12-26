@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 // Only the batch owner advances committed counts. Workers report bytes accepted

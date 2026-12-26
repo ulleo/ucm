@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/ulleo/ehv-organizer/internal/safepath"
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/safepath"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 type targetCandidate struct {

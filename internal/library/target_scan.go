@@ -9,9 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/ulleo/ehv-organizer/internal/cbz"
-	"github.com/ulleo/ehv-organizer/internal/safepath"
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/cbz"
+	"github.com/ulleo/ucm/internal/safepath"
+	"github.com/ulleo/ucm/internal/tasks"
 	"modernc.org/sqlite"
 )
 

@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ulleo/ehv-organizer/internal/library"
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/library"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 func awaitPack(t *testing.T, s *library.Service, id string) tasks.Result {

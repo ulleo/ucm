@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 // Pause the real worker at a progress boundary so even a very fast laptop

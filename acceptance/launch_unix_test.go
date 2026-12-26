@@ -18,7 +18,7 @@ func desktopExecutable(t *testing.T, build string) string {
 	if runtime.GOOS != "darwin" {
 		t.Fatal("桌面启动验收仅支持 macOS 和 Windows")
 	}
-	app := filepath.Join(build, "EHV Organizer.app")
+	app := filepath.Join(build, "ucm.app")
 	contents := filepath.Join(app, "Contents")
 	info := func(key string) string {
 		value, err := exec.Command("plutil", "-extract", key, "raw", "-o", "-", filepath.Join(contents, "Info.plist")).Output()

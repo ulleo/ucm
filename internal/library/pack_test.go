@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ulleo/ehv-organizer/internal/library"
+	"github.com/ulleo/ucm/internal/library"
 )
 
 func packSetup(t *testing.T) (*library.Service, library.Paths) {

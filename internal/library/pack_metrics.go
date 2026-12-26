@@ -3,7 +3,7 @@ package library
 import (
 	"time"
 
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 // Only counts, fixed labels and durations may enter the batch log.

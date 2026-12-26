@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/ulleo/ehv-organizer/internal/safepath"
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/safepath"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 func (s *Service) StartPackAll() (string, error) {

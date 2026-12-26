@@ -7,8 +7,8 @@ import (
 	"io"
 	"os"
 
-	"github.com/ulleo/ehv-organizer/internal/cbz"
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/cbz"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 // A missing or unmounted library is not evidence that an archive was deleted.

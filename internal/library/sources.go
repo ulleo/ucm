@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/ulleo/ehv-organizer/internal/safepath"
+	"github.com/ulleo/ucm/internal/safepath"
 )
 
 // Only the writer updates the history. A source remains read-only after

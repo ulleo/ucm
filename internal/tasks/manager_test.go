@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 func TestOneWorkerAndConsistentResultOnReopen(t *testing.T) {

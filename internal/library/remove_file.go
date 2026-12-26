@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/ulleo/ehv-organizer/internal/trash"
+	"github.com/ulleo/ucm/internal/trash"
 )
 
 // Keep an independent, verified copy until the database commit. Neither

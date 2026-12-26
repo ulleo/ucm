@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/ulleo/ehv-organizer/internal/safepath"
+	"github.com/ulleo/ucm/internal/safepath"
 )
 
 // Folded filename -> owner -> original relative path. Several records can

@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 func withDiagnostics(t *testing.T, root string) *Service {

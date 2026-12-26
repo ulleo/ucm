@@ -11,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/ulleo/ehv-organizer/internal/safepath"
+	"github.com/ulleo/ucm/internal/safepath"
 )
 
 // Verify includes every page's CRC. Use this before granting packed status,

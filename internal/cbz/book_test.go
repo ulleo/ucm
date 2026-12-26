@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ulleo/ehv-organizer/internal/cbz"
+	"github.com/ulleo/ucm/internal/cbz"
 	_ "modernc.org/sqlite"
 )
 

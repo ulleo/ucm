@@ -1,6 +1,6 @@
 {
-  "name": "ehv-organizer-frontend",
-  "version": "0.1.0",
+  "name": "ucm-frontend",
+  "version": "0.1.0-preview.2",
   "private": true,
   "type": "module",
   "scripts": {
@@ -17,10 +17,12 @@
     "vue": "^3.5.47"
   },
   "devDependencies": {
+    "@resvg/resvg-js": "^2.6.2",
     "@tailwindcss/vite": "^4.0.0",
     "@vitejs/plugin-vue": "^5.2.4",
     "@vue/test-utils": "^2.6.0",
     "jsdom": "^26.1.0",
+    "resedit": "^3.1.1",
     "tailwindcss": "^4.3.3",
     "typescript": "^5.9.3",
     "vite": "^5.4.0",

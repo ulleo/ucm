@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ulleo/ehv-organizer/internal/library"
-	"github.com/ulleo/ehv-organizer/internal/trash"
+	"github.com/ulleo/ucm/internal/library"
+	"github.com/ulleo/ucm/internal/trash"
 )
 
 func packedRemoval(t *testing.T) (*library.Service, library.Paths, string, string) {

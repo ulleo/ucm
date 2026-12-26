@@ -8,8 +8,8 @@ import (
 	"os"
 	"slices"
 
-	"github.com/ulleo/ehv-organizer/internal/cbz"
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/cbz"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 // Use exactly the names and natural order the packer would write.

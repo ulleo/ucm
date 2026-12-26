@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ulleo/ehv-organizer/internal/cbz"
+	"github.com/ulleo/ucm/internal/cbz"
 )
 
 // Nil means omitted. Empty optional text clears the stored value.

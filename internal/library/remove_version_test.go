@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/ulleo/ehv-organizer/internal/library"
+	"github.com/ulleo/ucm/internal/library"
 )
 
 func removeConfirmed(t *testing.T, s *library.Service, gid string) library.Removal {

@@ -1,7 +1,7 @@
 import { Call as native } from '@wailsio/runtime'
 import type { Setup, TagSyncResult } from './settings'
 
-const pkg = 'github.com/ulleo/ehv-organizer/internal/library'
+const pkg = 'github.com/ulleo/ucm/internal/library'
 export const service = pkg + '.Service'
 export const dialogs = pkg + '.Dialogs'
 const recordMethod = dialogs + '.RecordAction'

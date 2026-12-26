@@ -5,7 +5,7 @@ import (
 	"errors"
 	"os"
 
-	"github.com/ulleo/ehv-organizer/internal/cbz"
+	"github.com/ulleo/ucm/internal/cbz"
 )
 
 type Detail struct {

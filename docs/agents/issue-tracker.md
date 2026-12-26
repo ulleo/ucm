@@ -1,6 +1,6 @@
 # GitHub Issues
 
-新任务和规格发布到 `ulleo/ehv-organizer` 的 GitHub Issues，统一使用 `gh`。
+新任务和规格发布到 `ulleo/ucm` 的 GitHub Issues，统一使用 `gh`。
 仓库公开，发布前移除凭据和本地数据。保留 `.scratch/` 中的历史任务，按路径查阅。
 
 ## 任务操作

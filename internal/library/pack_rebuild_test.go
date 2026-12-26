@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ulleo/ehv-organizer/internal/library"
+	"github.com/ulleo/ucm/internal/library"
 )
 
 func rebuildSetup(t *testing.T, rel string) (*library.Service, library.Paths) {

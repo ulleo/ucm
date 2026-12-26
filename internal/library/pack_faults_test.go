@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/ulleo/ehv-organizer/internal/library"
+	"github.com/ulleo/ucm/internal/library"
 )
 
 func packWith(t *testing.T, s *library.Service, disk library.PackStorage) (*library.PackResult, error) {

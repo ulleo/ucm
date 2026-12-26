@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ulleo/ehv-organizer/internal/tasks"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 // EnableDiagnostics is called only by the desktop entry point, before serving
