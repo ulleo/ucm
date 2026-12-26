@@ -95,8 +95,14 @@ func (s *Service) SaveLocalSource(src local.Source) (local.Source, error) {
 	err = Write(s, func(tx *sql.Tx, p Paths) error {
 		if src.ID == "" {
 			src.ID = uuid.NewString()
-		} else if _, err := readLocalSource(tx, src.ID); err != nil {
-			return err
+		} else {
+			old, err := readLocalSource(tx, src.ID)
+			if err != nil {
+				return err
+			}
+			if err := checkLocalBoundaries(tx, old, src); err != nil {
+				return err
+			}
 		}
 		if err := s.retainScanSources(p, []string{src.Root}); err != nil {
 			return err
@@ -104,4 +110,48 @@ func (s *Service) SaveLocalSource(src local.Source) (local.Source, error) {
 		return setLocalConfig(tx, localSourceKey+src.ID, src)
 	})
 	return src, err
+}
+
+func underLocalPath(root, rel string) bool {
+	return root == "." || rel == root || strings.HasPrefix(rel, root+"/")
+}
+
+// A change of drive preserves the original relative paths. Combining or
+// splitting already accepted pictures would break those book identities.
+func checkLocalBoundaries(tx *sql.Tx, old, src local.Source) error {
+	books, err := readLocalBooks(tx)
+	if err != nil {
+		return err
+	}
+	var conflicts []string
+	for _, b := range books {
+		r := b.Record
+		if r.SourceID != src.ID {
+			continue
+		}
+		if r.Kind != "zip" {
+			var merged string
+			for _, rule := range src.Rules {
+				if rule.Merge && underLocalPath(rule.Path, r.Path) && (merged == "" || underLocalPath(rule.Path, merged)) {
+					merged = rule.Path
+				}
+			}
+			if (r.Kind == "merge" && merged != r.Path) || (r.Kind != "merge" && merged != "") {
+				conflicts = append(conflicts, r.Path+" · "+b.GID)
+			}
+		}
+		if old.Root != src.Root {
+			if !fs.ValidPath(r.Path) || !filepath.IsLocal(filepath.FromSlash(r.Path)) {
+				return errors.New("本地漫画的相对路径无效。")
+			}
+			path := filepath.Join(src.Root, filepath.FromSlash(r.Path))
+			if _, err := tx.Exec("UPDATE manga SET source_path=?,updated_at=? WHERE gid=?", path, timestamp(), b.GID); err != nil {
+				return err
+			}
+		}
+	}
+	if len(conflicts) > 0 {
+		return fmt.Errorf("已导入的作品不能合并或拆分，请保留原识别方式：\n%s", strings.Join(conflicts, "\n"))
+	}
+	return nil
 }

@@ -104,3 +104,162 @@ func TestLocalIgnoreMatchesContentsAndCanBeCancelled(t *testing.T) {
 		t.Fatal(p)
 	}
 }
+
+func TestLocalMoveRootAndProtectImportedBookBoundaries(t *testing.T) {
+	for _, merge := range []bool{false, true} {
+		s, src := newLocalSource(t, local.Rule{Path: "四季", Merge: merge})
+		localPage(t, src.Root, "四季/春", "1")
+		localPage(t, src.Root, "四季/冬", "2")
+		p := localPreview(t, s, src)
+		var choices []library.LocalChoice
+		for _, c := range p.Items {
+			choices = append(choices, library.LocalChoice{Path: c.Item.Path, Action: "import"})
+		}
+		applyLocal(t, s, src, p, choices...)
+		p = localPreview(t, s, src)
+		src.Rules[0].Merge = !merge
+		_, err := s.SaveLocalSource(src)
+		if err == nil {
+			t.Fatal("允许合并或拆分", merge)
+		}
+		for _, c := range p.Items {
+			if !strings.Contains(err.Error(), c.GID) || !strings.Contains(err.Error(), c.Item.Path) {
+				t.Fatal(c, err)
+			}
+		}
+		src.Rules[0].Merge = merge
+		src.Rules[0].Artist = "画师"
+		moved := filepath.Join(t.TempDir(), "新盘")
+		if err := os.Rename(src.Root, moved); err != nil {
+			t.Fatal(err)
+		}
+		src.Root = moved
+		if _, err := s.SaveLocalSource(src); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range p.Items {
+			d, err := s.Detail(c.GID)
+			if err != nil || d.SourcePath != filepath.Join(moved, c.Item.Path) || len(d.Tags) != 0 {
+				t.Fatal(d, err)
+			}
+		}
+		src.Disabled = true
+		if _, err := s.SaveLocalSource(src); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.PreviewLocal(src.ID); err == nil {
+			t.Fatal("扫描了已停用来源")
+		}
+		if plan, err := s.PreviewLocalRemoval(src.ID); err != nil || plan.Keep != 0 || plan.Remove != len(p.Items) {
+			t.Fatal(plan, err)
+		}
+	}
+}
+
+func TestLocalMissingOnlyAfterCompleteScanAndExplicitCleanup(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "书", "A")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "书", Action: "import"})
+	gid := localPreview(t, s, src).Items[0].GID
+	old := filepath.Join(src.Root, "书")
+	away := filepath.Join(t.TempDir(), "离线")
+	if err := os.Rename(old, away); err != nil {
+		t.Fatal(err)
+	}
+	for _, run := range []func() string{func() string { return scan(t, s).Status }, func() string { return runScan(t, s, "deep_scanning", s.StartDeepScan).Status }} {
+		if run() != "completed" {
+			t.Fatal("EhViewer 扫描失败")
+		}
+		if _, err := s.Detail(gid); err != nil {
+			t.Fatal("EhViewer 扫描删除了本地漫画", err)
+		}
+	}
+	for _, mode := range []string{"ignore", "zip"} {
+		src.Rules = []local.Rule{{Path: ".", Mode: mode}}
+		if _, err := s.SaveLocalSource(src); err != nil {
+			t.Fatal(err)
+		}
+		if p := localPreview(t, s, src); len(p.Items) != 0 {
+			t.Fatal(p)
+		}
+	}
+	src.Rules = nil
+	if _, err := s.SaveLocalSource(src); err != nil {
+		t.Fatal(err)
+	}
+	p := localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].State != "missing" || p.Items[0].GID != gid {
+		t.Fatal(p)
+	}
+	cleanup := library.LocalChoice{Path: "书", GID: gid, Action: "cleanup"}
+	if err := os.Rename(away, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApplyLocal(src.ID, p.Token, []library.LocalChoice{cleanup}); err == nil {
+		t.Fatal("清理了已重新出现的漫画")
+	}
+	if _, err := s.Detail(gid); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(old, away); err != nil {
+		t.Fatal(err)
+	}
+	applyLocal(t, s, src, localPreview(t, s, src), cleanup)
+	if page, err := s.List(1); err != nil || page.Total != 0 {
+		t.Fatal(page, err)
+	}
+}
+
+func TestLocalReplaceOrDetachWithoutDiscardingOldWork(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: ".", Group: "同人社"})
+	localPage(t, src.Root, "春", "1")
+	localPage(t, src.Root, "夏", "2")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "春", Action: "import"}, library.LocalChoice{Path: "夏", Action: "import"})
+	before := localPreview(t, s, src)
+	notes := "手工备注"
+	actions := []library.LocalChoice{}
+	for _, c := range before.Items {
+		if _, err := s.SaveManga(c.GID, library.MangaEdit{Notes: &notes}); err != nil {
+			t.Fatal(err)
+		}
+		localPage(t, src.Root, c.Item.Path, c.Item.Path+"新版")
+		actions = append(actions, library.LocalChoice{Path: c.Item.Path, GID: c.GID, Action: "replace"})
+	}
+	p := localPreview(t, s, src)
+	if len(p.Items) != 2 || p.Items[0].State != "changed" || p.Items[1].State != "changed" {
+		t.Fatal(p)
+	}
+	applyLocal(t, s, src, p)
+	applyLocal(t, s, src, p, actions...)
+	after := localPreview(t, s, src)
+	for i, c := range after.Items {
+		d, err := s.Detail(c.GID)
+		if err != nil || d.Notes != notes || len(d.Tags) != 1 || c.State != "same" || c.GID != before.Items[i].GID {
+			t.Fatal(d, c, err)
+		}
+	}
+	old := after.Items[0]
+	localPage(t, src.Root, old.Item.Path, "另一部")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: old.Item.Path, Action: "import", GID: old.GID})
+	prior, err := s.Detail(old.GID)
+	if err != nil || prior.SourcePath != "" || prior.Notes != notes {
+		t.Fatal(prior, err)
+	}
+	now := localPreview(t, s, src)
+	if len(now.Items) != 2 || now.Items[0].GID == old.GID {
+		t.Fatal(now)
+	}
+	plan, err := s.PreviewLocalRemoval(src.ID)
+	if err != nil || plan.Remove != 2 || plan.Keep != 0 {
+		t.Fatal(plan, err)
+	}
+	if err := s.RemoveLocalSource(src.ID, plan.Token); err != nil {
+		t.Fatal(err)
+	}
+	if page, err := s.List(1); err != nil || page.Total != 1 || page.Items[0].GID != old.GID {
+		t.Fatal(page, err)
+	}
+	if tags, err := s.TagDefinitions("group"); err != nil || len(tags) != 1 {
+		t.Fatal(tags, err)
+	}
+}

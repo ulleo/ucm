@@ -2,6 +2,8 @@ package library
 
 import (
 	"errors"
+	"os"
+	"slices"
 
 	"github.com/ulleo/ucm/internal/local"
 )
@@ -41,9 +43,16 @@ func scanLocal(db sqliteReader, database, id string) (localScan, error) {
 	if src.Disabled {
 		return scan, errors.New("该本地来源已停用，请先启用。")
 	}
+	root, err := os.Stat(src.Root)
+	if err != nil {
+		return scan, err
+	}
 	inv, err := local.Scan(src)
 	if err != nil {
 		return scan, err
+	}
+	if after, err := os.Stat(src.Root); err != nil || !os.SameFile(root, after) {
+		return scan, errLocalExpired
 	}
 	books, err := readLocalBooks(db)
 	if err != nil {
@@ -63,11 +72,13 @@ func scanLocal(db sqliteReader, database, id string) (localScan, error) {
 		ignored[skip] = true
 	}
 	for _, item := range inv.Items {
+		b, known := originals[item.Path]
+		delete(originals, item.Path)
 		if ignored[local.Ignored{Path: item.Path, Hash: item.Hash}] {
 			continue
 		}
 		c := LocalCandidate{Item: item, State: "new"}
-		if b, ok := originals[item.Path]; ok {
+		if known {
 			c.GID = b.GID
 			c.State = "same"
 			if b.Record.Hash != item.Hash {
@@ -75,6 +86,22 @@ func scanLocal(db sqliteReader, database, id string) (localScan, error) {
 			}
 		}
 		scan.Items = append(scan.Items, c)
+	}
+	for _, b := range books {
+		r := b.Record
+		if r.SourceID != id || originals[r.Path].GID != b.GID || !local.Covers(src, r.Path, r.Kind) {
+			continue
+		}
+		if slices.ContainsFunc(inv.Gaps, func(gap string) bool {
+			return underLocalPath(gap, r.Path) || r.Kind == "merge" && underLocalPath(r.Path, gap)
+		}) {
+			continue
+		}
+		if b.PackedPath != "" {
+			scan.Warnings = append(scan.Warnings, r.Path+" 原件缺失，保留入库登记："+b.GID)
+			continue
+		}
+		scan.Items = append(scan.Items, LocalCandidate{State: "missing", GID: b.GID, Item: local.Item{Path: r.Path, Kind: r.Kind, Metadata: r.Metadata}})
 	}
 	scan.Token, err = localToken(database, src, books, inv)
 	return scan, err

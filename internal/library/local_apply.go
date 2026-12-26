@@ -38,9 +38,29 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 			}
 			delete(candidates, choice.Path)
 			switch {
+			case choice.Action == "cleanup" && c.State == "missing":
+				if err := removeLocalBook(tx, c.GID); err != nil {
+					return err
+				}
 			case choice.Action == "ignore" && c.Item.Hash != "":
 				scan.src.Ignored = append(scan.src.Ignored, local.Ignored{Path: c.Item.Path, Hash: c.Item.Hash})
-			case choice.Action == "import" && c.State == "new":
+			case choice.Action == "replace" && c.State == "changed":
+				if err := linkLocalBook(tx, c.GID, scan.src, c.Item); err != nil {
+					return err
+				}
+				if err := MarkStale(tx, c.GID); err != nil {
+					return err
+				}
+			case choice.Action == "import" && (c.State == "new" || c.State == "changed"):
+				if c.State == "changed" {
+					r, err := loadLocalRecord(tx, c.GID)
+					if err != nil {
+						return err
+					}
+					if err := detachLocalBook(tx, c.GID, r); err != nil {
+						return err
+					}
+				}
 				if err := importLocal(tx, scan.src, c.Item, choice.Metadata); err != nil {
 					return err
 				}
@@ -53,6 +73,20 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 		}
 		return nil
 	})
+}
+
+func linkLocalBook(tx *sql.Tx, gid string, src local.Source, item local.Item) error {
+	r, err := loadLocalRecord(tx, gid)
+	if err != nil {
+		return err
+	}
+	r.SourceID, r.Path, r.Kind = src.ID, item.Path, item.Kind
+	r.Hash, r.Payload = item.Hash, item.Payload
+	path := filepath.Join(src.Root, filepath.FromSlash(item.Path))
+	if _, err := tx.Exec("UPDATE manga SET source_path=?,updated_at=? WHERE gid=?", path, timestamp(), gid); err != nil {
+		return err
+	}
+	return saveLocalRecord(tx, gid, r)
 }
 
 func importLocal(tx *sql.Tx, src local.Source, item local.Item, edit *local.Metadata) error {

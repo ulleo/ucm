@@ -47,7 +47,7 @@ func sourceFingerprint(path string) (string, error) {
 }
 
 func unlinkedBooks(tx *sql.Tx) (map[string]string, error) {
-	rows, err := tx.Query("SELECT gid,coalesce(packed_path,'') FROM manga WHERE source_path=''")
+	rows, err := tx.Query("SELECT gid,coalesce(packed_path,'') FROM manga WHERE source_path='' AND gid NOT GLOB 'local:*'")
 	if err != nil {
 		return nil, err
 	}
