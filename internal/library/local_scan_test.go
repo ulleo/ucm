@@ -420,3 +420,39 @@ func TestLocalCleanupRequiresAbsentOriginalNotJustNoPictures(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLocalCleanupAndRemovalRecheckSeriesEdits(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "书", "图")
+	gid := groupedLocalBook(t, s, src, "书")
+	if err := os.Rename(filepath.Join(src.Root, "书"), filepath.Join(t.TempDir(), "书")); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.CreateSeries(library.NewSeries{Name: "四季", TargetFolder: "精选"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, edit := range []library.SeriesEdit{{GID: gid, Chapter: new("1")}, {GID: gid, Chapter: new("2-3")}, {GID: gid, SortOrder: new(4)}} {
+		p := localPreview(t, s, src)
+		plan, err := s.PreviewLocalRemoval(src.ID)
+		if err != nil || plan.Remove != 1 || len(p.Items) != 1 || p.Items[0].State != "missing" {
+			t.Fatal(plan, p, err)
+		}
+		update := s.ReorderSeries
+		if i == 0 {
+			update = s.AddSeriesMembers
+		}
+		if err := update(id, []library.SeriesEdit{edit}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.ApplyLocal(src.ID, p.Token, []library.LocalChoice{{Path: "书", Action: "cleanup", GID: gid}}); err == nil {
+			t.Fatalf("系列关联变化后仍允许按旧预览清理：%+v", edit)
+		}
+		if err := s.RemoveLocalSource(src.ID, plan.Token); err == nil {
+			t.Fatalf("系列关联变化后仍允许按旧预览移除来源：%+v", edit)
+		}
+	}
+	if d, err := s.Detail(gid); err != nil || len(d.Series) != 1 || d.Series[0].Chapter != "2-3" {
+		t.Fatal(d, err)
+	}
+}

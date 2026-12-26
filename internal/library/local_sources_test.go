@@ -121,3 +121,26 @@ func TestLocalSourceRemovalRechecksPreviewAndKeepsRootsProtected(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalSourceRemovalRechecksCountsAfterPacking(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "书", "原页")
+	gid := groupedLocalBook(t, s, src, "书")
+	plan, err := s.PreviewLocalRemoval(src.ID)
+	if err != nil || plan.Remove != 1 || plan.Keep != 0 {
+		t.Fatal(plan, err)
+	}
+	packed, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveLocalSource(src.ID, plan.Token); err == nil {
+		t.Fatal("允许用打包前的保留和移除数量确认操作")
+	}
+	if d, err := s.Detail(gid); err != nil || d.SourcePath != filepath.Join(src.Root, "书") || d.PackedPath != packed.Path {
+		t.Fatal(d, err)
+	}
+	if next, err := s.PreviewLocalRemoval(src.ID); err != nil || next.Remove != 0 || next.Keep != 1 {
+		t.Fatal(next, err)
+	}
+}
