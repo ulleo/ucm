@@ -29,31 +29,43 @@ type localScan struct {
 	LocalPreview
 }
 
-func (s *Service) PreviewLocal(id string) (LocalPreview, error) {
-	return readSnapshot(s, func(db sqliteReader) (LocalPreview, error) {
-		scan, err := scanLocal(db, s.path, id)
-		return scan.LocalPreview, err
-	})
+type localScanInput struct {
+	database string
+	src      local.Source
+	books    []localBook
 }
 
-func scanLocal(db sqliteReader, database, id string) (localScan, error) {
-	var scan localScan
+func (s *Service) PreviewLocal(id string) (LocalPreview, error) {
+	input, err := readSnapshot(s, func(db sqliteReader) (localScanInput, error) {
+		return readLocalScanInput(db, s.path, id)
+	})
+	if err != nil {
+		return LocalPreview{}, err
+	}
+	scan, err := scanLocal(input)
+	return scan.LocalPreview, err
+}
+
+func readLocalScanInput(db sqliteReader, database, id string) (localScanInput, error) {
 	src, err := readLocalSource(db, id)
 	if err != nil {
-		return scan, err
+		return localScanInput{}, err
 	}
 	if src.Disabled {
-		return scan, errors.New("该本地来源已停用，请先启用。")
+		return localScanInput{}, errors.New("该本地来源已停用，请先启用。")
 	}
+	books, err := readLocalBooks(db)
+	return localScanInput{database: database, src: src, books: books}, err
+}
+
+func scanLocal(input localScanInput) (localScan, error) {
+	var scan localScan
+	src, books := input.src, input.books
 	root, err := os.Stat(src.Root)
 	if err != nil {
 		return scan, err
 	}
 	inv, err := local.Scan(src)
-	if err != nil {
-		return scan, err
-	}
-	books, err := readLocalBooks(db)
 	if err != nil {
 		return scan, err
 	}
@@ -77,7 +89,7 @@ func scanLocal(db sqliteReader, database, id string) (localScan, error) {
 			scan.Items[i].Item.Metadata = *current[c.GID]
 		}
 	}
-	scan.Token, err = localToken(database, src, books, inv.Gaps, scan.LocalPreview)
+	scan.Token, err = localToken(input.database, src, books, inv.Gaps, scan.LocalPreview)
 	return scan, err
 }
 
