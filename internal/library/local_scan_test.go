@@ -265,6 +265,45 @@ func TestLocalReplaceOrDetachWithoutDiscardingOldWork(t *testing.T) {
 	}
 }
 
+func TestLocalCaseOnlyRenameKeepsIdentity(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "Book", "初版")
+	gid := groupedLocalBook(t, s, src, "Book")
+	old, next := filepath.Join(src.Root, "Book"), filepath.Join(src.Root, "BOOK")
+	if err := os.Rename(old, next); err != nil {
+		t.Fatal(err)
+	}
+	p := localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].State != "moved" || p.Items[0].GID != gid || p.Items[0].Item.Path != "BOOK" {
+		t.Fatal(p)
+	}
+	applyLocal(t, s, src, p, library.LocalChoice{Path: "BOOK", Action: "move", GID: gid})
+	if d, err := s.Detail(gid); err != nil || d.SourcePath != next {
+		t.Fatal(d, err)
+	}
+	if _, err := os.Lstat(old); os.IsNotExist(err) {
+		// Case-sensitive volumes allow both spellings to coexist.
+		localPage(t, src.Root, "Book", "新版")
+		p := localPreview(t, s, src)
+		if len(p.Items) != 2 || p.Items[0].GID != gid || p.Items[0].State != "same" || p.Items[1].State != "new" {
+			t.Fatal(p)
+		}
+		return
+	}
+	if err := os.Rename(next, old); err != nil {
+		t.Fatal(err)
+	}
+	localPage(t, src.Root, "Book", "新版")
+	p = localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].GID != gid || p.Items[0].State != "changed" {
+		t.Fatal(p)
+	}
+	applyLocal(t, s, src, p, library.LocalChoice{Path: "Book", Action: "replace", GID: gid})
+	if d, err := s.Detail(gid); err != nil || d.SourcePath != old || d.Title != "Book" {
+		t.Fatal(d, err)
+	}
+}
+
 func TestLocalMoveRequiresMissingOriginalAndUniqueContents(t *testing.T) {
 	s, src := newLocalSource(t)
 	localPage(t, src.Root, "原件", "1")
