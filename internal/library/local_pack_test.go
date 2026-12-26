@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -399,6 +400,47 @@ func TestLocalDetachedReplacementMustReconnectBeforeRepack(t *testing.T) {
 				t.Fatalf("接回后全库打包未写入新版：%+v", got)
 			}
 			checkLocalCBZ(t, path, gid, oldEntry{"01.jpg", "新版", zip.Store})
+		})
+	}
+}
+
+func TestLocalPackChecksRegisteredPagesEvenWithMatchingDescription(t *testing.T) {
+	for _, mode := range []string{"全库", "单本"} {
+		t.Run(mode, func(t *testing.T) {
+			s, src := newLocalSource(t)
+			localPage(t, src.Root, "书", "原版")
+			gid := groupedLocalBook(t, s, src, "书")
+			r, err := s.Pack(gid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(s.Settings().Kavita, r.Path)
+			z, err := zip.OpenReader(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			xml, err := fs.ReadFile(z, "ComicInfo.xml")
+			z.Close()
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeLegacy(t, path, oldEntry{"ComicInfo.xml", string(xml), zip.Store}, oldEntry{"01.jpg", "换页", zip.Store})
+			before := readBytes(t, path)
+			if mode == "全库" {
+				id, err := s.StartPackAll()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := awaitPack(t, s, id); got.Failed != 1 || got.Skipped != 0 {
+					t.Errorf("换页后未报告入库冲突：%+v", got)
+				}
+			} else if _, err := s.Pack(gid); err == nil {
+				t.Error("覆盖了内容已变的登记包")
+			}
+			d, err := s.Detail(gid)
+			if err != nil || d.Status != "organized" || d.PackedPath != r.Path || !bytes.Equal(before, readBytes(t, path)) {
+				t.Fatalf("换页后应保留旧件和登记并等待重打：%+v %v", d, err)
+			}
 		})
 	}
 }
