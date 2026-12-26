@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ulleo/ucm/internal/cbz"
+	"github.com/ulleo/ucm/internal/local"
 	"github.com/ulleo/ucm/internal/safepath"
 	"github.com/ulleo/ucm/internal/tasks"
 	"modernc.org/sqlite"
@@ -137,7 +138,12 @@ func (file targetCandidate) verify(tx *sql.Tx, lib *cbz.Library, complete bool) 
 	if doc.IDs[0] != file.gid {
 		return update, errors.New("盘点后编号已变化")
 	}
-	digest, err := cbz.PayloadFingerprint(z)
+	var images, digest string
+	if strings.HasPrefix(file.gid, "local:") {
+		images, digest, err = local.Fingerprints(z)
+	} else {
+		digest, err = cbz.PayloadFingerprint(z)
+	}
 	if err != nil {
 		return update, err
 	}
@@ -155,6 +161,11 @@ func (file targetCandidate) verify(tx *sql.Tx, lib *cbz.Library, complete bool) 
 	if errors.Is(err, sql.ErrNoRows) {
 		if err := doc.insert(tx, file.rel); err != nil {
 			return update, err
+		}
+		if images != "" {
+			if err := saveLocalRecord(tx, file.gid, local.Record{Hash: images, Payload: digest}); err != nil {
+				return update, err
+			}
 		}
 		book, err = cbz.Load(tx, file.gid)
 	}
@@ -188,6 +199,20 @@ func (file targetCandidate) verify(tx *sql.Tx, lib *cbz.Library, complete bool) 
 		actual, _, _ := strings.Cut(targetKey(file.rel), "/")
 		if group != actual {
 			return update, errors.New("新分组名称不合规范")
+		}
+	}
+	if images != "" {
+		record, err := loadLocalRecord(tx, file.gid)
+		if err != nil {
+			return update, err
+		}
+		if record.SourceID != "" && images != record.Hash {
+			if update.new || root != lib.Root() || previous == "" {
+				return update, errors.New("本地 CBZ 图片与已确认原件不一致")
+			}
+			update.warning = "旧包与已确认的新版图片不同，已保留入库登记，等待重打"
+			update.stale = book.Status == "packed"
+			return update, MarkStale(tx, file.gid)
 		}
 	}
 	if !book.MatchesPath(file.rel) || !bytes.Equal(book.ComicInfo, raw) {

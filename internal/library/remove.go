@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/ulleo/ucm/internal/cbz"
+	"github.com/ulleo/ucm/internal/local"
 	"github.com/ulleo/ucm/internal/trash"
 )
 
@@ -124,7 +125,24 @@ func removalRisk(tx *sql.Tx, lib *cbz.Library, d *Detail, packed string, payload
 	if d.SourcePath == "" {
 		return "", "未登记原件位置。"
 	}
-	digest, err := sourceFingerprint(d.SourcePath)
+	var digest string
+	var err error
+	if strings.HasPrefix(d.GID, "local:") {
+		input, loadErr := localOriginal(tx, d.GID)
+		if loadErr != nil {
+			return "", fmt.Sprintf("无法核对原件（%v）。", loadErr)
+		}
+		item, readErr := local.Stream(input.src, input.record, nil)
+		digest, err = item.Payload, readErr
+		if err == nil && item.Pages == 0 {
+			return "", "找不到原件，来源可能已离线。"
+		}
+		if err == nil && item.Hash != input.record.Hash {
+			return digest, "本地原件图片已变化，请先重新预览。"
+		}
+	} else {
+		digest, err = sourceFingerprint(d.SourcePath)
+	}
 	if os.IsNotExist(err) {
 		return "", "找不到原件，下载盘可能已离线。"
 	}
