@@ -77,7 +77,8 @@ func (t tag) format(local bool) string {
 	if local {
 		ns, name, _ := ParseTag(value)
 		_, suffix, _ := strings.Cut(t.name, "(")
-		if ns != t.namespace || name != t.name || strings.Contains(display, ":") || strings.Contains(suffix, ":") {
+		if ns != t.namespace || name != t.name || strings.ContainsAny(t.namespace, "()") ||
+			strings.Contains(display, ":") || strings.Contains(suffix, ":") {
 			return ":" + escapeTag.Replace(display) + ":" + escapeTag.Replace(t.namespace) + ":" + t.name
 		}
 	}

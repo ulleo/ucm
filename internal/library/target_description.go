@@ -158,7 +158,8 @@ func (doc targetDescription) insertTags(tx *sql.Tx, gid, now string) error {
 			return errors.New("标签缺少命名空间或原名")
 		}
 		_, suffix, _ := strings.Cut(name, "(")
-		if strings.ContainsAny(ns, "()") || !isLocal && display == "" && strings.Contains(suffix, ":") {
+		explicit := isLocal && strings.HasPrefix(raw, ":")
+		if !explicit && strings.ContainsAny(ns, "()") || !isLocal && display == "" && strings.Contains(suffix, ":") {
 			return errors.New("无法确认标签的命名空间或原名，请核对：" + raw)
 		}
 		key := TagKey{ns, name}

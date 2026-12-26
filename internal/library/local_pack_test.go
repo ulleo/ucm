@@ -512,10 +512,13 @@ func TestLocalTargetRecoveryRequiresReviewForAmbiguousLegacyTags(t *testing.T) {
   <Tags>tag:Alice(female:snow)</Tags>
   <Gid>local:00000000-0000-4000-8000-000000000000</Gid>
 </ComicInfo>`
-	root := t.TempDir()
-	writeLegacy(t, filepath.Join(root, "精选/书.cbz"), oldEntry{"ComicInfo.xml", xml, zip.Store}, oldEntry{"01.jpg", "图片", zip.Store})
-	if got := targetScan(t, emptyTargetLibrary(t, root)); got.New != 0 || got.Verified != 0 || got.Review != 1 {
-		t.Fatal("不能猜测旧包中有歧义的标签", got)
+	for _, raw := range []string{"tag:Alice(female:snow)", "评分(个人):推荐"} {
+		root := t.TempDir()
+		doc := strings.Replace(xml, "tag:Alice(female:snow)", raw, 1)
+		writeLegacy(t, filepath.Join(root, "精选/书.cbz"), oldEntry{"ComicInfo.xml", doc, zip.Store}, oldEntry{"01.jpg", "图片", zip.Store})
+		if got := targetScan(t, emptyTargetLibrary(t, root)); got.New != 0 || got.Verified != 0 || got.Review != 1 {
+			t.Fatal("不能猜测旧包中有歧义的标签", raw, got)
+		}
 	}
 }
 
@@ -534,6 +537,24 @@ func TestLocalTargetRecoveryKeepsCommasInIndividualTagNames(t *testing.T) {
 	d, err := recovered.Detail(gid)
 	if err != nil || len(d.Tags) != 2 || d.Tags[0].Namespace != "artist" || d.Tags[0].Name != "Doe, Jane" ||
 		d.Tags[1].Namespace != "group" || d.Tags[1].Name != `Studio "2", West` {
+		t.Fatal(d, err)
+	}
+}
+
+func TestLocalTargetRecoveryKeepsParenthesesInTagNamespaces(t *testing.T) {
+	s, src := newLocalSource(t)
+	const xml = "<ComicInfo><Tags>评分(个人):推荐</Tags></ComicInfo>"
+	writeLegacy(t, filepath.Join(src.Root, "书.zip"), oldEntry{"1.jpg", "图", 0}, oldEntry{"ComicInfo.xml", xml, 0})
+	gid := groupedLocalBook(t, s, src, "书.zip")
+	if _, err := s.Pack(gid); err != nil {
+		t.Fatal(err)
+	}
+	recovered := emptyTargetLibrary(t, s.Settings().Kavita)
+	if got := targetScan(t, recovered); got.New != 1 || got.Verified != 1 || got.Review != 0 {
+		t.Fatal(got)
+	}
+	d, err := recovered.Detail(gid)
+	if err != nil || len(d.Tags) != 1 || d.Tags[0].Namespace != "评分(个人)" || d.Tags[0].Name != "推荐" {
 		t.Fatal(d, err)
 	}
 }
