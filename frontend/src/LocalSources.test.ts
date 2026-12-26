@@ -313,3 +313,15 @@ it('只读库的本地作品在后续页面时仍可按来源名筛选，禁止�
   expect(app.get('tbody').text()).toContain(zip.title)
   expect(app.get('header').text()).not.toContain('本地来源')
 })
+
+it('重用资料规则时可修正识别出的原始卷章，只有勾选才提交', async () => {
+  await scan({ ...candidate('夏', 'same', 'local:2'), current: metadata })
+  await click('修正资料')
+  await app.get('[aria-label="章节号"]').setValue('4')
+  expect(button('确认处理').attributes('disabled')).toBeDefined()
+  await app.get('[aria-label="选择 夏"]').setValue(true)
+  await click('确认处理')
+  expect(invoke).toHaveBeenCalledWith(service + '.ApplyLocal', 'disk', 'review', [
+    { path: '夏', action: 'reapply', gid: 'local:2', metadata: { ...metadata, number: '4' } },
+  ])
+})

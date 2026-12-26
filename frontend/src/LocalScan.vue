@@ -55,9 +55,13 @@ function replace() {
   }
 }
 
+function editable(action: Action) {
+  return action === 'import' || action === 'reapply'
+}
+
 const selected = computed(() => rows.filter(r => r.selected).map(({ choice }) => {
   const { path, action, gid } = choice
-  return action === 'import' && choice.metadata ? { path, action, gid, metadata: choice.metadata } : { path, action, gid }
+  return editable(action) && choice.metadata ? { path, action, gid, metadata: choice.metadata } : { path, action, gid }
 }))
 const summary = computed(() => {
   const counts = new Map<Action, number>()
@@ -136,13 +140,13 @@ function submit() {
             <option v-for="gid in row.matches" :key="gid" :value="gid">{{ gid }}</option>
           </select>
           <p v-for="(warning, i) in row.item.warnings" :key="i" class="text-amber-800">{{ warning }}</p>
-          <p v-if="row.state === 'same'">勾选才重用规则，保留手工修改和排除的标签。</p>
+          <p v-if="row.state === 'same'">勾选才重用规则。保留手工修改和排除的标签，本次明确修正的资料优先。</p>
           <p v-if="row.state === 'missing'" class="text-rose-800">无入库登记，勾选将清理工作库记录。</p>
           <p v-if="row.state === 'changed'" class="text-amber-800">
             {{ row.choice.action === 'import' ? '保留旧记录与旧包，解除原关联并另建新书。' : '替换后保留编号、整理资料与旧包，需重新打包。' }}
           </p>
           <LocalMetadata v-model="row.choice.metadata" :detected="row.item.metadata" :current="row.current"
-                         :editable="row.choice.action === 'import'" />
+                         :editable="editable(row.choice.action)" />
         </div>
         <select v-if="row.options.length > 1" v-model="row.choice.action" :aria-label="'处理 ' + row.item.path"
                 class="shrink-0 rounded-lg border border-slate-300 px-2 py-1.5" @change="row.selected = true">
