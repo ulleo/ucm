@@ -131,7 +131,7 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 		})
 	}
 	if len(merges) > 0 {
-		scan.findMergedMoves(&inv, merges, eligible, originals, ignored)
+		scan.findMergedMoves(&inv, merges, eligible, originals, books, ignored)
 	}
 	copies := make(map[string]int)
 	for _, item := range inv.Items {
