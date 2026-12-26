@@ -687,6 +687,10 @@ func TestLocalPartialScanKeepsUnreadableArchiveAndHandlesOtherBooks(t *testing.T
 	if got := localPreview(t, s, src); len(got.Items) != 1 || got.Items[0].State != "same" || got.Items[0].Item.Path != "新增" {
 		t.Fatal(got)
 	}
+	writeLegacy(t, file, oldEntry{"说明.txt", "无图片", 0})
+	if got := localPreview(t, s, src); len(got.Items) != 1 || got.Items[0].Item.Path != "新增" || len(got.Warnings) == 0 {
+		t.Fatal("可读但无图的 ZIP 仍在原位置，不应提示清理", got)
+	}
 }
 
 func TestLocalDirectoryReplacedByZipWithSamePagesNeedsConfirmation(t *testing.T) {
@@ -723,6 +727,7 @@ func TestLocalMovePreservesMergedBookAndSeparateZIP(t *testing.T) {
 				localPage(t, src.Root, "旧名/"+name, name)
 			}
 			writeLegacy(t, filepath.Join(src.Root, "旧名/特典.zip"), oldEntry{"1.jpg", "特典", 0})
+			writeLegacy(t, filepath.Join(src.Root, "旧名/附件.zip"), oldEntry{"说明.txt", "说明", 0})
 			gid := groupedLocalBook(t, s, src, "旧名")
 			if err := os.Rename(filepath.Join(src.Root, "旧名"), filepath.Join(src.Root, "新名")); err != nil {
 				t.Fatal(err)
