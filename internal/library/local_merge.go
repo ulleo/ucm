@@ -24,7 +24,8 @@ func keepLocalMerge(src *local.Source, dir string) {
 func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]string, eligible map[string][]string, originals map[string]localBook, ignored map[local.Ignored]bool) {
 	blocked := make(map[string]bool)
 	block := func(dir string) {
-		for ; dir != "."; dir = path.Dir(dir) {
+		// A merge at the source root also owns every child directory.
+		for ; !blocked[dir]; dir = path.Dir(dir) {
 			blocked[dir] = true
 		}
 	}
@@ -52,6 +53,8 @@ func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]s
 		for anchor := range anchors {
 			if anchor == "." {
 				roots = append(roots, item.Path)
+			} else if item.Path == anchor {
+				roots = append(roots, ".")
 			} else if root, ok := strings.CutSuffix(item.Path, "/"+anchor); ok {
 				roots = append(roots, root)
 			}
