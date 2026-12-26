@@ -31,7 +31,7 @@ func isolate(outputs []string, sources ...string) error {
 		}
 		for _, target := range targets {
 			if safepath.Overlaps(source, target) {
-				return errors.New("工作库、设置和书库必须与下载源及导出库分开，不能相同或相互包含。")
+				return errors.New("工作库、备份、设置和书库必须与本地来源、下载源及导出库分开，不能相同或相互包含。")
 			}
 		}
 	}
@@ -57,7 +57,7 @@ func (s *Service) validatePaths(p Paths) error {
 			return err
 		}
 		defer db.Close()
-		if err := s.protectSources(db, s.outputs(p)...); err != nil {
+		if _, err := s.protectSources(db, s.outputs(p)...); err != nil {
 			return err
 		}
 	}
