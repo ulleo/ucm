@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -149,9 +150,14 @@ func checkLocalBoundaries(tx *sql.Tx, old, src local.Source) error {
 		}
 		if r.Kind != "zip" {
 			var merged string
-			for _, rule := range src.Rules {
-				if rule.Merge && underLocalPath(rule.Path, r.Path) && (merged == "" || underLocalPath(rule.Path, merged)) {
-					merged = rule.Path
+			for dir := r.Path; ; dir = path.Dir(dir) {
+				for _, rule := range src.Rules {
+					if rule.Merge && src.SamePath(rule.Path, dir) {
+						merged = dir
+					}
+				}
+				if dir == path.Dir(dir) {
+					break
 				}
 			}
 			if (r.Kind == "merge" && merged != r.Path) || (r.Kind != "merge" && merged != "") {

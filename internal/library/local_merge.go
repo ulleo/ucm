@@ -10,7 +10,8 @@ import (
 
 func keepLocalMerge(src *local.Source, dir string) {
 	for i, r := range src.Rules {
-		if r.Path == dir {
+		if src.SamePath(r.Path, dir) {
+			src.Rules[i].Path = dir
 			src.Rules[i].Merge = true
 			return
 		}
