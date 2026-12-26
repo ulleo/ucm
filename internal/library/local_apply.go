@@ -74,7 +74,8 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 				if err := linkLocalBook(tx, c.GID, scan.src, c.Item); err != nil {
 					return err
 				}
-				if err := MarkStale(tx, c.GID); err != nil {
+				// A manual status change does not clear a previous registration.
+				if _, err := tx.Exec("UPDATE manga SET status='organized' WHERE gid=? AND coalesce(packed_path,'')<>''", c.GID); err != nil {
 					return err
 				}
 			case choice.Action == "import" && (c.State == "new" || c.State == "changed" || c.State == "duplicate"):
