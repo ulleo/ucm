@@ -1,12 +1,13 @@
 package library
 
 import (
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/ulleo/ucm/internal/local"
-	"github.com/ulleo/ucm/internal/safepath"
 )
 
 func keepLocalMerge(src *local.Source, dir string) {
@@ -20,9 +21,15 @@ func keepLocalMerge(src *local.Source, dir string) {
 	src.Rules = append(src.Rules, local.Rule{Path: dir, Merge: true})
 }
 
-// Without the original rule, a renamed merged directory looks like several
-// unrelated books. Try only roots consistent with the first page's directory,
-// then require a complete scan and a match of the entire ordered image set.
+func mergeDepth(anchor string) int {
+	if anchor == "." {
+		return 0
+	}
+	return strings.Count(anchor, "/") + 1
+}
+
+// A chapter may have been renamed along with its parent. Use its depth to
+// select possible roots, then compare all images in reading order.
 func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]string, eligible map[string][]string, originals map[string]localBook, books []localBook, ignored func(local.Item) bool) {
 	blocked := make(map[string]bool)
 	block := func(dir string) {
@@ -41,9 +48,9 @@ func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]s
 			block(dir)
 		}
 	}
-	anchors := make(map[string]bool)
+	depths := make(map[int]bool)
 	for _, anchor := range merges {
-		anchors[safepath.Key(anchor)] = true
+		depths[mergeDepth(anchor)] = true
 	}
 	var roots []string
 	for _, item := range inv.Items {
@@ -55,12 +62,8 @@ func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]s
 			continue
 		}
 		// Try each possible parent, keeping the spelling returned by the scan.
-		for dir := item.Path; ; dir = path.Dir(dir) {
-			anchor := "."
-			if dir != item.Path {
-				anchor = strings.TrimPrefix(item.Path, dir+"/")
-			}
-			if anchors[safepath.Key(anchor)] {
+		for dir, depth := item.Path, 0; ; dir, depth = path.Dir(dir), depth+1 {
+			if depths[depth] {
 				roots = append(roots, dir)
 			}
 			if dir == "." {
@@ -76,7 +79,16 @@ func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]s
 		book, err := local.Stream(scan.src, local.Record{Path: dir, Kind: "merge"}, nil)
 		if err != nil || !slices.ContainsFunc(eligible[book.Hash], func(gid string) bool {
 			anchor, ok := merges[gid]
-			return ok && scan.src.SamePath(path.Join(dir, anchor), path.Join(dir, book.MergeAnchor))
+			if !ok || mergeDepth(anchor) != mergeDepth(book.MergeAnchor) {
+				return false
+			}
+			old := path.Join(dir, anchor)
+			if scan.src.SamePath(old, path.Join(dir, book.MergeAnchor)) {
+				return true
+			}
+			// A different chapter still occupying the old name is ambiguous.
+			_, err := os.Lstat(filepath.Join(scan.src.Root, filepath.FromSlash(old)))
+			return os.IsNotExist(err)
 		}) {
 			continue
 		}
