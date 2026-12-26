@@ -62,7 +62,7 @@ function formatDate(value?: string) {
         <UiIcon :name="data.stats.total ? 'search' : 'library'" class="size-8 text-teal-700" />
         <p class="font-medium text-slate-700">{{ data.stats.total ? '没有匹配的漫画' : '整理库中还没有漫画' }}</p>
         <p v-if="data.stats.total">试试其他关键词，或清除筛选。</p>
-        <p v-else-if="data.writable">有 EhViewer 下载目录，请点「离线扫描」。已有 CBZ，请点「扫描目标书库」。</p>
+        <p v-else-if="data.writable">图片目录或 ZIP 请添加「本地来源」。EhViewer 下载目录请点「离线扫描」。已有 CBZ，请点「扫描目标书库」。</p>
       </div>
     </div>
     <footer class="flex shrink-0 items-center gap-2 border-t border-slate-200 px-4 py-2 text-[13px] text-slate-600 tabular-nums">

@@ -8,12 +8,14 @@ import UiIcon from './UiIcon.vue'
 import { provideTasks } from './tasks'
 import { startDeepScan, startPackAll, startScan, startTargetScan } from './taskApi'
 import Settings from './Settings.vue'
+import LocalSources from './LocalSources.vue'
 import { resume } from './settings'
 
 const browser = ref<InstanceType<typeof LibraryBrowser>>()
 const { start, running, restoreTasks } = provideTasks(() => browser.value?.refresh())
 const generation = ref(0)
 const settings = ref(false)
+const local = ref(false)
 const libraryChanged = ref(false)
 const confirmations = {
   pack: {
@@ -108,6 +110,11 @@ async function load(restore = false) {
       <div class="ml-auto flex shrink-0 items-center gap-2">
         <template v-if="page?.writable">
           <div role="group" aria-label="扫描" class="flex items-center rounded-lg border border-slate-200">
+            <button :disabled="busy || running" class="hover:bg-slate-50" aria-haspopup="dialog"
+                    title="管理和预览图片目录与 ZIP" @click="local = true">
+              <UiIcon name="folder" />本地来源
+            </button>
+            <span class="h-4 border-l border-slate-200"></span>
             <button :disabled="busy || running" class="hover:bg-slate-50"
                     title="扫描 EhViewer 下载源，同步下载记录，核对路径和元数据" @click="start(startScan)">
               <UiIcon name="scan" />离线扫描
@@ -162,7 +169,7 @@ async function load(restore = false) {
       </svg>
       <h1 class="mt-5 text-2xl font-semibold">打开整理库</h1>
       <p class="mt-3 text-sm leading-6 text-slate-600">
-        打开或新建工作库，整理 EhViewer 下载的漫画，<br>也可以从已有 CBZ 恢复书库记录。
+        打开或新建工作库，整理本地图片、ZIP 或 EhViewer 下载的漫画，<br>也可以从已有 CBZ 恢复书库记录。
       </p>
       <div class="mt-7 flex gap-3">
         <button class="secondary px-5! py-2.5!" :disabled="busy || running" @click="load()">
@@ -173,6 +180,7 @@ async function load(restore = false) {
       </div>
     </section>
   </main>
+  <LocalSources v-if="local" @changed="browser?.refresh()" @close="local = false" />
   <Settings v-if="settings" :writable="!!page?.writable" @opened="opened" @synced="browser?.refresh()"
             @saved="saved" @cancel="settings = false" />
   <dialog v-if="confirmTask" ref="taskDialog" role="dialog" aria-labelledby="task-heading" aria-describedby="task-description"
