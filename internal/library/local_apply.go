@@ -21,7 +21,11 @@ type LocalChoice struct {
 
 func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 	return Write(s, func(tx *sql.Tx, p Paths) error {
-		scan, err := scanLocal(tx, p.Database, id)
+		input, err := readLocalScanInput(tx, p.Database, id)
+		if err != nil {
+			return err
+		}
+		scan, err := scanLocal(input)
 		if err != nil {
 			return err
 		}
