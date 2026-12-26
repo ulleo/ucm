@@ -13,12 +13,12 @@ const actions: Record<Action, string> = {
 
 type State = LocalCandidate['state']
 const states: Record<State, string> = {
-  new: '新书', duplicate: '疑似重复', same: '原件未变', changed: '原件换图',
-  moved: '原件移动', reconnect: '可接回', missing: '原件缺失', conflict: '冲突',
+  new: '新书', duplicate: '疑似重复', same: '原件未变', changed: '原件变化',
+  moved: '原件移动', reconnect: '可接回', missing: '原件缺失',
 }
 const optionsByState: Record<State, Action[]> = {
   new: ['import', 'ignore'], same: ['reapply'], changed: ['replace', 'import'],
-  duplicate: ['import', 'ignore'], moved: ['move'], reconnect: ['reconnect'], missing: ['cleanup'], conflict: [],
+  duplicate: ['import', 'ignore'], moved: ['move'], reconnect: ['reconnect'], missing: ['cleanup'],
 }
 
 function review(c: LocalCandidate) {
@@ -119,7 +119,7 @@ function submit() {
       </ul>
       <p v-if="!results.length" class="py-8 text-center text-slate-600">{{ rows.length ? '没有匹配的候选。' : '没有可处理的原件。' }}</p>
       <article v-for="row in visible" :key="row.item.path" class="flex items-start gap-3 border-b border-slate-200 py-3 last:border-b-0">
-        <input v-model="row.selected" type="checkbox" :aria-label="'选择 ' + row.item.path" :disabled="!row.options.length"
+        <input v-model="row.selected" type="checkbox" :aria-label="'选择 ' + row.item.path"
                class="mt-1 size-4 shrink-0 accent-teal-700">
         <div class="min-w-0 flex-1 space-y-1 text-xs leading-5 text-slate-600 wrap-anywhere">
           <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -152,7 +152,7 @@ function submit() {
                 class="shrink-0 rounded-lg border border-slate-300 px-2 py-1.5" @change="row.selected = true">
           <option v-for="action in row.options" :key="action" :value="action">{{ actions[action] }}</option>
         </select>
-        <span v-else-if="row.options.length" class="shrink-0 text-teal-800">{{ actions[row.choice.action] }}</span>
+        <span v-else class="shrink-0 text-teal-800">{{ actions[row.choice.action] }}</span>
       </article>
     </fieldset>
     <div v-if="confirming" class="max-h-28 shrink-0 overflow-auto bg-rose-50 px-6 py-2 text-rose-800 wrap-anywhere">

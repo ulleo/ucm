@@ -48,7 +48,7 @@ export interface LocalCandidate {
     metadata: Metadata
     warnings: string[] | null
   }
-  state: 'new' | 'changed' | 'duplicate' | 'same' | 'moved' | 'reconnect' | 'missing' | 'conflict'
+  state: 'new' | 'changed' | 'duplicate' | 'same' | 'moved' | 'reconnect' | 'missing'
   gid: string
   matches: string[] | null
   current: Metadata | null
