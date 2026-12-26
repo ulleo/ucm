@@ -3,7 +3,6 @@ package local
 import (
 	"archive/zip"
 	"cmp"
-	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -105,9 +104,8 @@ func (s *scanner) book(rel, kind string, pages, metadata []file, r Rule) (Item, 
 		title = strings.TrimSuffix(title, path.Ext(title))
 	}
 	item := Item{Path: rel, Kind: kind, Pages: len(pages), Metadata: Metadata{Title: title}}
-	item.metadata(s.root, metadata, pages, r)
-	if len(pages) == 0 {
-		return item, errors.New("没有可读图片")
+	if !s.selected {
+		item.metadata(s.root, metadata, pages, r)
 	}
 	slices.SortStableFunc(pages, pageOrder)
 	number := flatten(pages)
@@ -117,7 +115,15 @@ func (s *scanner) book(rel, kind string, pages, metadata []file, r Rule) (Item, 
 		if number {
 			name = fmt.Sprintf("%04d%s", i+1, path.Ext(name))
 		}
-		if err := p.copy(s.root, io.MultiWriter(content.Entry(""), payload.Entry(name))); err != nil {
+		dest := io.MultiWriter(content.Entry(""), payload.Entry(name))
+		if s.out != nil {
+			w, err := s.out.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
+			if err != nil {
+				return Item{}, err
+			}
+			dest = io.MultiWriter(dest, w)
+		}
+		if err := p.copy(s.root, dest); err != nil {
 			return Item{}, err
 		}
 	}
