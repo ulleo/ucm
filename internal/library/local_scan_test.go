@@ -275,6 +275,13 @@ func TestLocalMoveRequiresMissingOriginalAndUniqueContents(t *testing.T) {
 	if len(p.Items) != 2 || p.Items[0].State != "duplicate" || p.Items[0].Item.Path != "副本" || p.Items[1].GID != old.GID {
 		t.Fatal(p)
 	}
+	if err := os.Rename(filepath.Join(src.Root, "原件", "01.jpg"), filepath.Join(t.TempDir(), "01.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	p = localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].State != "duplicate" || p.Items[0].GID != "" || len(p.Warnings) == 0 {
+		t.Fatalf("原目录仍在，不能自动改绑副本：%+v", p)
+	}
 	if err := os.Rename(filepath.Join(src.Root, "原件"), filepath.Join(t.TempDir(), "原件")); err != nil {
 		t.Fatal(err)
 	}
@@ -454,5 +461,39 @@ func TestLocalCleanupAndRemovalRecheckSeriesEdits(t *testing.T) {
 	}
 	if d, err := s.Detail(gid); err != nil || len(d.Series) != 1 || d.Series[0].Chapter != "2-3" {
 		t.Fatal(d, err)
+	}
+}
+
+func TestLocalPartialScanKeepsUnreadableArchiveAndHandlesOtherBooks(t *testing.T) {
+	s, src := newLocalSource(t)
+	file := filepath.Join(src.Root, "书.zip")
+	writeLegacy(t, file, oldEntry{"1.jpg", "书", 0})
+	localPage(t, src.Root, "缺失", "旧页")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "书.zip", Action: "import"}, library.LocalChoice{Path: "缺失", Action: "import"})
+	ids := make(map[string]string)
+	for _, c := range localPreview(t, s, src).Items {
+		ids[c.Item.Path] = c.GID
+	}
+	if err := os.WriteFile(file, []byte("损坏"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(src.Root, "缺失"), filepath.Join(t.TempDir(), "原件")); err != nil {
+		t.Fatal(err)
+	}
+	localPage(t, src.Root, "新增", "新页")
+	p := localPreview(t, s, src)
+	if len(p.Warnings) == 0 || len(p.Items) != 2 || p.Items[0].State != "new" || p.Items[0].Item.Path != "新增" ||
+		p.Items[1].State != "missing" || p.Items[1].GID != ids["缺失"] {
+		t.Fatal(p)
+	}
+	applyLocal(t, s, src, p, library.LocalChoice{Path: "缺失", Action: "cleanup", GID: ids["缺失"]}, library.LocalChoice{Path: "新增", Action: "import"})
+	if d, err := s.Detail(ids["书.zip"]); err != nil || d.SourcePath != file || string(readBytes(t, file)) != "损坏" {
+		t.Fatal(d, err)
+	}
+	if _, err := s.Detail(ids["缺失"]); err == nil {
+		t.Fatal("确认清理后仍可查到缺失作品")
+	}
+	if got := localPreview(t, s, src); len(got.Items) != 1 || got.Items[0].State != "same" || got.Items[0].Item.Path != "新增" {
+		t.Fatal(got)
 	}
 }
