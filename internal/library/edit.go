@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/ulleo/ucm/internal/cbz"
+	"github.com/ulleo/ucm/internal/local"
 )
 
 // Nil means omitted. Empty optional text clears the stored value.
@@ -50,13 +51,61 @@ func (s *Service) SaveManga(gid string, edit MangaEdit) (*Detail, error) {
 			return err
 		}
 		saved, err = readDetail(tx, gid)
-		return err
+		if err != nil {
+			return err
+		}
+		return rememberLocalEdit(tx, d, saved)
 	})
 	if err != nil {
 		return nil, err
 	}
 	saved.checkSource()
 	return saved, nil
+}
+
+// Compare the committed draft with the snapshot immediately before the edit.
+// A stale editor can omit automatic tags added after the draft was opened.
+func rememberLocalEdit(tx *sql.Tx, before, after *Detail) error {
+	if !strings.HasPrefix(before.GID, "local:") {
+		return nil
+	}
+	r, err := loadLocalRecord(tx, before.GID)
+	if err != nil {
+		return err
+	}
+	changed := false
+	field := func(key, old, current string) {
+		if old != current && !slices.Contains(r.Manual, key) {
+			r.Manual = append(r.Manual, key)
+			changed = true
+		}
+	}
+	field("title", before.Title, after.Title)
+	field("language", before.Language, after.Language)
+	field("category", before.Category, after.Category)
+	field("notes", before.Notes, after.Notes)
+	field("url", before.URL, after.URL)
+	delta := map[local.Tag]int{}
+	for _, tag := range before.Tags {
+		delta[local.Tag{Namespace: tag.Namespace, Name: tag.Name}]--
+	}
+	for _, tag := range after.Tags {
+		delta[local.Tag{Namespace: tag.Namespace, Name: tag.Name}]++
+	}
+	for tag, n := range delta {
+		excluded := slices.Contains(r.Excluded, tag)
+		if n < 0 && !excluded {
+			r.Excluded = append(r.Excluded, tag)
+			changed = true
+		} else if n > 0 && excluded {
+			r.Excluded = slices.DeleteFunc(r.Excluded, func(t local.Tag) bool { return t == tag })
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return saveLocalRecord(tx, before.GID, r)
 }
 
 func (e MangaEdit) apply(tx *sql.Tx, d *Detail) error {
@@ -204,7 +253,7 @@ func addManualTag(tx *sql.Tx, gid string, k TagKey) error {
 func (s *Service) SetTagManual(gid string, key TagKey, manual bool) (*Detail, error) {
 	var saved *Detail
 	err := Write(s, func(tx *sql.Tx, _ Paths) error {
-		result, err := tx.Exec(`UPDATE tags SET origin=CASE WHEN ? THEN 'manual' ELSE NULL END
+		result, err := tx.Exec(`UPDATE tags SET origin=CASE WHEN ? THEN 'manual' WHEN manga_gid GLOB 'local:*' THEN 'local' END
    WHERE manga_gid=? AND tag_def_id=(SELECT id FROM tag_definitions WHERE namespace=? AND name=?)`, manual, gid, key.Namespace, key.Name)
 		if err != nil {
 			return err
