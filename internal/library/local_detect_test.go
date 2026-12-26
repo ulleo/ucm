@@ -1,0 +1,215 @@
+package library_test
+
+import (
+	"path/filepath"
+	"testing"
+
+	"github.com/ulleo/ucm/internal/library"
+	"github.com/ulleo/ucm/internal/local"
+)
+
+func TestLocalSeriesUsesOriginalHintsOnlyOnConfirmation(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: ".", Folder: "作者"})
+	series, err := s.CreateSeries(library.NewSeries{Name: "四季", TargetFolder: "作者"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gids []string
+	for _, book := range []struct{ file, number string }{
+		{"错名 Ch.09.zip", "02-03"},
+		{"春.zip", "04"},
+		{"番外.zip", "SP02"},
+	} {
+		description := "<ComicInfo><Series>四季</Series><Number>" + book.number + "</Number></ComicInfo>"
+		writeLegacy(t, filepath.Join(src.Root, book.file), oldEntry{"01.jpg", book.file, 0}, oldEntry{"ComicInfo.xml", description, 0})
+		applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: book.file, Action: "import"})
+		for _, c := range localPreview(t, s, src).Items {
+			if c.Item.Path == book.file {
+				gids = append(gids, c.GID)
+				if err := s.Organize(c.GID); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	}
+	p, err := s.DetectSeries(gids)
+	if err != nil || len(p.Groups) != 1 || p.Groups[0].Name != "四季" || len(p.Groups[0].Members) != 3 || len(p.Groups[0].Candidates) != 1 || p.Groups[0].Candidates[0].ID != series {
+		t.Fatal(p, err)
+	}
+	for i, want := range []string{"2-3", "4", "2"} {
+		m := p.Groups[0].Members[i]
+		if m.GID != gids[i] || m.Chapter != want || m.IsSpecial != (i == 2) {
+			t.Fatal(m)
+		}
+		if d, err := s.Detail(gids[i]); err != nil || d.IsSpecial || len(d.Series) != 0 {
+			t.Fatal("预览改写了正式成员关系", d, err)
+		}
+	}
+	if r, err := s.ApplyDetectedSeries(gids, p.Token, []library.SeriesChoice{{ExistingID: series}}); err != nil || r.Linked != 3 {
+		t.Fatal(r, err)
+	}
+	s = desktop(t, filepath.Dir(s.Settings().Database))
+	if _, err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := s.Detail(gids[2]); err != nil || !d.IsSpecial || len(d.Series) != 1 || d.Series[0].Label != "SP02" {
+		t.Fatal(d, err)
+	}
+	for _, c := range localPreview(t, s, src).Items {
+		if c.Current == nil || c.Current.Series != "四季" || c.Current.Number != c.Item.Metadata.Number {
+			t.Fatal("正式成员关系覆盖了原始线索", c)
+		}
+	}
+}
+
+func TestLocalSeriesRecognizesVolumesChaptersAndSpecials(t *testing.T) {
+	s, src := newLocalSource(t)
+	cases := []struct {
+		path, series, number, volume, name, chapter string
+		special                                     bool
+	}{
+		{"四季 Ch.03", "", "", "", "四季", "3", false},
+		{"四季 Vol.03", "", "", "", "四季", "3", false},
+		{"四季 Vol.02 Ch.03", "", "", "", "四季 Vol.02", "3", false},
+		{"四季 Ch.02-03", "", "", "", "四季", "2-3", false},
+		{"四季 SP02", "", "", "", "四季", "2", true},
+		{"春", "四季", "", "03", "四季", "3", false},
+		{"夏", "四季", "03", "2", "四季 Vol.02", "3", false},
+		{"四季/Ch.05", "", "", "", "四季", "5", false},
+		{"冬/01", "四季", "", "", "四季", "1", false},
+		{"四季/特典 3", "", "", "", "四季", "3", true},
+	}
+	var choices []library.LocalChoice
+	for _, c := range cases {
+		localPage(t, src.Root, c.path, c.path)
+		choices = append(choices, library.LocalChoice{Path: c.path, Action: "import", Metadata: &local.Metadata{Title: filepath.Base(c.path), Series: c.series, Number: c.number, Volume: c.volume}})
+	}
+	applyLocal(t, s, src, localPreview(t, s, src), choices...)
+	byPath := map[string]string{}
+	var gids []string
+	for _, c := range localPreview(t, s, src).Items {
+		byPath[c.Item.Path] = c.GID
+		gids = append(gids, c.GID)
+	}
+	p, err := s.DetectSeries(gids)
+	if err != nil || len(p.Groups) != 2 || len(p.Singles) != 0 {
+		t.Fatal(p, err)
+	}
+	for _, c := range cases {
+		found := false
+		for _, group := range p.Groups {
+			for _, m := range group.Members {
+				if m.GID == byPath[c.path] {
+					found = true
+					if group.Name != c.name || m.Chapter != c.chapter || m.IsSpecial != c.special {
+						t.Errorf("%s 分到了 %s: %+v", c.path, group.Name, m)
+					}
+				}
+			}
+		}
+		if !found {
+			t.Error("未识别", c.path)
+		}
+	}
+}
+
+func TestLocalSeriesKeepsDatesVersionsAndDefaultVolumeIndependent(t *testing.T) {
+	s, src := newLocalSource(t)
+	if _, err := s.CreateSeries(library.NewSeries{Name: "四季"}); err != nil {
+		t.Fatal(err)
+	}
+	var choices []library.LocalChoice
+	for _, title := range []string{"四季 2026-04-01", "四季 2026.05.01", "四季 20250401", "四季 2026", "四季 ver. 1.2", "四季 v2", "四季 版本 2", "四季 单行本"} {
+		localPage(t, src.Root, title, title)
+		choices = append(choices, library.LocalChoice{Path: title, Action: "import", Metadata: &local.Metadata{Title: title, Volume: "1"}})
+	}
+	applyLocal(t, s, src, localPreview(t, s, src), choices...)
+	var gids []string
+	for _, c := range localPreview(t, s, src).Items {
+		gids = append(gids, c.GID)
+	}
+	p, err := s.DetectSeries(gids)
+	if err != nil || len(p.Groups) != 0 || len(p.Singles) != len(gids) {
+		t.Fatal(p, err)
+	}
+	for _, m := range p.Singles {
+		if m.Chapter != "" {
+			t.Errorf("把独立作品误识别为章节: %+v", m)
+		}
+	}
+}
+
+func TestLocalSeriesPreservesDistinctVolumeWhenChoosingAnAmbiguousSeries(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: ".", Folder: "作者"})
+	var ids []int
+	for _, candidate := range []library.NewSeries{{Name: "四季", TargetFolder: "作者"}, {Name: "四季 外传", TargetFolder: "作者"}, {Name: "四季", TargetFolder: "社团"}} {
+		id, err := s.CreateSeries(candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	var choices []library.LocalChoice
+	for _, title := range []string{"四季 Ch.04", "四季 Vol.02 Ch.03", "四季 SP02"} {
+		localPage(t, src.Root, title, title)
+		choices = append(choices, library.LocalChoice{Path: title, Action: "import"})
+	}
+	applyLocal(t, s, src, localPreview(t, s, src), choices...)
+	var gids []string
+	for _, c := range localPreview(t, s, src).Items {
+		gids = append(gids, c.GID)
+		if err := s.Organize(c.GID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := s.DetectSeries(gids)
+	if err != nil || len(p.Groups) != 2 {
+		t.Fatal(p, err)
+	}
+	var decisions []library.SeriesChoice
+	var index int
+	for i, g := range p.Groups {
+		switch g.Name {
+		case "四季":
+			if len(g.Members) != 2 || len(g.Candidates) != 2 || g.Candidates[0].ID != ids[0] || g.Candidates[1].ID != ids[1] {
+				t.Fatal(g)
+			}
+			index = i
+		case "四季 Vol.02":
+			if len(g.Members) != 1 || g.Members[0].Chapter != "3" || len(g.Candidates) != 0 {
+				t.Fatal(g)
+			}
+		default:
+			t.Fatal(g)
+		}
+		decisions = append(decisions, library.SeriesChoice{NewName: g.Name})
+	}
+	if _, err := s.ApplyDetectedSeries(gids, p.Token, decisions); err == nil {
+		t.Fatal("歧义未处理仍能确认")
+	}
+	decisions[index] = library.SeriesChoice{ExistingID: ids[1]}
+	if result, err := s.ApplyDetectedSeries(gids, p.Token, decisions); err != nil || result.Created != 1 || result.Linked != 3 {
+		t.Fatal(result, err)
+	}
+}
+
+func TestLocalSeriesFillsMissingHintsFromPathAndRechecksBeforeApplying(t *testing.T) {
+	s, src := newLocalSource(t)
+	const rel = "四季/SP02.zip"
+	file := filepath.Join(src.Root, rel)
+	write := func(number string) {
+		writeLegacy(t, file, oldEntry{"01.jpg", "特别篇", 0}, oldEntry{"ComicInfo.xml", "<ComicInfo><Title>后日谈</Title><Number>" + number + "</Number></ComicInfo>", 0})
+	}
+	write("02")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: rel, Action: "import"})
+	gids := []string{localPreview(t, s, src).Items[0].GID}
+	p, err := s.DetectSeries(gids)
+	if err != nil || len(p.Groups) != 1 || p.Groups[0].Name != "四季" || !p.Groups[0].Members[0].IsSpecial || p.Groups[0].Members[0].Chapter != "2" {
+		t.Fatal(p, err)
+	}
+	write("03")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: rel, Action: "reapply"})
+	if _, err := s.ApplyDetectedSeries(gids, p.Token, []library.SeriesChoice{{NewName: "四季"}}); err == nil {
+		t.Fatal("接受了线索变更前的预览")
+	}
+}
