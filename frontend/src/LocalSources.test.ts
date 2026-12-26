@@ -203,6 +203,21 @@ it('唯一移动和接回默认勾选，重复不默认导入，非唯一接回�
   ])
 })
 
+it('确认合并目录移动后，编辑来源看到新路径的合并规则', async () => {
+  const moved = candidate('新名', 'moved', 'local:1')
+  moved.item.kind = 'merge'
+  await scan(moved)
+  const rules = [{ path: '新名', merge: true, artist: '', language: '', folder: '', group: '', children: '', mode: '', series: '' }]
+  invoke.mockImplementation(async (name: string) => {
+    if (name === service + '.LocalSources') return [{ ...source, rules }]
+    if (name === service + '.Search') return page
+  })
+  await click('确认处理')
+  await click('编辑')
+  expect(app.get<HTMLInputElement>('[aria-label="相对目录"]').element.value).toBe('新名')
+  expect(app.get<HTMLInputElement>('[aria-label="合并图片"]').element.checked).toBe(true)
+})
+
 it('清理失效记录需再次确认，原件恢复时保留错误提示与选择', async () => {
   const items = [candidate('旧书', 'missing', 'local:1'), candidate('有登记', 'conflict', 'local:2')]
   await open({ PreviewLocal: { token: 'missing', items }, ApplyLocal: new Error('预览已失效') })

@@ -99,7 +99,9 @@ function apply(choices: LocalChoice[]) {
     preview.value = undefined
     message.value = '已处理 ' + choices.length + ' 本'
     emit('changed', sources.value)
-    if (choices.some(c => c.action === 'ignore')) sources.value = await localSources()
+    if (choices.some(c => c.action === 'ignore' || c.action === 'move' || c.action === 'reconnect')) {
+      sources.value = await localSources()
+    }
   })
 }
 

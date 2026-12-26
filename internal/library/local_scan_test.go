@@ -523,3 +523,66 @@ func TestLocalDirectoryReplacedByZipWithSamePagesNeedsConfirmation(t *testing.T)
 		t.Fatal(r, err)
 	}
 }
+
+func TestLocalMovePreservesMergedBookAndSeparateZIP(t *testing.T) {
+	for _, chapters := range [][]string{{"春"}, {"春", "夏"}} {
+		t.Run(strings.Join(chapters, ""), func(t *testing.T) {
+			s, src := newLocalSource(t, local.Rule{Path: "旧名", Merge: true}, local.Rule{Path: "新名", Artist: "甲"})
+			for _, name := range chapters {
+				localPage(t, src.Root, "旧名/"+name, name)
+			}
+			writeLegacy(t, filepath.Join(src.Root, "旧名/特典.zip"), oldEntry{"1.jpg", "特典", 0})
+			gid := groupedLocalBook(t, s, src, "旧名")
+			if err := os.Rename(filepath.Join(src.Root, "旧名"), filepath.Join(src.Root, "新名")); err != nil {
+				t.Fatal(err)
+			}
+			p := localPreview(t, s, src)
+			if len(p.Items) != 2 || p.Items[0].State != "moved" || p.Items[0].GID != gid || p.Items[0].Item.Path != "新名" ||
+				p.Items[0].Item.Kind != "merge" || p.Items[0].Item.Pages != len(chapters) || p.Items[1].Item.Path != "新名/特典.zip" {
+				t.Fatalf("合并作品移位后不得提示清理或拆分：%+v", p)
+			}
+			applyLocal(t, s, src, p)
+			if d, err := s.Detail(gid); err != nil || d.SourcePath != filepath.Join(src.Root, "旧名") {
+				t.Fatal(d, err)
+			}
+			applyLocal(t, s, src, p, library.LocalChoice{Path: "新名", Action: "move", GID: gid})
+			if d, err := s.Detail(gid); err != nil || d.SourceKind != "merge" || d.SourcePath != filepath.Join(src.Root, "新名") || d.TargetFolder != "精选" {
+				t.Fatal(d, err)
+			}
+			again := localPreview(t, s, src)
+			if len(again.Items) != 2 || again.Items[0].State != "same" || again.Items[0].GID != gid || again.Items[1].State != "new" ||
+				again.Items[1].Item.Kind != "zip" || len(again.Items[0].Item.Metadata.Tags) != 1 || again.Items[0].Item.Metadata.Tags[0].Name != "甲" {
+				t.Fatal(again)
+			}
+			if r, err := s.Pack(gid); err != nil || r.Pages != len(chapters) {
+				t.Fatal(r, err)
+			}
+		})
+	}
+}
+
+func TestLocalMergedMoveNeverClaimsImportedOrIgnoredChapters(t *testing.T) {
+	for _, action := range []string{"import", "ignore"} {
+		t.Run(action, func(t *testing.T) {
+			s, src := newLocalSource(t, local.Rule{Path: "原件", Merge: true})
+			localPage(t, src.Root, "原件/春", "1")
+			localPage(t, src.Root, "原件/夏", "2")
+			gid := groupedLocalBook(t, s, src, "原件")
+			localPage(t, src.Root, "副本/春", "1")
+			applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "副本/春", Action: action})
+			localPage(t, src.Root, "副本/夏", "2")
+			if err := os.Rename(filepath.Join(src.Root, "原件"), filepath.Join(t.TempDir(), "原件")); err != nil {
+				t.Fatal(err)
+			}
+			p := localPreview(t, s, src)
+			for _, c := range p.Items {
+				if c.Item.Path == "副本" || c.State == "moved" || c.State == "reconnect" {
+					t.Fatalf("自动合并了已确认的子目录：%+v", p)
+				}
+			}
+			if err := s.ApplyLocal(src.ID, p.Token, []library.LocalChoice{{Path: "副本", GID: gid, Action: "move"}}); err == nil {
+				t.Fatal("允许改绑已确认的子目录")
+			}
+		})
+	}
+}

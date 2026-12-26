@@ -104,10 +104,14 @@ func (s *scanner) book(rel, kind string, pages, metadata []file, r Rule) (Item, 
 		title = strings.TrimSuffix(title, path.Ext(title))
 	}
 	item := Item{Path: rel, Kind: kind, Pages: len(pages), Metadata: Metadata{Title: title}}
-	if !s.selected {
+	if s.out == nil {
 		item.metadata(s.root, metadata, pages, r)
 	}
 	slices.SortStableFunc(pages, pageOrder)
+	if kind == "merge" {
+		// Locate the original boundary even when all pages share a single child.
+		item.MergeAnchor = path.Dir(strings.TrimPrefix(pages[0].name, rel+"/"))
+	}
 	number := flatten(pages)
 	var content, payload cbz.Payload
 	for i, p := range pages {
