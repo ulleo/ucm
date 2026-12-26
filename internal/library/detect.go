@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/ulleo/ucm/internal/local"
 )
 
 type SeriesPreview struct {
@@ -32,9 +34,11 @@ type DetectedGroup struct {
 }
 
 type DetectedMember struct {
-	GID     string `json:"gid"`
-	Title   string `json:"title"`
-	Chapter string `json:"chapter"`
+	seriesName string
+	GID        string `json:"gid"`
+	Title      string `json:"title"`
+	Chapter    string `json:"chapter"`
+	IsSpecial  bool   `json:"is_special,omitempty"`
 }
 
 func (s *Service) DetectSeries(gids []string) (*SeriesPreview, error) {
@@ -49,8 +53,10 @@ func detectSeries(db sqliteReader, path string, gids []string) (*SeriesPreview, 
 		return nil, err
 	}
 	rows, err := db.Query(`SELECT m.gid,coalesce(nullif(m.final_title,''),m.title),m.target_folder,
-    EXISTS(SELECT 1 FROM manga_series WHERE manga_gid=m.gid)
-    FROM json_each(?) j JOIN manga m ON m.gid=j.value GROUP BY m.gid ORDER BY min(j.key)`, string(ids))
+    EXISTS(SELECT 1 FROM manga_series WHERE manga_gid=m.gid), coalesce(r.value,'')
+    FROM json_each(?) j JOIN manga m ON m.gid=j.value
+    LEFT JOIN config r ON m.gid GLOB 'local:*' AND r.key=?||m.gid
+    GROUP BY m.gid ORDER BY min(j.key)`, string(ids), localBookKey)
 	if err != nil {
 		return nil, err
 	}
@@ -63,7 +69,8 @@ func detectSeries(db sqliteReader, path string, gids []string) (*SeriesPreview, 
 		var book DetectedMember
 		var folder sql.NullString
 		var linked bool
-		if err := rows.Scan(&book.GID, &book.Title, &folder, &linked); err != nil {
+		var raw string
+		if err := rows.Scan(&book.GID, &book.Title, &folder, &linked, &raw); err != nil {
 			return nil, err
 		}
 		memberFolders = append(memberFolders, folder)
@@ -75,6 +82,17 @@ func detectSeries(db sqliteReader, path string, gids []string) (*SeriesPreview, 
 		if linked {
 			dir.skipped = append(dir.skipped, book)
 		} else {
+			if strings.HasPrefix(book.GID, "local:") {
+				var record local.Record
+				if raw != "" {
+					if err := json.Unmarshal([]byte(raw), &record); err != nil {
+						return nil, err
+					}
+				}
+				book.detectLocal(record)
+			} else {
+				book.seriesName, book.Chapter = detectChapter(book.Title)
+			}
 			dir.books = append(dir.books, book)
 		}
 	}
@@ -132,14 +150,18 @@ func (p *SeriesPreview) addFolder(folder string, books []DetectedMember, existin
 	var names []string
 	groups := make(map[string][]DetectedMember)
 	for _, book := range books {
-		name, chapter := detectChapter(book.Title)
-		book.Chapter = chapter
+		name := book.seriesName
+		if name == "" {
+			p.Singles = append(p.Singles, book)
+			continue
+		}
 		if _, ok := groups[name]; !ok {
 			names = append(names, name)
 		}
 		groups[name] = append(groups[name], book)
 	}
-	// Only singletons merge by prefix. Exact groups keep their input order.
+	// Legacy title guesses can merge by prefix. Keep local suggestions
+	// distinct, in particular a volume containing individually stored chapters.
 	var multi []string
 	for _, name := range names {
 		if len(groups[name]) > 1 {
@@ -147,7 +169,7 @@ func (p *SeriesPreview) addFolder(folder string, books []DetectedMember, existin
 		}
 	}
 	for _, name := range names {
-		if len(groups[name]) != 1 {
+		if len(groups[name]) != 1 || strings.HasPrefix(groups[name][0].GID, "local:") {
 			continue
 		}
 		for _, other := range multi {
@@ -165,13 +187,17 @@ func (p *SeriesPreview) addFolder(folder string, books []DetectedMember, existin
 		}
 		key := seriesKey(name)
 		matches := []SeriesCandidate{}
+		hasLocal := slices.ContainsFunc(members, func(m DetectedMember) bool { return strings.HasPrefix(m.GID, "local:") })
 		for _, candidate := range existing {
 			other := seriesKey(candidate.Name)
+			if hasLocal && localVolume.MatchString(name) && !localVolume.MatchString(candidate.Name) {
+				continue
+			}
 			if strings.HasPrefix(other, key) || strings.HasPrefix(key, other) {
 				matches = append(matches, candidate)
 			}
 		}
-		if len(members) == 1 && len(matches) == 0 {
+		if len(members) == 1 && len(matches) == 0 && (!hasLocal || members[0].Chapter == "") {
 			p.Singles = append(p.Singles, members[0])
 		} else {
 			p.Groups = append(p.Groups, DetectedGroup{Name: name, TargetFolder: folder, Members: members, Candidates: matches})
@@ -223,6 +249,11 @@ func (s *Service) ApplyDetectedSeries(gids []string, token string, choices []Ser
 			for order, member := range group.Members {
 				if err := linkSeriesMember(tx, id, member.GID, &member.Chapter, order); err != nil {
 					return err
+				}
+				if member.IsSpecial {
+					if _, err := tx.Exec("UPDATE manga SET is_special=1,updated_at=? WHERE gid=?", timestamp(), member.GID); err != nil {
+						return err
+					}
 				}
 				result.Linked++
 			}

@@ -1,0 +1,107 @@
+package library
+
+import (
+	"cmp"
+	"path"
+	"regexp"
+	"strings"
+
+	"github.com/ulleo/ucm/internal/local"
+)
+
+var (
+	localVolume   = regexp.MustCompile(`(?i)^(.*?)\s*Vol(?:ume)?\.?\s*([0-9]+)$`)
+	localChapter  = regexp.MustCompile(`(?i)^(.*?)(Ch(?:apter)?\.?|#|SP\.?|特典|第)\s*([0-9]+(?:\.[0-9]+)?(?:\s*[-~]\s*[0-9]+(?:\.[0-9]+)?)?)(?:[章节話话]|\s|$)`)
+	localNumber   = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?(?:\s*[-~]\s*[0-9]+(?:\.[0-9]+)?)?$`)
+	dateOrVersion = regexp.MustCompile(`(?i)(?:^|\s)(?:(?:19|20)\d{2}(?:[./年 -]?\d{1,2}){0,2}(?:\D|$)|(?:v(?:er(?:sion)?)?\.?|版本)\s*\d|\d+\.\d+\.\d+)`)
+)
+
+type localEpisode struct {
+	name, volume, chapter string
+	special               bool
+}
+
+func localTitle(title string) localEpisode {
+	title = strings.TrimSpace(punctuation.Replace(strings.ReplaceAll(title, "_", " ")))
+	var e localEpisode
+	if m := localChapter.FindStringSubmatch(title); m != nil {
+		e.name, e.chapter = strings.TrimSpace(m[1]), m[3]
+		e.special = strings.HasPrefix(strings.ToUpper(m[2]), "SP") || m[2] == "特典"
+	} else if dateOrVersion.MatchString(title) {
+		e.name = title
+	} else if localNumber.MatchString(title) {
+		e.chapter = title
+	} else if localVolume.MatchString(title) {
+		e.name = title
+	} else {
+		e.name, e.chapter = detectChapter(title)
+	}
+	if m := localVolume.FindStringSubmatch(e.name); m != nil {
+		e.name, e.volume = strings.TrimSpace(m[1]), m[2]
+	}
+	return e
+}
+
+func localChapterNumber(value string) string {
+	if !localNumber.MatchString(value) {
+		return value
+	}
+	parts := strings.Split(strings.ReplaceAll(value, "~", "-"), "-")
+	for i, part := range parts {
+		integer, fraction, _ := strings.Cut(strings.TrimSpace(part), ".")
+		parts[i] = cmp.Or(strings.TrimLeft(integer, "0"), "0")
+		if fraction = strings.TrimRight(fraction, "0"); fraction != "" {
+			parts[i] += "." + fraction
+		}
+	}
+	return strings.Join(parts, "-")
+}
+
+func (book *DetectedMember) detectLocal(r local.Record) {
+	m := r.Metadata
+	file := path.Base(r.Path)
+	if file == "." {
+		file = ""
+	}
+	if r.Kind == "zip" {
+		file = strings.TrimSuffix(file, path.Ext(file))
+	}
+	title := localTitle(book.Title)
+	source := localTitle(file)
+	parent := path.Base(path.Dir(r.Path))
+	if parent == "." {
+		parent = ""
+	}
+	name := strings.TrimSpace(m.Series)
+	if name == "" {
+		if title.chapter == "" && title.volume == "" && (source.chapter != "" || source.volume != "") {
+			name = cmp.Or(source.name, parent, title.name)
+		} else {
+			name = cmp.Or(title.name, source.name, parent)
+		}
+	}
+	number := localTitle(m.Number)
+	chapter := cmp.Or(number.chapter, title.chapter, source.chapter)
+	volume := localChapterNumber(strings.TrimSpace(m.Volume))
+	if !localNumber.MatchString(volume) || dateOrVersion.MatchString(volume) || volume == "1" && chapter == "" {
+		volume = localChapterNumber(cmp.Or(title.volume, source.volume))
+	}
+	if volume != "" {
+		if chapter == "" {
+			chapter = volume
+		} else {
+			if len(volume) == 1 {
+				volume = "0" + volume
+			}
+			name += " Vol." + volume
+		}
+	}
+	// A title alone, even a prefix of an existing series, is not evidence
+	// that this is a chapter. ComicInfo often defaults a single book to Vol.1.
+	if chapter != "" || strings.TrimSpace(m.Series) != "" {
+		book.seriesName = name
+	}
+	book.Chapter = localChapterNumber(chapter)
+	// A numeric Number can still belong to a special identified by its path.
+	book.IsSpecial = number.special || title.special || title.chapter == "" && source.special
+}
