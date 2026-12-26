@@ -2,6 +2,7 @@ package library_test
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -134,6 +135,33 @@ func TestLocalManualTagExclusionsArePerBookAndReversible(t *testing.T) {
 	reapply("画师")
 	if p, err := s.SearchByTag(1, key, ""); err != nil || p.Total != 2 {
 		t.Fatal("主动加回未解除排除", p, err)
+	}
+}
+
+func TestLocalReapplyCorrectionKeepsExistingArtistAsManual(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: ".", Artist: "甲", Group: "社团"})
+	localPage(t, src.Root, "春", "春")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "春", Action: "import"})
+	src.Rules[0].Artist = "乙"
+	if _, err := s.SaveLocalSource(src); err != nil {
+		t.Fatal(err)
+	}
+	p := localPreview(t, s, src)
+	gid := p.Items[0].GID
+	before, err := s.Detail(gid)
+	if err != nil || len(before.Tags) != 2 || before.Tags[0].Name != "甲" || before.Tags[0].Origin != "local" {
+		t.Fatal(before, err)
+	}
+	want := before.Tags
+	want[0].Origin = "manual"
+	corrected := p.Items[0].Item.Metadata
+	corrected.Tags = []local.Tag{{Namespace: "artist", Name: "甲"}, {Namespace: "group", Name: "社团"}}
+	for _, edit := range []*local.Metadata{&corrected, nil} {
+		applyLocal(t, s, src, p, library.LocalChoice{Path: "春", Action: "reapply", GID: gid, Metadata: edit})
+		if d, err := s.Detail(gid); err != nil || !slices.Equal(d.Tags, want) {
+			t.Errorf("修正或重用规则后应保留手动作者和标签顺序：%+v %v", d, err)
+		}
+		p = localPreview(t, s, src)
 	}
 }
 
