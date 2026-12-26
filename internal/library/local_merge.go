@@ -28,6 +28,26 @@ func mergeDepth(anchor string) int {
 	return strings.Count(anchor, "/") + 1
 }
 
+func canMoveMergeAnchor(src local.Source, dir, old, current string) bool {
+	if mergeDepth(old) != mergeDepth(current) {
+		return false
+	}
+	// A missing leaf can still have a distinct parent under its old spelling.
+	// Accept a rename only if the first differing directory is actually gone.
+	for old != current {
+		var before, after string
+		before, old, _ = strings.Cut(old, "/")
+		after, current, _ = strings.Cut(current, "/")
+		previous := path.Join(dir, before)
+		dir = path.Join(dir, after)
+		if !src.SamePath(previous, dir) {
+			_, err := os.Lstat(filepath.Join(src.Root, filepath.FromSlash(previous)))
+			return os.IsNotExist(err)
+		}
+	}
+	return true
+}
+
 // A chapter may have been renamed along with its parent. Use its depth to
 // select possible roots, then compare all images in reading order.
 func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]string, eligible map[string][]string, originals map[string]localBook, books []localBook, ignored func(local.Item) bool) {
@@ -79,16 +99,7 @@ func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]s
 		book, err := local.Stream(scan.src, local.Record{Path: dir, Kind: "merge"}, nil)
 		if err != nil || !slices.ContainsFunc(eligible[book.Hash], func(gid string) bool {
 			anchor, ok := merges[gid]
-			if !ok || mergeDepth(anchor) != mergeDepth(book.MergeAnchor) {
-				return false
-			}
-			old := path.Join(dir, anchor)
-			if scan.src.SamePath(old, path.Join(dir, book.MergeAnchor)) {
-				return true
-			}
-			// A different chapter still occupying the old name is ambiguous.
-			_, err := os.Lstat(filepath.Join(scan.src.Root, filepath.FromSlash(old)))
-			return os.IsNotExist(err)
+			return ok && canMoveMergeAnchor(scan.src, dir, anchor, book.MergeAnchor)
 		}) {
 			continue
 		}
