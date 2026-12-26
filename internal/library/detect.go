@@ -190,7 +190,7 @@ func (p *SeriesPreview) addFolder(folder string, books []DetectedMember, existin
 		hasLocal := slices.ContainsFunc(members, func(m DetectedMember) bool { return strings.HasPrefix(m.GID, "local:") })
 		for _, candidate := range existing {
 			other := seriesKey(candidate.Name)
-			if hasLocal && localVolume.MatchString(name) && !localVolume.MatchString(candidate.Name) {
+			if hasLocal && key != other && (localVolume.MatchString(name) || localVolume.MatchString(candidate.Name)) {
 				continue
 			}
 			if strings.HasPrefix(other, key) || strings.HasPrefix(key, other) {
