@@ -167,6 +167,7 @@ it('修正识别资料与标签后仅提交本书修正值，重用规则要先�
 it('换图默认跳过，只批量接受筛选范围内的替换，可改为另建新书', async () => {
   await scan(candidate('四季/春', 'changed', 'local:1'), candidate('四季/夏', 'changed', 'local:2'),
     candidate('别册', 'changed', 'local:3'), candidate('特典', 'changed', 'local:4'))
+  expect(app.get('dialog').text()).toContain('原件变化')
   expect(button('确认处理').attributes('disabled')).toBeDefined()
   await app.get('[aria-label="筛选候选"]').setValue('四季/')
   await click('接受筛选中的替换')
@@ -219,12 +220,14 @@ it('确认合并目录移动后，编辑来源看到新路径的合并规则', a
 })
 
 it('清理失效记录需再次确认，原件恢复时保留错误提示与选择', async () => {
-  const items = [candidate('旧书', 'missing', 'local:1'), candidate('有登记', 'conflict', 'local:2')]
-  await open({ PreviewLocal: { token: 'missing', items }, ApplyLocal: new Error('预览已失效') })
+  const items = [candidate('旧书', 'missing', 'local:1')]
+  const warnings = ['有登记 原件缺失，保留入库登记：local:2']
+  await open({ PreviewLocal: { token: 'missing', items, warnings }, ApplyLocal: new Error('预览已失效') })
   await click('本地来源')
   await click('扫描预览')
   expect(button('确认处理').attributes('disabled')).toBeDefined()
-  expect(app.get('[aria-label="选择 有登记"]').attributes('disabled')).toBeDefined()
+  expect(app.get('dialog').text()).toContain(warnings[0])
+  expect(app.find('[aria-label="选择 有登记"]').exists()).toBe(false)
   await app.get('[aria-label="选择 旧书"]').setValue(true)
   await click('确认处理')
   expect(app.get('dialog').text()).toContain('删除 1 本')
