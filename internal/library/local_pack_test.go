@@ -167,6 +167,18 @@ func TestLocalReplacementRequiresConfirmationAndNewPack(t *testing.T) {
 	if got := targetScan(t, s); got.Verified != 0 || got.RestoredPacked != 0 || got.Review != 1 {
 		t.Fatalf("旧包被误认成新版：%+v", got)
 	}
+	// 延迟外键约束在新版已发布、提交入库登记时触发。
+	editPack(t, s, `CREATE TABLE fault(gid REFERENCES manga(gid) DEFERRABLE INITIALLY DEFERRED);
+ CREATE TRIGGER reject AFTER UPDATE ON manga WHEN NEW.status='packed'
+ BEGIN INSERT INTO fault VALUES('missing'); END;`)
+	if _, err := s.Pack(gid); err == nil || !strings.Contains(err.Error(), r.Path) {
+		t.Fatalf("提交失败后未提示恢复路径：%v", err)
+	}
+	s = desktop(t, filepath.Dir(s.Settings().Database))
+	if _, err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	editPack(t, s, "DROP TRIGGER reject")
 	d, err := s.Detail(gid)
 	if err != nil || d.Status != "organized" || d.PackedPath != r.Path || !bytes.Equal(before, readBytes(t, path)) {
 		t.Fatal(d, err)
@@ -177,6 +189,92 @@ func TestLocalReplacementRequiresConfirmationAndNewPack(t *testing.T) {
 	checkLocalCBZ(t, path, gid, oldEntry{"01.jpg", "新版", zip.Store})
 	if got := targetScan(t, s); got.Verified != 1 {
 		t.Fatal(got)
+	}
+}
+
+func TestLocalBatchReplacementKeepsEachPackedBook(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "春", "春原版")
+	localPage(t, src.Root, "夏", "夏原版")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "春", Action: "import"}, library.LocalChoice{Path: "夏", Action: "import"})
+	series, err := s.CreateSeries(library.NewSeries{Name: "四季", TargetFolder: "精选"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chapters := map[string]string{"春": "1", "夏": "2-3"}
+	paths := map[string]string{}
+	var choices []library.LocalChoice
+	for _, c := range localPreview(t, s, src).Items {
+		name, gid := c.Item.Path, c.GID
+		edit := library.MangaEdit{Notes: new(name + "备注"), Tags: []library.TagKey{{Namespace: "artist", Name: name + "作者"}}}
+		if _, err := s.SaveManga(gid, edit); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.MoveManga(gid, library.MangaMove{TargetFolder: new(name + "分组")}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.AddSeriesMembers(series, []library.SeriesEdit{{GID: gid, Chapter: new(chapters[name])}}); err != nil {
+			t.Fatal(err)
+		}
+		packed, err := s.Pack(gid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths[gid] = packed.Path
+		choices = append(choices, library.LocalChoice{Path: name, GID: gid, Action: "replace"})
+		localPage(t, src.Root, name, name+"新版")
+	}
+	if len(paths) != 2 {
+		t.Fatal(paths)
+	}
+	preview := localPreview(t, s, src)
+	applyLocal(t, s, src, preview)
+	for gid, path := range paths {
+		if d, err := s.Detail(gid); err != nil || d.Status != "packed" || d.PackedPath != path {
+			t.Fatalf("暂不处理改变了入库记录：%+v %v", d, err)
+		}
+	}
+	applyLocal(t, s, src, preview, choices...)
+	for _, choice := range choices {
+		name, gid := choice.Path, choice.GID
+		d, err := s.Detail(gid)
+		if err != nil || d.Status != "organized" || d.PackedPath != paths[gid] || d.SourcePath != filepath.Join(src.Root, name) ||
+			d.Notes != name+"备注" || d.TargetFolder != name+"分组" || len(d.Tags) != 1 || d.Tags[0].Name != name+"作者" || d.Tags[0].Origin != "manual" ||
+			len(d.Series) != 1 || d.Series[0].ID != series || d.Series[0].Chapter != chapters[name] {
+			t.Fatalf("%s 换版后资料或入库登记有误：%+v %v", gid, d, err)
+		}
+		path := filepath.Join(s.Settings().Kavita, paths[gid])
+		checkLocalCBZ(t, path, gid, oldEntry{"01.jpg", name + "原版", zip.Store})
+		if packed, err := s.Pack(gid); err != nil || packed.Rebuild || packed.Path != paths[gid] {
+			t.Fatal(packed, err)
+		}
+		checkLocalCBZ(t, path, gid, oldEntry{"01.jpg", name + "新版", zip.Store})
+	}
+}
+
+func TestLocalImportAtOccupiedPathPreservesRegisteredBook(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "原件", "旧作")
+	gid := groupedLocalBook(t, s, src, "原件")
+	packed, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.Settings().Kavita, packed.Path)
+	before := readBytes(t, path)
+	localPage(t, src.Root, "原件", "另一部")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "原件", Action: "import", GID: gid})
+	old, err := s.Detail(gid)
+	if err != nil || old.SourcePath != "" || old.TargetFolder != "精选" || old.PackedPath != packed.Path || !bytes.Equal(before, readBytes(t, path)) {
+		t.Fatalf("另建新书改变了旧作或旧包：%+v %v", old, err)
+	}
+	preview := localPreview(t, s, src)
+	if len(preview.Items) != 1 || preview.Items[0].GID == gid {
+		t.Fatal(preview)
+	}
+	book, err := s.Detail(preview.Items[0].GID)
+	if err != nil || book.Status != "pending" || book.SourcePath != filepath.Join(src.Root, "原件") || book.TargetFolder != "" || book.PackedPath != "" {
+		t.Fatal(book, err)
 	}
 }
 
