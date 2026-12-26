@@ -1,0 +1,96 @@
+package library
+
+import (
+	"database/sql"
+	"errors"
+	"path/filepath"
+	"strings"
+
+	"github.com/google/uuid"
+	"github.com/ulleo/ucm/internal/local"
+)
+
+type LocalChoice struct {
+	Path     string          `json:"path"`
+	Action   string          `json:"action"`
+	GID      string          `json:"gid"`
+	Metadata *local.Metadata `json:"metadata"`
+}
+
+func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
+	return Write(s, func(tx *sql.Tx, p Paths) error {
+		scan, err := scanLocal(tx, p.Database, id)
+		if err != nil {
+			return err
+		}
+		if scan.Token != token {
+			return errLocalExpired
+		}
+		candidates := make(map[string]LocalCandidate, len(scan.Items))
+		for _, c := range scan.Items {
+			candidates[c.Item.Path] = c
+		}
+		ignored := len(scan.src.Ignored)
+		for _, choice := range choices {
+			c, ok := candidates[choice.Path]
+			if !ok || (choice.GID != "" && choice.GID != c.GID) {
+				return errLocalExpired
+			}
+			delete(candidates, choice.Path)
+			switch {
+			case choice.Action == "ignore" && c.Item.Hash != "":
+				scan.src.Ignored = append(scan.src.Ignored, local.Ignored{Path: c.Item.Path, Hash: c.Item.Hash})
+			case choice.Action == "import" && c.State == "new":
+				if err := importLocal(tx, scan.src, c.Item, choice.Metadata); err != nil {
+					return err
+				}
+			default:
+				return errLocalExpired
+			}
+		}
+		if len(scan.src.Ignored) > ignored {
+			return setLocalConfig(tx, localSourceKey+id, scan.src)
+		}
+		return nil
+	})
+}
+
+func importLocal(tx *sql.Tx, src local.Source, item local.Item, edit *local.Metadata) error {
+	gid := "local:" + uuid.NewString()
+	m := item.Metadata
+	if edit != nil {
+		m = *edit
+	}
+	if strings.TrimSpace(m.Title) == "" {
+		return errors.New("请填写原标题。")
+	}
+	now := timestamp()
+	path := filepath.Join(src.Root, filepath.FromSlash(item.Path))
+	_, err := tx.Exec(`INSERT INTO manga(gid,title,language,category,notes,url,source_path,status,created_at,updated_at)
+ VALUES(?,?,?,?,?,?,?,'pending',?,?)`, gid, m.Title, m.Language, m.Category, m.Notes, m.URL, path, now, now)
+	if err != nil {
+		return err
+	}
+	for _, tag := range m.Tags {
+		if err := addLocalTag(tx, gid, tag, "local"); err != nil {
+			return err
+		}
+	}
+	r := local.Record{SourceID: src.ID, Path: item.Path, Kind: item.Kind, Hash: item.Hash, Payload: item.Payload, Metadata: m}
+	return saveLocalRecord(tx, gid, r)
+}
+
+func addLocalTag(tx *sql.Tx, gid string, tag local.Tag, origin string) error {
+	if strings.TrimSpace(tag.Name) == "" || strings.TrimSpace(tag.Namespace) == "" {
+		return errors.New("请输入标签命名空间和名称。")
+	}
+	now := timestamp()
+	if _, err := tx.Exec(`INSERT INTO tag_definitions(namespace,name,source,created_at,updated_at)
+ VALUES(?,?,?,?,?) ON CONFLICT(namespace,name) DO NOTHING`, tag.Namespace, tag.Name, origin, now, now); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`INSERT INTO tags(manga_gid,tag_def_id,origin,created_at)
+ SELECT ?1,id,?2,?3 FROM tag_definitions d WHERE namespace=?4 AND name=?5
+ AND NOT EXISTS(SELECT 1 FROM tags WHERE manga_gid=?1 AND tag_def_id=d.id)`, gid, origin, now, tag.Namespace, tag.Name)
+	return err
+}
