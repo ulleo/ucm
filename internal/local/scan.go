@@ -1,6 +1,7 @@
 package local
 
 import (
+	"archive/zip"
 	"fmt"
 	"os"
 	"path"
@@ -12,8 +13,10 @@ import (
 )
 
 type scanner struct {
-	root  *os.Root
-	rules rules
+	root     *os.Root
+	selected bool
+	out      *zip.Writer
+	rules    rules
 	Inventory
 }
 
@@ -80,6 +83,9 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 		rel := path.Join(dir, name)
 		switch {
 		case entry.IsDir():
+			if s.selected && merged == nil {
+				continue
+			}
 			child, err := s.walk(rel, s.rules.at(r, rel), merged)
 			if err != nil {
 				s.gap(rel, err)
@@ -95,7 +101,7 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 		case cbz.ImageName(name) && r.Mode != "zip":
 			book.pages = append(book.pages, file{name: rel})
 			images = true
-		case strings.EqualFold(path.Ext(name), ".zip") && r.Mode != "images":
+		case !s.selected && strings.EqualFold(path.Ext(name), ".zip") && r.Mode != "images":
 			item, err := s.archive(rel, r)
 			if err != nil || item.Pages == 0 {
 				s.gap(rel, err)
@@ -125,4 +131,47 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 		}
 	}
 	return childImages || images, nil
+}
+
+// Stream reads just one accepted original, using the same projection as the
+// preview. With a nil output it checks the current pages for removal review.
+// An empty result means the original was missing before copying any pages.
+func Stream(src Source, rec Record, out *zip.Writer) (Item, error) {
+	root, err := os.OpenRoot(src.Root)
+	if os.IsNotExist(err) {
+		return Item{}, nil
+	}
+	if err != nil {
+		return Item{}, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(filepath.FromSlash(rec.Path))
+	if os.IsNotExist(err) {
+		return Item{}, nil
+	}
+	if err != nil {
+		return Item{}, err
+	}
+	s := scanner{root: root, rules: indexRules(src), selected: true, out: out}
+	if rec.Kind == "zip" && info.Mode().IsRegular() {
+		return s.archive(rec.Path, Rule{})
+	}
+	if !info.IsDir() || rec.Kind != "dir" && rec.Kind != "merge" {
+		return Item{}, fmt.Errorf("原件类型变化，请重新预览：%s", rec.Path)
+	}
+	r := s.rules.resolve(rec.Path)
+	r.Merge = rec.Kind == "merge"
+	if !r.Merge {
+		r.Mode = "images"
+	}
+	if _, err = s.walk(rec.Path, r, nil); err != nil {
+		return Item{}, err
+	}
+	if len(s.Warnings) > 0 {
+		return Item{}, fmt.Errorf("无法完整读取原件：%s", s.Warnings[0])
+	}
+	if len(s.Items) == 0 {
+		return Item{}, nil
+	}
+	return s.Items[0], nil
 }

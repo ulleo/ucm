@@ -132,6 +132,8 @@ func recheckPack(db *packSession, p Paths, gid string) error {
 type packJob struct {
 	publication
 	payload      cbz.Payload
+	local        *localInput
+	digest       string
 	book         cbz.Book
 	requirePages bool
 	result       PackResult
@@ -183,7 +185,12 @@ func (disk packStorage) plan(db *packSession, p Paths, book cbz.Book) (*packJob,
 	if old.info != nil && target.info != nil && !sameVersion(old.info, target.info) {
 		return nil, fmt.Errorf("同一作品存在两份 CBZ，保留两份文件，请核对路径冲突：%s、%s", old.rel, target.rel)
 	}
+	input, err := localOriginal(db, book.GID)
+	if err != nil {
+		return nil, err
+	}
 	return &packJob{
+		local:        input,
 		publication:  publication{packStorage: disk.defaults(), old: old, target: target, originalRoot: root, targetRoot: lib.Root()},
 		book:         book,
 		requirePages: book.PackedPath != "" && root != lib.Root() && old.info == nil && target.info == nil,
@@ -320,6 +327,12 @@ func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err erro
 	current, err := db.loadBook(tx, p, gid)
 	if err != nil || !reflect.DeepEqual(book, current) {
 		return nil, fmt.Errorf("打包期间整理信息已变化，请重新打包")
+	}
+	if j.local != nil {
+		input, err := localOriginal(tx, gid)
+		if err != nil || !reflect.DeepEqual(input, j.local) {
+			return nil, errors.New("打包期间本地来源登记已变化，请重新打包")
+		}
 	}
 	lib, err := db.checkPaths(tx, p)
 	if err != nil {

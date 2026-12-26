@@ -26,10 +26,16 @@ func (j *packJob) writeArchive(out io.Writer, prior archivePath) error {
 	if j.result.Pages == 0 {
 		return errors.New("源目录没有可打包的文件，且没有可重建的 CBZ 内容")
 	}
+	if j.digest == "" {
+		j.digest = j.payload.Fingerprint()
+	}
 	return z.Close()
 }
 
 func (j *packJob) writePayload(z *zip.Writer, prior archivePath) error {
+	if j.local != nil {
+		return j.writeLocal(z, prior)
+	}
 	book, result := j.book, &j.result
 	files, err := sourceFiles(book.SourcePath, result, j.meter)
 	if err != nil {
