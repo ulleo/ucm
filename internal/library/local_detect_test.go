@@ -218,6 +218,27 @@ func TestLocalSeriesFillsMissingHintsFromPathAndRechecksBeforeApplying(t *testin
 	}
 }
 
+func TestLocalSeriesPacksOriginalRangeDespiteSpecialFilename(t *testing.T) {
+	s, src := newLocalSource(t)
+	const rel = "SP02.zip"
+	writeLegacy(t, filepath.Join(src.Root, rel), oldEntry{"1.jpg", "图", 0},
+		oldEntry{"ComicInfo.xml", "<ComicInfo><Series>四季</Series><Number>2-3</Number></ComicInfo>", 0})
+	gids := []string{groupedLocalBook(t, s, src, rel)}
+	p, err := s.DetectSeries(gids)
+	if err != nil || len(p.Groups) != 1 || p.Groups[0].Name != "四季" || len(p.Groups[0].Members) != 1 {
+		t.Fatal(p, err)
+	}
+	if member := p.Groups[0].Members[0]; member.Chapter != "2-3" || member.IsSpecial {
+		t.Errorf("原始范围应保留为普通章节：%+v", member)
+	}
+	if _, err := s.ApplyDetectedSeries(gids, p.Token, []library.SeriesChoice{{NewName: "四季"}}); err != nil {
+		t.Fatal(err)
+	}
+	if packed, err := s.Pack(gids[0]); err != nil || packed.Path != "精选/四季/2-3.cbz" {
+		t.Fatal(packed, err)
+	}
+}
+
 func TestLocalSeriesDoesNotRepeatVolumeFromDirectory(t *testing.T) {
 	s, src := newLocalSource(t, local.Rule{Path: ".", Children: "series"})
 	const rel = "四季 Vol.02/春.zip"
