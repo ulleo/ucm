@@ -206,6 +206,30 @@ func TestLocalSeriesPreservesDistinctVolumeWhenChoosingAnAmbiguousSeries(t *test
 	}
 }
 
+func TestLocalSeriesMatchesChaptersOnlyToTheirOwnVolume(t *testing.T) {
+	for _, tc := range []struct {
+		title      string
+		candidates int
+	}{
+		{"四季 Vol.03", 0},
+		{"四季 Vol.12 Ch.03", 1},
+		{"四季 Vol.120 Ch.03", 0},
+	} {
+		t.Run(tc.title, func(t *testing.T) {
+			s, src := newLocalSource(t)
+			localPage(t, src.Root, tc.title, "春")
+			gid := groupedLocalBook(t, s, src, tc.title)
+			if _, err := s.CreateSeries(library.NewSeries{Name: "四季 Vol.12", TargetFolder: "精选"}); err != nil {
+				t.Fatal(err)
+			}
+			p, err := s.DetectSeries([]string{gid})
+			if err != nil || len(p.Groups) != 1 || len(p.Groups[0].Candidates) != tc.candidates {
+				t.Fatal(p, err)
+			}
+		})
+	}
+}
+
 func TestLocalSeriesFillsMissingHintsFromPathAndRechecksBeforeApplying(t *testing.T) {
 	s, src := newLocalSource(t)
 	const rel = "四季/SP02.zip"
