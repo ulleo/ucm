@@ -121,7 +121,8 @@ func TestLocalSeriesKeepsDatesVersionsAndDefaultVolumeIndependent(t *testing.T) 
 	var choices []library.LocalChoice
 	for _, title := range []string{"四季 2026-04-01", "四季 2026.05.01", "四季 20250401", "四季 2026", "四季 ver. 1.2", "四季 v2", "四季 版本 2", "四季 单行本"} {
 		localPage(t, src.Root, title, title)
-		choices = append(choices, library.LocalChoice{Path: title, Action: "import", Metadata: &local.Metadata{Title: title, Volume: "1"}})
+		// ComicInfo for a standalone book can repeat the title as its series.
+		choices = append(choices, library.LocalChoice{Path: title, Action: "import", Metadata: &local.Metadata{Title: title, Series: title, Volume: "1"}})
 	}
 	applyLocal(t, s, src, localPreview(t, s, src), choices...)
 	var gids []string

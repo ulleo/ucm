@@ -72,6 +72,15 @@ func (book *DetectedMember) detectLocal(r local.Record) {
 	if parent == "." {
 		parent = ""
 	}
+	// Standalone ComicInfo (including our own) commonly repeats Title as
+	// Series and sets Volume to 1. Neither is an independent series hint.
+	volume := localChapterNumber(strings.TrimSpace(m.Volume))
+	if volume == "1" && strings.TrimSpace(m.Number) == "" {
+		volume = ""
+		if seriesKey(m.Series) == seriesKey(m.Title) {
+			m.Series = ""
+		}
+	}
 	name := strings.TrimSpace(m.Series)
 	if name == "" {
 		if title.chapter == "" && title.volume == "" && (source.chapter != "" || source.volume != "") {
@@ -82,8 +91,7 @@ func (book *DetectedMember) detectLocal(r local.Record) {
 	}
 	number := localTitle(m.Number)
 	chapter := cmp.Or(number.chapter, title.chapter, source.chapter)
-	volume := localChapterNumber(strings.TrimSpace(m.Volume))
-	if !localNumber.MatchString(volume) || dateOrVersion.MatchString(volume) || volume == "1" && chapter == "" {
+	if !localNumber.MatchString(volume) || dateOrVersion.MatchString(volume) {
 		volume = localChapterNumber(cmp.Or(title.volume, source.volume))
 	}
 	if volume != "" {
@@ -97,7 +105,7 @@ func (book *DetectedMember) detectLocal(r local.Record) {
 		}
 	}
 	// A title alone, even a prefix of an existing series, is not evidence
-	// that this is a chapter. ComicInfo often defaults a single book to Vol.1.
+	// that this is a chapter.
 	if chapter != "" || strings.TrimSpace(m.Series) != "" {
 		book.seriesName = name
 	}
