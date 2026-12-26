@@ -55,12 +55,14 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 				if err := reapplyLocal(tx, c, choice.Metadata); err != nil {
 					return err
 				}
-			case choice.Action == "move" && c.State == "moved", choice.Action == "reconnect" && c.State == "reconnect" && c.GID != "":
-				if c.Item.Kind == "merge" {
+			case choice.Action == "move" && c.State == "moved",
+				choice.Action == "reconnect" && c.State == "reconnect" && c.GID != "",
+				choice.Action == "replace" && c.State == "changed":
+				if c.Item.Kind == "merge" && c.State != "changed" {
 					keepLocalMerge(&scan.src, c.Item.Path)
 					merged = true
 				}
-				if err := linkLocalBook(tx, c.GID, scan.src, c.Item); err != nil {
+				if err := linkLocalBook(tx, scan.src, c); err != nil {
 					return err
 				}
 			case choice.Action == "cleanup" && c.State == "missing":
@@ -75,14 +77,6 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 				}
 			case choice.Action == "ignore" && (c.State == "new" || c.State == "duplicate"):
 				scan.src.Ignored = append(scan.src.Ignored, local.Ignored{Path: c.Item.Path, Hash: c.Item.Hash})
-			case choice.Action == "replace" && c.State == "changed":
-				if err := linkLocalBook(tx, c.GID, scan.src, c.Item); err != nil {
-					return err
-				}
-				// A manual status change does not clear a previous registration.
-				if _, err := tx.Exec("UPDATE manga SET status='organized' WHERE gid=? AND coalesce(packed_path,'')<>''", c.GID); err != nil {
-					return err
-				}
 			case choice.Action == "import" && (c.State == "new" || c.State == "changed" || c.State == "duplicate"):
 				if c.State == "changed" {
 					r, err := loadLocalRecord(tx, c.GID)
@@ -107,30 +101,49 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 	})
 }
 
-func linkLocalBook(tx *sql.Tx, gid string, src local.Source, item local.Item) error {
-	r, err := loadLocalRecord(tx, gid)
-	if err != nil {
-		return err
-	}
+func setLocalOriginal(r *local.Record, src local.Source, item local.Item) string {
 	r.SourceID, r.Path, r.Kind = src.ID, item.Path, item.Kind
 	r.MergeAnchor = item.MergeAnchor
 	r.Hash, r.Payload = item.Hash, item.Payload
-	path := filepath.Join(src.Root, filepath.FromSlash(item.Path))
-	if _, err := tx.Exec("UPDATE manga SET source_path=?,updated_at=? WHERE gid=?", path, timestamp(), gid); err != nil {
+	return filepath.Join(src.Root, filepath.FromSlash(item.Path))
+}
+
+func linkLocalBook(tx *sql.Tx, src local.Source, c LocalCandidate) error {
+	r, err := loadLocalRecord(tx, c.GID)
+	if err != nil {
 		return err
 	}
-	return saveLocalRecord(tx, gid, r)
+	path := setLocalOriginal(&r, src, c.Item)
+	var status string
+	var registered bool
+	if err := tx.QueryRow(`UPDATE manga SET source_path=?,updated_at=? WHERE gid=?
+ RETURNING status,coalesce(packed_path,'')<>''`, path, timestamp(), c.GID).Scan(&status, &registered); err != nil {
+		return err
+	}
+	if c.State == "changed" && registered {
+		switch status {
+		case "packed":
+			err = MarkStale(tx, c.GID)
+		case "pending", "error":
+			// A manual status change does not clear a previous registration.
+			_, err = tx.Exec("UPDATE manga SET status='organized' WHERE gid=?", c.GID)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return saveLocalRecord(tx, c.GID, r)
 }
 
 func importLocal(tx *sql.Tx, src local.Source, item local.Item, edit *local.Metadata) error {
 	gid := "local:" + uuid.NewString()
-	r := local.Record{SourceID: src.ID, Path: item.Path, Kind: item.Kind, Hash: item.Hash, Payload: item.Payload, MergeAnchor: item.MergeAnchor}
+	var r local.Record
+	path := setLocalOriginal(&r, src, item)
 	m := acceptedMetadata(&r, item.Metadata, local.Metadata{}, edit)
 	if strings.TrimSpace(m.Title) == "" {
 		return errors.New("请填写原标题。")
 	}
 	now := timestamp()
-	path := filepath.Join(src.Root, filepath.FromSlash(item.Path))
 	_, err := tx.Exec(`INSERT INTO manga(gid,title,language,category,notes,url,source_path,status,created_at,updated_at)
  VALUES(?,?,?,?,?,?,?,'pending',?,?)`, gid, m.Title, m.Language, m.Category, m.Notes, m.URL, path, now, now)
 	if err != nil {
