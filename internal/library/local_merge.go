@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/ulleo/ucm/internal/local"
+	"github.com/ulleo/ucm/internal/safepath"
 )
 
 func keepLocalMerge(src *local.Source, dir string) {
@@ -42,7 +43,7 @@ func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]s
 	}
 	anchors := make(map[string]bool)
 	for _, anchor := range merges {
-		anchors[anchor] = true
+		anchors[safepath.Key(anchor)] = true
 	}
 	var roots []string
 	for _, item := range inv.Items {
@@ -53,13 +54,17 @@ func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]s
 			block(item.Path)
 			continue
 		}
-		for anchor := range anchors {
-			if anchor == "." {
-				roots = append(roots, item.Path)
-			} else if item.Path == anchor {
-				roots = append(roots, ".")
-			} else if root, ok := strings.CutSuffix(item.Path, "/"+anchor); ok {
-				roots = append(roots, root)
+		// Try each possible parent, keeping the spelling returned by the scan.
+		for dir := item.Path; ; dir = path.Dir(dir) {
+			anchor := "."
+			if dir != item.Path {
+				anchor = strings.TrimPrefix(item.Path, dir+"/")
+			}
+			if anchors[safepath.Key(anchor)] {
+				roots = append(roots, dir)
+			}
+			if dir == "." {
+				break
 			}
 		}
 	}
@@ -70,7 +75,8 @@ func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]s
 		}
 		book, err := local.Stream(scan.src, local.Record{Path: dir, Kind: "merge"}, nil)
 		if err != nil || !slices.ContainsFunc(eligible[book.Hash], func(gid string) bool {
-			return merges[gid] == book.MergeAnchor
+			anchor, ok := merges[gid]
+			return ok && scan.src.SamePath(path.Join(dir, anchor), path.Join(dir, book.MergeAnchor))
 		}) {
 			continue
 		}

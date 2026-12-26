@@ -99,3 +99,36 @@ func TestLocalUnscannedParentAliasProtectsMissingChapter(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalMovedMergeChecksChapterAliasAtDestination(t *testing.T) {
+	const first, second = "が", "か\u3099"
+	s, src := newLocalSource(t, local.Rule{Path: "原件", Merge: true})
+	localPage(t, src.Root, "原件/"+first+"/1", "春")
+	localPage(t, src.Root, "原件/"+first+"/2", "夏")
+	gid := groupedLocalBook(t, s, src, "原件")
+	next := filepath.Join(src.Root, "新名")
+	if err := os.Rename(filepath.Join(src.Root, "原件"), next); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(next, first), filepath.Join(next, second)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(next, first)); os.IsNotExist(err) {
+		if err := os.Mkdir(filepath.Join(next, first), 0700); err != nil {
+			t.Fatal(err)
+		}
+		p := localPreview(t, s, src)
+		if len(p.Items) != 3 || p.Items[0].Item.Kind != "dir" || p.Items[1].Item.Kind != "dir" || p.Items[2].State != "missing" {
+			t.Fatal("不能仅凭折叠后的路径合并不同子目录的章节", p)
+		}
+		return
+	}
+	p := localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].GID != gid || p.Items[0].State != "moved" || p.Items[0].Item.Path != "新名" {
+		t.Fatal("父目录移动且同一子目录写法变化时应保留合并本", p)
+	}
+	applyLocal(t, s, src, p, library.LocalChoice{Path: "新名", Action: "move", GID: gid})
+	if p := localPreview(t, s, src); len(p.Items) != 1 || p.Items[0].State != "same" || p.Items[0].GID != gid {
+		t.Fatal(p)
+	}
+}
