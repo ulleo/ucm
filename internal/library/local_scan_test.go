@@ -757,6 +757,30 @@ func TestLocalMovePreservesMergedBookAndSeparateZIP(t *testing.T) {
 	}
 }
 
+func TestLocalMoveRecognizesMergedBookAfterRenamingFirstChapter(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: "原件", Merge: true})
+	localPage(t, src.Root, "原件/ch1", "春")
+	localPage(t, src.Root, "原件/ch2", "夏")
+	localPage(t, src.Root, "独立作品", "秋")
+	gid := groupedLocalBook(t, s, src, "原件")
+	next := filepath.Join(src.Root, "新名")
+	if err := os.Rename(filepath.Join(src.Root, "原件"), next); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(next, "ch1"), filepath.Join(next, "ch01")); err != nil {
+		t.Fatal(err)
+	}
+	p := localPreview(t, s, src)
+	if len(p.Items) != 2 || p.Items[0].Item.Path != "新名" || p.Items[0].Item.Kind != "merge" ||
+		p.Items[0].State != "moved" || p.Items[0].GID != gid || p.Items[1].State != "new" {
+		t.Fatal("首章改名没有改变页序和内容，应保留合并本及独立作品", p)
+	}
+	applyLocal(t, s, src, p, library.LocalChoice{Path: "新名", Action: "move", GID: gid})
+	if again := localPreview(t, s, src); len(again.Items) != 2 || again.Items[0].State != "same" || again.Items[0].GID != gid {
+		t.Fatal(again)
+	}
+}
+
 func detachMergedRoot(t *testing.T, s *library.Service, src local.Source) string {
 	t.Helper()
 	gid := groupedLocalBook(t, s, src, ".")
