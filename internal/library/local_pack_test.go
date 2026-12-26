@@ -113,8 +113,12 @@ func TestLocalTargetRecoveryAndRemovalUseProjectedPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	root, err := filepath.EvalSymlinks(s.Settings().Kavita)
+	if err != nil {
+		t.Fatal(err)
+	}
 	plan, err := s.PrepareRemoval(gid)
-	if err != nil || plan.Warning != "" || plan.Path != filepath.Join(s.Settings().Kavita, result.Path) {
+	if err != nil || plan.Warning != "" || plan.Path != filepath.Join(root, result.Path) {
 		t.Fatalf("扁平化后的页序和名称应能重新核对：%+v %v", plan, err)
 	}
 	recovered := emptyTargetLibrary(t, s.Settings().Kavita)
