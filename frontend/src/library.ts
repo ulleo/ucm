@@ -1,8 +1,11 @@
 import { Call, dialogs, service } from './bridge'
+import type { kinds } from './local'
 export { dialogs, service }
 
 export interface Manga {
   gid: string
+  source_kind?: keyof typeof kinds
+  source_name?: string
   title: string
   final_title: string
   has_token: boolean
@@ -31,6 +34,10 @@ export function searchManga(page: number, title: string, status: string): Promis
   return Call.ByName(service + '.Search', page, title, status)
 }
 
+export function searchSource(page: number, keyword: string, status: string, source: string, tag?: TagKey): Promise<Page> {
+  return Call.ByName(service + '.SearchSource', page, keyword, status, source, tag ?? null)
+}
+
 export interface Tag {
   id: number
   namespace: string
@@ -45,6 +52,8 @@ export interface Detail extends Manga {
   target_folder: string
   notes: string
   source_path: string
+  suggested_folder?: string
+  url?: string
   source_exists: boolean
   packed_path: string
   is_special: boolean

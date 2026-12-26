@@ -12,7 +12,7 @@ function fetchTags() {
 
 <template>
   <button v-if="tasks" class="secondary shrink-0" :disabled="disabled || tasks.running.value"
-          :title="gids ? '联网刷新标题和标签，保留手动标签' : '联网补全全库无标签作品的标题和标签'"
+          :title="gids ? '联网刷新 EhViewer 标题和标签，保留手动标签' : '联网补全全库无标签的 EhViewer 作品的标题和标签'"
           @click="fetchTags">
     <slot>{{ gids ? '刷新标签' : '补全标签' }}</slot>
   </button>

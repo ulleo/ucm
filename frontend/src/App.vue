@@ -180,7 +180,7 @@ async function load(restore = false) {
       </div>
     </section>
   </main>
-  <LocalSources v-if="local" @changed="browser?.refresh()" @close="local = false" />
+  <LocalSources v-if="local" @changed="browser?.refreshSources($event)" @close="local = false" />
   <Settings v-if="settings" :writable="!!page?.writable" @opened="opened" @synced="browser?.refresh()"
             @saved="saved" @cancel="settings = false" />
   <dialog v-if="confirmTask" ref="taskDialog" role="dialog" aria-labelledby="task-heading" aria-describedby="task-description"

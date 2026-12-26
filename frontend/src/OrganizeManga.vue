@@ -65,6 +65,7 @@ async function submit(tag?: Tag) {
         <span v-else class="text-amber-800">未分组，无法入库</span>
       </p>
       <span v-if="authors.length > 1 && !mode" class="text-xs text-slate-600" title="可用「按标签移动」选择">多个候选分组</span>
+      <span v-if="item.suggested_folder" class="text-xs text-teal-800">建议分组 · {{ item.suggested_folder }}</span>
     </div>
     <div v-if="!mode" class="actions mt-2 flex flex-wrap items-center gap-1.5">
       <button class="secondary" title="按已保存的标题和标签整理" @click="submit()">自动整理</button>

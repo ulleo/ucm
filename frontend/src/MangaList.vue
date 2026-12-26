@@ -43,7 +43,11 @@ function formatDate(value?: string) {
                 <button class="title" :disabled="busy" :title="item.final_title || item.title" :aria-pressed="selected === item.gid">
                   <span class="truncate">{{ item.final_title || item.title || item.gid }}</span>
                 </button>
-                <span v-if="!item.has_token" class="shrink-0 text-xs text-amber-800" title="缺少 EhViewer 元数据">无EHV</span>
+                <span v-if="item.gid.startsWith('local:')" :title="item.source_name || '未关联本地来源'"
+                      class="max-w-1/3 shrink-0 truncate rounded bg-teal-50 px-1.5 py-0.5 text-xs text-teal-800">
+                  {{ item.source_name || '本地 · 无源' }}
+                </span>
+                <span v-else-if="!item.has_token" class="shrink-0 text-xs text-amber-800" title="缺少 EhViewer 元数据">无EHV</span>
               </div>
             </td>
             <td>

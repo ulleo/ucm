@@ -3,6 +3,7 @@ import { onMounted, ref, watch } from 'vue'
 import { Clipboard } from '@wailsio/runtime'
 import { reveal, revealPacked } from './settings'
 import { visitGallery, type Tag } from './library'
+import { kinds } from './local'
 import { useLibraryViews } from './editor'
 import SeriesMembership from './SeriesMembership.vue'
 import TagGroups from './TagGroups.vue'
@@ -15,6 +16,7 @@ import UiIcon from './UiIcon.vue'
 import { states } from './status'
 
 const props = defineProps<{ gid: string; locate?: boolean }>()
+const local = props.gid.startsWith('local:')
 defineEmits<{ close: []; locate: []; searchTag: [tag: Tag] }>()
 const { writable, editor } = useLibraryViews()
 const session = editor(props.gid)
@@ -32,22 +34,30 @@ watch(editing, () => {
 
 const actionError = ref('')
 const copied = ref('')
+function parentDirectory(path: string) {
+  const separator = path.startsWith('/') ? '/' : '\\'
+  const parent = path.slice(0, path.lastIndexOf(separator))
+  return !parent || /^[a-z]:$/i.test(parent) ? parent + separator : parent
+}
+
 async function open(action: 'source' | 'target' | 'gallery') {
   if (!item.value) return
   actionError.value = ''
   try {
-    if (action === 'source') await reveal(item.value.source_path)
-    else if (action === 'target') await revealPacked(props.gid)
+    if (action === 'source') {
+      const path = item.value.source_path
+      await reveal(item.value.source_kind === 'zip' ? parentDirectory(path) : path)
+    } else if (action === 'target') await revealPacked(props.gid)
     else await visitGallery(props.gid)
   } catch (cause) {
     actionError.value = cause instanceof Error ? cause.message : '打开失败，请重试。'
   }
 }
 
-async function copyName(title: string) {
+async function copy(text: string, label: string) {
   try {
-    await Clipboard.SetText(title + '.cbz')
-    copied.value = '已复制文件名'
+    await Clipboard.SetText(text)
+    copied.value = '已复制' + label
   } catch {
     copied.value = '复制失败，请手动复制。'
   }
@@ -72,7 +82,7 @@ onMounted(load)
           <button class="secondary" aria-label="打开源目录"
                   :title="item.source_exists ? item.source_path : '源目录不存在或无法访问'"
                   :disabled="!item.source_path || !item.source_exists" @click="open('source')">
-            <UiIcon name="folder" />源目录
+            <UiIcon name="folder" />{{ item.source_kind === 'zip' ? 'ZIP 所在目录' : '源目录' }}
           </button>
           <button class="secondary" aria-label="打开目标目录" :disabled="!item.packed_path"
                   :title="item.packed_path ? '打开上次打包所在目录 · ' + item.packed_path : '尚未打包，暂无目标目录'"
@@ -98,10 +108,14 @@ onMounted(load)
         <span v-if="item.is_special" class="rounded-md bg-violet-50 px-2 py-1 text-violet-800">特典</span>
         <span class="text-slate-600">{{ [item.category, item.language].filter(Boolean).join(' · ') }}</span>
       </div>
-      <div v-if="!item.source_exists || (!item.has_token && item.source_path)" class="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
-        <p v-if="!item.source_path && item.packed_path">未关联下载源。请保留原 CBZ，核实归属后可用它重新打包。</p>
+      <div v-if="!item.source_exists || (!local && !item.has_token && item.source_path)" class="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
+        <p v-if="local">
+          {{ item.source_path ? '原件不存在或无法访问。' : '未关联本地来源。' }}
+          <template v-if="item.packed_path">请保留原 CBZ，核实归属后可用它重新打包。</template>
+        </p>
+        <p v-else-if="!item.source_path && item.packed_path">未关联下载源。请保留原 CBZ，核实归属后可用它重新打包。</p>
         <p v-else-if="!item.source_exists">源目录不存在或无法访问。<template v-if="item.packed_path">请保留上次打包的 CBZ。</template></p>
-        <p v-if="!item.has_token && item.source_path">缺少 EhViewer 元数据。请在设置中选择含本书下载记录的导出库，再离线扫描。</p>
+        <p v-if="!local && !item.has_token && item.source_path">缺少 EhViewer 元数据。请在设置中选择含本书下载记录的导出库，再离线扫描。</p>
       </div>
       <div v-if="editing" class="mt-3 grid grid-cols-3 gap-2 text-xs text-slate-600">
         <label v-for="(label, key) in fields" :key="key" :class="{ 'col-span-3': key !== 'category' && key !== 'language' }">
@@ -150,7 +164,14 @@ onMounted(load)
       <TagGroups :session="session" @search-tag="$emit('searchTag', $event)" />
       <TagEditor v-if="editing" :session="session" />
       <dl class="metadata border-t border-slate-200 pt-3 text-xs leading-5">
-        <dt>源目录</dt>
+        <template v-if="local">
+          <dt>本地来源</dt>
+          <dd>{{ item.source_name || '未关联' }}<template v-if="item.source_kind"> · {{ kinds[item.source_kind] }}</template></dd>
+          <dt>完整编号</dt>
+          <dd class="font-mono select-text">{{ gid }} <button class="link" @click="copy(gid, '编号')">复制编号</button></dd>
+          <template v-if="item.url"><dt>原始网址</dt><dd class="select-text">{{ item.url }}</dd></template>
+        </template>
+        <dt>{{ item.source_kind === 'zip' ? '原始 ZIP' : '源目录' }}</dt>
         <dd class="select-text">{{ item.source_path || '未记录' }}</dd>
         <dt>入库路径</dt>
         <dd class="select-text">
@@ -159,11 +180,11 @@ onMounted(load)
           <RemoveArchive v-if="writable && item.packed_path" :gid="gid" :saving="saving || savingChapter" />
           <template v-if="!item.packed_path && item.final_title">
             <p>按标题复制 · {{ item.final_title }}.cbz</p>
-            <button class="link" title="仅复制标题加扩展名，实际打包按系列和章节命名" @click="copyName(item.final_title)">复制文件名</button>
-            <span class="text-xs text-slate-600" role="status">{{ copied }}</span>
+            <button class="link" title="仅复制标题加扩展名，实际打包按系列和章节命名" @click="copy(item.final_title + '.cbz', '文件名')">复制文件名</button>
           </template>
         </dd>
       </dl>
+      <p v-if="copied" class="text-xs text-slate-600" role="status">{{ copied }}</p>
     </div>
     <footer v-if="item && writable" class="flex max-h-[36%] shrink-0 flex-wrap items-center justify-end gap-2 overflow-auto border-t border-slate-200 px-3 py-2">
       <span v-if="feedback || (hasDraft && !saving)" role="status"
@@ -171,7 +192,7 @@ onMounted(load)
         <span v-if="hasChapterDraft" class="text-amber-800">章节编号待更新</span>
         <span v-if="tagInputs.size" class="text-amber-800">标签尚未添加</span>
       </span>
-      <FetchTagsButton :gids="[gid]" :disabled="saving" />
+      <FetchTagsButton v-if="!local" :gids="[gid]" :disabled="saving" />
       <PackButton :item="item" :saving="saving" />
       <button v-if="!editing" class="primary shrink-0" :disabled="!canSave"
               :title="!canSave ? '写入已暂停，任务结束后可编辑' : undefined"

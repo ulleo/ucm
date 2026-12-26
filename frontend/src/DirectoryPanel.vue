@@ -26,6 +26,7 @@ const summary = computed(() => {
   return { counts, titles }
 })
 const works = computed(() => summary.value.titles)
+const downloads = computed(() => [...works.value.keys()].filter(gid => !gid.startsWith('local:')))
 function organize() {
   const gids = selected.value.length ? [...selected.value] : [...works.value.keys()]
   tasks?.start(() => startOrganize(gids))
@@ -46,14 +47,14 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
     </dl>
   </section>
   <div v-if="writable" class="mt-4 text-sm">
-    <section v-if="tasks" aria-labelledby="directory-actions" aria-describedby="directory-scope"
+    <section v-if="tasks && (downloads.length || grouped && works.size)" aria-labelledby="directory-actions" aria-describedby="directory-scope"
              class="rounded-lg border border-slate-200 bg-slate-50 p-3">
       <h3 id="directory-actions" class="font-semibold">整个目录</h3>
       <p id="directory-scope" class="mt-1 text-xs leading-5 text-slate-600">
-        {{ grouped && works.size ? '刷新与打包' : '刷新标签' }}不受目录树筛选和下方勾选影响。
+        目录操作不受目录树筛选和下方勾选影响。<template v-if="downloads.length">只刷新 EhViewer 标签。</template>
       </p>
       <div class="mt-2 flex flex-wrap gap-2">
-        <FetchTagsButton :gids="[...works.keys()]" :disabled="!works.size">刷新目录标签</FetchTagsButton>
+        <FetchTagsButton v-if="downloads.length" :gids="downloads">刷新目录标签</FetchTagsButton>
         <button v-if="works.size && grouped" class="secondary" :disabled="tasks.running.value"
                 title="按已保存的信息打包目录内全部漫画" @click="tasks.start(() => startBatchPack([...works.keys()]))">
           打包整个目录
