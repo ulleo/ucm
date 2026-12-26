@@ -52,9 +52,6 @@ func scanLocal(db sqliteReader, database, id string) (localScan, error) {
 	if err != nil {
 		return scan, err
 	}
-	if after, err := os.Stat(src.Root); err != nil || !os.SameFile(root, after) {
-		return scan, errLocalExpired
-	}
 	books, err := readLocalBooks(db)
 	if err != nil {
 		return scan, err
@@ -62,6 +59,9 @@ func scanLocal(db sqliteReader, database, id string) (localScan, error) {
 	scan.src = src
 	scan.Warnings = inv.Warnings
 	scan.match(inv, books)
+	if after, err := os.Stat(src.Root); err != nil || !os.SameFile(root, after) {
+		return scan, errLocalExpired
+	}
 	current := make(map[string]*local.Metadata, len(books))
 	for i := range books {
 		current[books[i].GID] = &books[i].Current
@@ -78,16 +78,15 @@ func scanLocal(db sqliteReader, database, id string) (localScan, error) {
 
 func (scan *localScan) match(inv local.Inventory, books []localBook) {
 	present := make(map[string]bool)
-	copies := make(map[string]int)
 	for _, item := range inv.Items {
 		present[item.Path] = true
-		copies[item.Hash]++
 	}
 	originals := make(map[string]localBook)
 	byHash := make(map[string][]string)
 	eligible := make(map[string][]string)
 	recovered := make(map[string][]string)
 	missing := make(map[string]bool)
+	merges := make(map[string]string)
 	for _, b := range books {
 		r := b.Record
 		byHash[r.Hash] = append(byHash[r.Hash], b.GID)
@@ -105,6 +104,9 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 			}
 		}
 		if missing[b.GID] || r.SourceID == "" && b.SourcePath == "" {
+			if r.Kind == "merge" && r.MergeAnchor != "" {
+				merges[b.GID] = r.MergeAnchor
+			}
 			if r.Hash != "" {
 				eligible[r.Hash] = append(eligible[r.Hash], b.GID)
 			} else if b.ArchivePayload != "" {
@@ -116,6 +118,13 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 	ignored := make(map[local.Ignored]bool)
 	for _, skip := range scan.src.Ignored {
 		ignored[skip] = true
+	}
+	if len(merges) > 0 {
+		scan.findMergedMoves(&inv, merges, eligible, originals, ignored)
+	}
+	copies := make(map[string]int)
+	for _, item := range inv.Items {
+		copies[item.Hash]++
 	}
 	matched := make(map[string]bool)
 	for _, item := range inv.Items {
@@ -130,7 +139,9 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 			if b.Record.Kind != item.Kind || b.Record.Hash != item.Hash {
 				c.State = "changed"
 			}
-		} else if ids := slices.Concat(eligible[item.Hash], recovered[item.Payload]); len(ids) > 0 {
+		} else if ids := slices.DeleteFunc(slices.Concat(eligible[item.Hash], recovered[item.Payload]), func(gid string) bool {
+			return item.Kind == "dir" && merges[gid] != ""
+		}); len(ids) > 0 {
 			c.State, c.Matches = "reconnect", ids
 			for _, gid := range ids {
 				matched[gid] = true

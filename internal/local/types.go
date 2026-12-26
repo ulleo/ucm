@@ -59,6 +59,8 @@ type Item struct {
 	Mixed    bool     `json:"mixed"`
 	Metadata Metadata `json:"metadata"`
 	Warnings []string `json:"warnings"`
+
+	MergeAnchor string `json:"-"`
 }
 
 type Inventory struct {
@@ -78,4 +80,6 @@ type Record struct {
 	Metadata Metadata `json:"metadata"`
 	Excluded []Tag    `json:"excluded"`
 	Manual   []string `json:"manual,omitempty"`
+
+	MergeAnchor string `json:"merge_anchor,omitempty"`
 }

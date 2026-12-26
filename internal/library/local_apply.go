@@ -33,6 +33,7 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 			candidates[c.Item.Path] = c
 		}
 		ignored := len(scan.src.Ignored)
+		merged := false
 		used := make(map[string]bool)
 		for _, choice := range choices {
 			c, ok := candidates[choice.Path]
@@ -55,6 +56,10 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 					return err
 				}
 			case choice.Action == "move" && c.State == "moved", choice.Action == "reconnect" && c.State == "reconnect" && c.GID != "":
+				if c.Item.Kind == "merge" {
+					keepLocalMerge(&scan.src, c.Item.Path)
+					merged = true
+				}
 				if err := linkLocalBook(tx, c.GID, scan.src, c.Item); err != nil {
 					return err
 				}
@@ -95,7 +100,7 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 				return errLocalExpired
 			}
 		}
-		if len(scan.src.Ignored) > ignored {
+		if merged || len(scan.src.Ignored) > ignored {
 			return setLocalConfig(tx, localSourceKey+id, scan.src)
 		}
 		return nil
@@ -108,6 +113,7 @@ func linkLocalBook(tx *sql.Tx, gid string, src local.Source, item local.Item) er
 		return err
 	}
 	r.SourceID, r.Path, r.Kind = src.ID, item.Path, item.Kind
+	r.MergeAnchor = item.MergeAnchor
 	r.Hash, r.Payload = item.Hash, item.Payload
 	path := filepath.Join(src.Root, filepath.FromSlash(item.Path))
 	if _, err := tx.Exec("UPDATE manga SET source_path=?,updated_at=? WHERE gid=?", path, timestamp(), gid); err != nil {
@@ -118,7 +124,7 @@ func linkLocalBook(tx *sql.Tx, gid string, src local.Source, item local.Item) er
 
 func importLocal(tx *sql.Tx, src local.Source, item local.Item, edit *local.Metadata) error {
 	gid := "local:" + uuid.NewString()
-	r := local.Record{SourceID: src.ID, Path: item.Path, Kind: item.Kind, Hash: item.Hash, Payload: item.Payload}
+	r := local.Record{SourceID: src.ID, Path: item.Path, Kind: item.Kind, Hash: item.Hash, Payload: item.Payload, MergeAnchor: item.MergeAnchor}
 	m := acceptedMetadata(&r, item.Metadata, local.Metadata{}, edit)
 	if strings.TrimSpace(m.Title) == "" {
 		return errors.New("请填写原标题。")
