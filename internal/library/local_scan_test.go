@@ -331,6 +331,82 @@ func TestLocalCaseOnlyRenamePreservesMergedChapters(t *testing.T) {
 	}
 }
 
+func TestLocalRulesDistinguishSeparateDirectoriesFromCaseAliases(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: "Book", Merge: true})
+	localPage(t, src.Root, "Book/1", "春")
+	localPage(t, src.Root, "Book/2", "夏")
+	gid := groupedLocalBook(t, s, src, "Book")
+	src.Rules = append(src.Rules, local.Rule{Path: "BOOK", Artist: "画师"})
+	next := filepath.Join(src.Root, "BOOK")
+	if _, err := os.Lstat(next); os.IsNotExist(err) {
+		localPage(t, src.Root, "BOOK/1", "秋")
+		if _, err := s.SaveLocalSource(src); err != nil {
+			t.Fatal(err)
+		}
+		if p := localPreview(t, s, src); len(p.Items) != 2 || p.Items[0].Item.Path != "BOOK/1" || p.Items[1].GID != gid {
+			t.Fatal(p)
+		}
+		return
+	}
+	if err := os.Rename(filepath.Join(src.Root, "Book"), next); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveLocalSource(src); err == nil || !strings.Contains(err.Error(), gid) || !strings.Contains(err.Error(), "Book") {
+		t.Fatal("同一目录的重复规则会拆分作品，应提示受影响的书", err)
+	}
+	p := localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].GID != gid || p.Items[0].Item.Kind != "merge" {
+		t.Fatal(p)
+	}
+}
+
+func TestLocalRemountRechecksOfflineMergeRules(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "Book/1", "春")
+	localPage(t, src.Root, "Book/2", "夏")
+	if _, err := os.Lstat(filepath.Join(src.Root, "BOOK")); os.IsNotExist(err) {
+		t.Skip("卷区分大小写")
+	}
+	gid := groupedLocalBook(t, s, src, "Book/1")
+	away := filepath.Join(t.TempDir(), "离线")
+	if err := os.Rename(src.Root, away); err != nil {
+		t.Fatal(err)
+	}
+	src.Rules = []local.Rule{{Path: "BOOK", Merge: true}}
+	if _, err := s.SaveLocalSource(src); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(away, src.Root); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := s.PreviewLocal(src.ID); err == nil || !strings.Contains(err.Error(), gid) || !strings.Contains(err.Error(), "Book/1") || len(p.Items) != 0 {
+		t.Fatal("重新挂载时应识别会吞并旧书的规则", p, err)
+	}
+	src.Rules[0] = local.Rule{Path: "BOOK", Artist: "画师"}
+	if _, err := s.SaveLocalSource(src); err != nil {
+		t.Fatal(err)
+	}
+	if p := localPreview(t, s, src); len(p.Items) != 2 || p.Items[0].GID != gid || p.Items[0].State != "same" {
+		t.Fatal(p)
+	}
+}
+
+func TestLocalMergeRuleAliasDoesNotPreventFindingMovedBook(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: "BOOK", Merge: true})
+	localPage(t, src.Root, "Book/1", "春")
+	localPage(t, src.Root, "Book/2", "夏")
+	if _, err := os.Lstat(filepath.Join(src.Root, "BOOK")); os.IsNotExist(err) {
+		t.Skip("卷区分大小写")
+	}
+	gid := groupedLocalBook(t, s, src, "Book")
+	if err := os.Rename(filepath.Join(src.Root, "Book"), filepath.Join(src.Root, "新名")); err != nil {
+		t.Fatal(err)
+	}
+	if p := localPreview(t, s, src); len(p.Items) != 1 || p.Items[0].GID != gid || p.Items[0].State != "moved" {
+		t.Fatal(p)
+	}
+}
+
 func TestLocalMoveRequiresMissingOriginalAndUniqueContents(t *testing.T) {
 	s, src := newLocalSource(t)
 	localPage(t, src.Root, "原件", "1")

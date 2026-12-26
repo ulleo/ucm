@@ -16,7 +16,7 @@ type scanner struct {
 	root     *os.Root
 	selected bool
 	out      *zip.Writer
-	rules    rules
+	rules    RuleIndex
 	Inventory
 }
 
@@ -26,7 +26,7 @@ func Scan(src Source) (Inventory, error) {
 		return Inventory{}, err
 	}
 	defer root.Close()
-	s := scanner{root: root, rules: indexRules(src)}
+	s := scanner{root: root, rules: IndexRules(src)}
 	_, err = s.walk(".", s.rules.at(Rule{}, "."), nil)
 	slices.SortFunc(s.Items, func(a, b Item) int { return strings.Compare(a.Path, b.Path) })
 	slices.Sort(s.Gaps)
@@ -152,7 +152,7 @@ func Stream(src Source, rec Record, out *zip.Writer) (Item, error) {
 	if err != nil {
 		return Item{}, err
 	}
-	s := scanner{root: root, rules: indexRules(src), selected: true, out: out}
+	s := scanner{root: root, rules: IndexRules(src), selected: true, out: out}
 	if rec.Kind == "zip" && info.Mode().IsRegular() {
 		return s.archive(rec.Path, Rule{})
 	}

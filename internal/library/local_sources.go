@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"strings"
 
@@ -76,12 +75,10 @@ func (s *Service) SaveLocalSource(src local.Source) (local.Source, error) {
 	if info, err := os.Stat(root); err == nil && !info.IsDir() {
 		return local.Source{}, errors.New("本地来源根目录必须是目录。")
 	}
-	seen := make(map[string]bool)
 	for _, rule := range src.Rules {
-		if !fs.ValidPath(rule.Path) || !filepath.IsLocal(filepath.FromSlash(rule.Path)) || seen[rule.Path] {
-			return local.Source{}, fmt.Errorf("目录规则路径无效或重复：%s", rule.Path)
+		if !fs.ValidPath(rule.Path) || !filepath.IsLocal(filepath.FromSlash(rule.Path)) {
+			return local.Source{}, fmt.Errorf("目录规则路径无效：%s", rule.Path)
 		}
-		seen[rule.Path] = true
 		switch rule.Mode {
 		case "", "auto", "images", "zip", "ignore":
 		default:
@@ -112,12 +109,15 @@ func (s *Service) SaveLocalSource(src local.Source) (local.Source, error) {
 	err = inTransaction(db, func(tx *sql.Tx) error {
 		if src.ID == "" {
 			src.ID = uuid.NewString()
+			if err := checkLocalBoundaries(src, nil); err != nil {
+				return err
+			}
 		} else {
 			old, err := readLocalSource(tx, src.ID)
 			if err != nil {
 				return err
 			}
-			if err := checkLocalBoundaries(tx, old, src); err != nil {
+			if err := updateLocalRoot(tx, old, src); err != nil {
 				return err
 			}
 		}
@@ -137,32 +137,35 @@ func underLocalPath(root, rel string) bool {
 
 // A change of drive preserves the original relative paths. Combining or
 // splitting already accepted pictures would break those book identities.
-func checkLocalBoundaries(tx *sql.Tx, old, src local.Source) error {
+func checkLocalBoundaries(src local.Source, books []localBook) error {
+	rules := local.IndexRules(src)
+	var conflicts []string
+	if dir := rules.DuplicatePath(); dir != "" {
+		conflicts = append(conflicts, "目录规则重复："+dir)
+	}
+	for _, b := range books {
+		if b.Record.SourceID == src.ID && !rules.PreservesBoundary(b.Record) {
+			conflicts = append(conflicts, b.Record.Path+" · "+b.GID)
+		}
+	}
+	if len(conflicts) > 0 {
+		return fmt.Errorf("请勿重复设置目录规则或合并、拆分已导入的作品：\n%s", strings.Join(conflicts, "\n"))
+	}
+	return nil
+}
+
+func updateLocalRoot(tx *sql.Tx, old, src local.Source) error {
 	books, err := readLocalBooks(tx)
 	if err != nil {
 		return err
 	}
-	var conflicts []string
+	if err := checkLocalBoundaries(src, books); err != nil {
+		return err
+	}
 	for _, b := range books {
 		r := b.Record
 		if r.SourceID != src.ID {
 			continue
-		}
-		if r.Kind != "zip" {
-			var merged string
-			for dir := r.Path; ; dir = path.Dir(dir) {
-				for _, rule := range src.Rules {
-					if rule.Merge && src.SamePath(rule.Path, dir) {
-						merged = dir
-					}
-				}
-				if dir == path.Dir(dir) {
-					break
-				}
-			}
-			if (r.Kind == "merge" && merged != r.Path) || (r.Kind != "merge" && merged != "") {
-				conflicts = append(conflicts, r.Path+" · "+b.GID)
-			}
 		}
 		if old.Root != src.Root {
 			if !fs.ValidPath(r.Path) || !filepath.IsLocal(filepath.FromSlash(r.Path)) {
@@ -173,9 +176,6 @@ func checkLocalBoundaries(tx *sql.Tx, old, src local.Source) error {
 				return err
 			}
 		}
-	}
-	if len(conflicts) > 0 {
-		return fmt.Errorf("已导入的作品不能合并或拆分，请保留原识别方式：\n%s", strings.Join(conflicts, "\n"))
 	}
 	return nil
 }
