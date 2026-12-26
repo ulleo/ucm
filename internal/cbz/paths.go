@@ -88,7 +88,7 @@ func (c *Catalog) Check(root string, sources ...string) (*Library, error) {
 			return nil, err
 		}
 		if safepath.Overlaps(l.root, path) {
-			return nil, errors.New("书库必须与下载源及导出库分开，不能相同或互相包含。")
+			return nil, errors.New("书库必须与本地来源、下载源及导出库分开，不能相同或互相包含。")
 		}
 	}
 	l.indexFolders(c.folders)

@@ -225,22 +225,24 @@ func (s *Service) rememberLibrary(path string) error {
 		return err
 	}
 	defer db.Close()
-	return s.protectSources(db)
+	_, err = s.protectSources(db)
+	return err
 }
 
-func (s *Service) protectSources(db *sql.DB, outputs ...string) error {
+func (s *Service) protectSources(db *sql.DB, outputs ...string) (hasLocal bool, err error) {
 	// A local root can be empty or disabled. A catalog opened without its
 	// desktop profile still protects the whole root, including unscanned books.
 	var hasConfig bool
 	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND lower(name)='config')").Scan(&hasConfig); err != nil {
-		return err
+		return false, err
 	}
 	var sources []string
 	if hasConfig { // Minimal read-only catalogs can lack the config table.
 		roots, err := readLocalSources(db)
 		if err != nil {
-			return err
+			return false, err
 		}
+		hasLocal = len(roots) > 0
 		for _, src := range roots {
 			sources = append(sources, src.Root)
 		}
@@ -250,9 +252,9 @@ func (s *Service) protectSources(db *sql.DB, outputs ...string) error {
 			sources = append(sources, source)
 		}
 	}); err != nil {
-		return err
+		return false, err
 	}
-	return s.protectPaths(outputs, sources)
+	return hasLocal, s.protectPaths(outputs, sources)
 }
 
 func visitSources(db *sql.DB, visit func(string)) error {

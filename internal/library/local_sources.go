@@ -92,10 +92,23 @@ func (s *Service) SaveLocalSource(src local.Source) (local.Source, error) {
 			return local.Source{}, errors.New("无法识别直接子目录的含义。")
 		}
 	}
-	err = Write(s, func(tx *sql.Tx, p Paths) error {
-		if err := isolate(s.outputs(p), src.Root); err != nil {
-			return err
+	// Opening a writer can persist newly discovered locations. Check the
+	// proposed root first, with the current settings pinned.
+	if err := s.lockWrite(); err != nil {
+		return local.Source{}, err
+	}
+	defer s.unlockWrite()
+	if s.identity != nil {
+		if err := isolate(s.outputs(s.current), src.Root); err != nil {
+			return local.Source{}, err
 		}
+	}
+	db, p, err := s.openWorking()
+	if err != nil {
+		return local.Source{}, err
+	}
+	defer db.Close()
+	err = inTransaction(db, func(tx *sql.Tx) error {
 		if src.ID == "" {
 			src.ID = uuid.NewString()
 		} else {
@@ -110,6 +123,8 @@ func (s *Service) SaveLocalSource(src local.Source) (local.Source, error) {
 		if err := s.retainScanSources(p, []string{src.Root}); err != nil {
 			return err
 		}
+		// The logger may write again before the next library operation.
+		s.prepareLog(p)
 		return setLocalConfig(tx, localSourceKey+src.ID, src)
 	})
 	return src, err

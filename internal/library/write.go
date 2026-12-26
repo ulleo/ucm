@@ -128,8 +128,16 @@ func (s *Service) checkWorking(p Paths) (os.FileInfo, error) {
 		return nil, err
 	}
 
-	if err := s.protectSources(db, s.outputs(p)...); err != nil {
+	hasLocal, err := s.protectSources(db, s.outputs(p)...)
+	if err != nil {
 		return nil, err
+	}
+	// A remounted source can be used for packing or removed without a scan.
+	// Retain newly resolved locations before writing to the active catalog.
+	if hasLocal && p == s.current && s.identity != nil && os.SameFile(file, s.identity) {
+		if err := s.retainScanSources(p, nil); err != nil {
+			return nil, err
+		}
 	}
 	s.prepareLog(p)
 	return file, nil
