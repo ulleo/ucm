@@ -1,12 +1,33 @@
-# ucm
+<p align="center">
+  <img src="frontend/public/ucm.svg" width="112" height="112" alt="ucm 图标">
+</p>
+<h1 align="center">ucm</h1>
+<p align="center">ulleo Comic Manager · 本地漫画整理工具</p>
+<p align="center">
+  <a href="#下载与安装">下载与安装</a> ·
+  <a href="#第一次入库">第一次入库</a> ·
+  <a href="https://github.com/ulleo/ucm/releases">版本记录</a> ·
+  <a href="https://github.com/ulleo/ucm/issues">反馈问题</a>
+</p>
 
-ucm（ulleo Comic Manager）是一款适用于 **macOS 和 Windows** 的本地漫画整理工具。你可以将 EhViewer 下载的漫画按作者、社团或系列分组，编辑标题和标签，再生成带 `ComicInfo.xml` 的 CBZ，供 Kavita 读取。
+ucm 可以将 EhViewer 下载的漫画按作者、社团或系列分组，编辑标题和标签，再生成带 `ComicInfo.xml` 的 CBZ，供 Kavita 读取。已有 CBZ 书库时，也可以直接扫描书库，恢复整理记录。
 
 **下载源始终只读。** 整理结果保存在本地 SQLite 工作库中，CBZ 写入单独的目标书库。扫描、编辑和打包都能离线完成，按需联网补全标签。
 
-[下载预览版](https://github.com/ulleo/ucm/releases) · [反馈问题](https://github.com/ulleo/ucm/issues)
+[浏览和整理](#浏览和整理) · [常见问题](#常见问题) · [备份与日志](#备份与日志) · [本地构建](#本地构建与启动) · [开发与测试](#测试与验证)
 
-[构建应用](#本地构建与启动) · [第一次入库](#第一次入库) · [浏览和整理](#浏览和整理) · [常见问题](#常见问题) · [备份与日志](#备份与日志) · [开发与测试](#测试与验证)
+## 下载与安装
+
+**[ucm 0.1.0 预览版 2](https://github.com/ulleo/ucm/releases/tag/v0.1.0-preview.2)** · [SHA-256 校验值](https://github.com/ulleo/ucm/releases/download/v0.1.0-preview.2/SHA256SUMS.txt)
+
+| 平台 | 下载 | 安装方式 |
+| --- | --- | --- |
+| macOS 13 及以上，Apple 芯片或 Intel | [通用 DMG](https://github.com/ulleo/ucm/releases/download/v0.1.0-preview.2/ucm-v0.1.0-preview.2-macOS-universal.dmg) | 打开镜像，将 `ucm.app` 拖入「应用程序」。 |
+| Windows x64 | [ZIP 压缩包](https://github.com/ulleo/ucm/releases/download/v0.1.0-preview.2/ucm-v0.1.0-preview.2-windows-x64.zip) | 解压后运行 `ucm.exe`，需要 WebView2。 |
+
+macOS 预览版使用临时签名，未经 Apple 公证。Windows 预览版未签名。系统可能提示无法验证开发者或阻止启动。
+
+**从 EHV Organizer 升级**　等待后台任务结束，退出旧版并[备份工作库](#备份与日志)。安装 ucm 后，打开应用确认上次的工作库和路径。新旧应用文件名不同，确认无误后可移除旧版应用。请保留原有设置目录，无需重新导入漫画或移动书库。
 
 ## 本地构建与启动
 
@@ -23,6 +44,8 @@ npm run package
 | Windows | 运行需要 WebView2 | `build/ucm.exe` |
 
 构建完成后，双击对应的应用即可启动。macOS 本地构建使用临时签名，未公证。Windows 产物没有发行签名。
+
+仓库已迁至 [ulleo/ucm](https://github.com/ulleo/ucm)。已有源码副本可用 `git remote set-url origin https://github.com/ulleo/ucm.git` 更新远端地址。使用 SSH 时将地址换成 `git@github.com:ulleo/ucm.git`。
 
 ## 第一次入库
 

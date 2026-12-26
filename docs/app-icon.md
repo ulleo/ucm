@@ -12,7 +12,10 @@
 
 ## ucm 定稿
 
-![ucm 图标](../frontend/public/ucm.svg)
+<img src="../frontend/public/ucm.svg" alt="ucm 图标" width="192" height="192">
+<img src="../frontend/public/ucm.svg" alt="64 像素预览" width="64" height="64">
+<img src="../frontend/public/ucm.svg" alt="32 像素预览" width="32" height="32">
+<img src="../frontend/public/ucm.svg" alt="16 像素预览" width="16" height="16">
 
 大 C 包住左侧空间，M 靠右下，两个字母底边对齐。右上角的琥珀黄（`#FFCB57`）沿着 C 的上沿和 M 的右沿收齐。三个色块保留漫画分格的外轮廓，切缝向外放射，借用漫画强调线的动势。这样在大图上能看出漫画特征，缩小时仍能认出 CM。
 
