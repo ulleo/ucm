@@ -14,7 +14,7 @@ var (
 	localVolume   = regexp.MustCompile(`(?i)^(.*?)\s*Vol(?:ume)?\.?\s*([0-9]+)$`)
 	localChapter  = regexp.MustCompile(`(?i)^(.*?)(Ch(?:apter)?\.?|#|SP\.?|特典|第)\s*([0-9]+(?:\.[0-9]+)?(?:\s*[-~]\s*[0-9]+(?:\.[0-9]+)?)?)(?:[章节話话]|\s|$)`)
 	localNumber   = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?(?:\s*[-~]\s*[0-9]+(?:\.[0-9]+)?)?$`)
-	dateOrVersion = regexp.MustCompile(`(?i)(?:^|\s)(?:(?:19|20)\d{2}(?:[./年 -]?\d{1,2}){0,2}(?:\D|$)|(?:v(?:er(?:sion)?)?\.?|版本)\s*\d|\d+\.\d+\.\d+|\d+(?:\.\d+)?\s*版)`)
+	dateOrVersion = regexp.MustCompile(`(?i)(?:^|\s)(?:(?:19|20)\d{2}(?:[./年 -]?\d{1,2}){0,2}(?:\D|$)|\d{1,2}\s*月\s*\d{1,2}\s*日|(?:v(?:er(?:sion)?)?\.?|版本)\s*\d|\d+\.\d+\.\d+|\d+(?:\.\d+)?\s*版)`)
 )
 
 type localEpisode struct {
@@ -28,7 +28,7 @@ func localTitle(title string) localEpisode {
 	if m := localChapter.FindStringSubmatch(title); m != nil {
 		e.name, e.chapter = strings.TrimSpace(m[1]), m[3]
 		e.special = strings.HasPrefix(strings.ToUpper(m[2]), "SP") || m[2] == "特典"
-	} else if dateOrVersion.MatchString(title) {
+	} else if dateOrVersion.MatchString(cbz.ASCIIDigits(strings.Join(strings.Fields(title), " "))) {
 		e.name = title
 	} else if localNumber.MatchString(title) {
 		e.chapter = title
