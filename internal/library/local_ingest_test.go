@@ -222,3 +222,48 @@ func TestLocalZipIgnoresDotComponentsWithoutAcceptingUnsafePaths(t *testing.T) {
 		t.Fatal(next)
 	}
 }
+
+func TestLocalComicInfoKeepsNamesInTheirDedicatedFields(t *testing.T) {
+	s, src := newLocalSource(t)
+	const description = "<ComicInfo>" +
+		"<Writer>Jane (edition: limited), Jane: Smith, 甲(artist:Jane), cosplayer:Echo</Writer>" +
+		"<Penciller>Art: Table</Penciller><Teams>Studio: One, group:社团</Teams>" +
+		"<Characters>雪 (series: Winter), 乙(character:雪)</Characters>" +
+		"<Tags>female:标签, artist:Jane, cosplayer:Echo</Tags></ComicInfo>"
+	writeLegacy(t, filepath.Join(src.Root, "书.zip"), oldEntry{"1.jpg", "图", 0}, oldEntry{"ComicInfo.xml", description, 0})
+	p := localPreview(t, s, src)
+	want := []local.Tag{
+		{Namespace: "artist", Name: "Jane (edition: limited)"}, {Namespace: "artist", Name: "Jane: Smith"},
+		{Namespace: "artist", Name: "Jane"}, {Namespace: "cosplayer", Name: "Echo"}, {Namespace: "artist", Name: "Art: Table"},
+		{Namespace: "group", Name: "Studio: One"}, {Namespace: "group", Name: "社团"},
+		{Namespace: "character", Name: "雪 (series: Winter)"}, {Namespace: "character", Name: "雪"},
+		{Namespace: "female", Name: "标签"},
+	}
+	if len(p.Items) != 1 || !slices.Equal(p.Items[0].Item.Metadata.Tags, want) {
+		t.Fatal(p)
+	}
+	gid := groupedLocalBook(t, s, src, "书.zip")
+	packed, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data := readBytes(t, filepath.Join(s.Settings().Kavita, packed.Path))
+	if err := os.WriteFile(filepath.Join(src.Root, "副本.zip"), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	p = localPreview(t, s, src)
+	if len(p.Items) != 2 {
+		t.Fatal(p)
+	}
+	for _, c := range p.Items {
+		tags := c.Item.Metadata.Tags
+		if len(tags) != len(want) {
+			t.Fatal(c.Item.Path, tags)
+		}
+		for _, tag := range want {
+			if !slices.Contains(tags, tag) {
+				t.Fatal(c.Item.Path, tag, tags)
+			}
+		}
+	}
+}
