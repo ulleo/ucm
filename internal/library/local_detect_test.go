@@ -73,6 +73,9 @@ func TestLocalSeriesRecognizesVolumesChaptersAndSpecials(t *testing.T) {
 		{"四季 Vol.03", "", "", "", "四季", "3", false},
 		{"四季 Vol.02 Ch.03", "", "", "", "四季 Vol.02", "3", false},
 		{"四季 Ch.02-03", "", "", "", "四季", "2-3", false},
+		{"四季 Ch.07-08 (第 2 版)", "", "", "", "四季", "7-8", false},
+		{"四季 第 9 章 [ver. 2.0]", "", "", "", "四季", "9", false},
+		{"四季 第 2 版", "四季", "4-5", "2", "四季 Vol.02", "4-5", false},
 		{"四季 SP02", "", "", "", "四季", "2", true},
 		{"四季 Ch.06", "四季", "", "1", "四季", "6", false},
 		{"秋", "四季", "", "1", "四季", "1", false},
@@ -126,6 +129,8 @@ func TestLocalSeriesKeepsDatesVersionsAndDefaultVolumeIndependent(t *testing.T) 
 		"四季 2026-04-01", "四季 2026.05.01", "四季 20250401", "四季 2026", "四季 12月26日",
 		"四季 ２０２６年１２月２６日", "四季 ２０２６-１２-２６", "四季　１２月２６日",
 		"四季 ver. 1.2", "四季 v2", "四季 版本 2", "四季 1.2版", "四季 ２版", "四季 单行本",
+		"四季 第 2 版", "四季 第2 版", "四季 （版本 2）", "四季 [ver. 2.0]", "四季 初版 2.0",
+		"四季 (第 2 版)", "四季 12-26-2026", "四季 26-12-2026",
 	} {
 		localPage(t, src.Root, title, title)
 		// ComicInfo for a standalone book can repeat the title as its series.
