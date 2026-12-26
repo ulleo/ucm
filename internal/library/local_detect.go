@@ -95,6 +95,9 @@ func (book *DetectedMember) detectLocal(r local.Record) {
 		volume = localChapterNumber(cmp.Or(title.volume, source.volume))
 	}
 	if volume != "" {
+		if match := localVolume.FindStringSubmatch(name); match != nil && localChapterNumber(match[2]) == volume {
+			name = strings.TrimSpace(match[1])
+		}
 		if chapter == "" {
 			chapter = volume
 		} else {
