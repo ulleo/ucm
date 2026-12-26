@@ -110,6 +110,9 @@ func TestScanModeIsPerTaskAndChecksNewRootBeforeClaiming(t *testing.T) {
 	// matching metadata but a damaged image. A quick scan cannot claim it.
 	root := filepath.Join(t.TempDir(), "offline")
 	s = switchArchiveRoot(t, s, root)
+	if d, err := s.Detail("ehv:42"); err != nil || d.Status != "organized" || d.PackedPath != ordinary {
+		t.Fatalf("更换书库后应先退回已整理并保留原路径：%+v %v", d, err)
+	}
 	other := filepath.Join(root, ordinary)
 	if err := os.MkdirAll(filepath.Dir(other), 0700); err != nil {
 		t.Fatal(err)
@@ -118,7 +121,7 @@ func TestScanModeIsPerTaskAndChecksNewRootBeforeClaiming(t *testing.T) {
 	if err := os.WriteFile(other, corrupt, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := scan(t, s); got.Status != "completed" || got.Result.StalePacked != 1 || got.Result.Verified != 0 {
+	if got := scan(t, s); got.Status != "completed" || got.Result.StalePacked != 0 || got.Result.RestoredPacked != 0 || got.Result.Verified != 0 || len(got.Result.Warnings) == 0 {
 		t.Fatalf("不同书库中的坏包被接受：%+v", got)
 	}
 	if err := os.WriteFile(other, original, 0600); err != nil {

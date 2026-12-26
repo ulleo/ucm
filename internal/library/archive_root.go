@@ -3,6 +3,7 @@ package library
 import (
 	"database/sql"
 	"errors"
+	"os"
 
 	"github.com/ulleo/ucm/internal/cbz"
 	"github.com/ulleo/ucm/internal/safepath"
@@ -55,8 +56,89 @@ func rememberArchiveRoot(db interface {
 	return err
 }
 
-// An explicit library switch can invalidate packed status. Never scan
-// downloads, delete records, or promote an organized book during setup.
+// On case-insensitive volumes, keep the spelling used by existing registrations.
+// A matching folded name alone is not enough on a case-sensitive volume.
+func sameDirectoryWithDifferentCase(old, next string) bool {
+	if safepath.Key(old) != safepath.Key(next) {
+		return false
+	}
+	before, err := os.Stat(old)
+	if err != nil {
+		return false
+	}
+	after, err := os.Stat(next)
+	return err == nil && os.SameFile(before, after)
+}
+
+func packedOutside(tx *sql.Tx, root string) ([]string, error) {
+	rows, err := tx.Query("SELECT gid FROM manga WHERE status='packed' AND "+rootQuery+"<>?2", initialArchiveRoot, root)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var gids []string
+	for rows.Next() {
+		var gid string
+		if err := rows.Scan(&gid); err != nil {
+			return nil, err
+		}
+		gids = append(gids, gid)
+	}
+	return gids, rows.Err()
+}
+
+// Saving a new destination never opens its CBZs. A later scan or pack can
+// transfer each registration after verifying the archive.
+func (s *Service) saveLibrarySwitch(p Paths) (*Page, error) {
+	if sameDirectoryWithDifferentCase(s.current.Kavita, p.Kavita) {
+		p.Kavita = s.current.Kavita
+	}
+	root, err := safepath.Physical(p.Kavita)
+	if err != nil {
+		return nil, err
+	}
+	db, err := openWritable(p.Database)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	gids, err := packedOutside(tx, root)
+	if err != nil {
+		return nil, err
+	}
+	for _, gid := range gids {
+		if err := MarkStale(tx, gid); err != nil {
+			return nil, err
+		}
+	}
+	// The old alias may now point somewhere else. Trust registrations first.
+	changed := len(gids) != 0
+	if !changed {
+		old, err := safepath.Physical(s.current.Kavita)
+		changed = err != nil || old != root
+	}
+	page, err := queryPage(tx, p.Database, 1, listFilter{})
+	if err != nil {
+		return nil, err
+	}
+	s.rememberConfig(p)
+	if err := s.saveProfile(s.settingsFile, p); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, errors.Join(err, s.saveProfile(s.settingsFile, s.current))
+	}
+	s.current = p
+	page.Writable, page.LibraryChanged = true, changed
+	return page, nil
+}
+
+// Opening or importing another working copy still verifies packed books.
 func verifyLibrarySwitch(p Paths) error {
 	db, err := openWritable(p.Database)
 	if err != nil {
@@ -68,20 +150,8 @@ func verifyLibrarySwitch(p Paths) error {
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query("SELECT gid FROM manga WHERE status='packed' AND "+rootQuery+"<>?2", initialArchiveRoot, lib.Root())
+		gids, err := packedOutside(tx, lib.Root())
 		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		var gids []string
-		for rows.Next() {
-			var gid string
-			if err := rows.Scan(&gid); err != nil {
-				return err
-			}
-			gids = append(gids, gid)
-		}
-		if err := rows.Err(); err != nil {
 			return err
 		}
 		for _, gid := range gids {

@@ -33,7 +33,7 @@ export const resume = (): Promise<Page | null> => Call.ByName(service + '.Resume
 export const currentPaths = (): Promise<Paths> => Call.ByName(service + '.Settings')
 export const currentNetwork = (): Promise<NetworkSettings> => Call.ByName(service + '.NetworkSettings')
 export const syncTags = (): Promise<TagSyncResult> => Call.ByName(service + '.SyncTags')
-export const configure = (setup: Setup): Promise<Page> => Call.ByName(service + '.Configure', setup)
+export const configure = (setup: Setup): Promise<Page & { library_changed?: boolean }> => Call.ByName(service + '.Configure', setup)
 export const preview = (path: string): Promise<Setup> => Call.ByName(service + '.Preview', path)
 export const selectPath = (kind: string): Promise<string> => Call.ByName(dialogs + '.Select', kind)
 export const reveal = (path: string): Promise<void> => Call.ByName(dialogs + '.Reveal', path)

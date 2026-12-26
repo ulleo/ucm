@@ -14,6 +14,8 @@ import (
 )
 
 type Page struct {
+	LibraryChanged bool `json:"library_changed,omitempty"`
+
 	Stats    Stats   `json:"stats"`
 	Writable bool    `json:"writable"`
 	Name     string  `json:"name"`

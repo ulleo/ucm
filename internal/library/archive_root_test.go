@@ -265,8 +265,8 @@ func TestYAMLDoesNotTransferArchiveOwnershipToAnotherDatabase(t *testing.T) {
 	}
 }
 
-func TestChangingLibraryVerifiesPackedBooksWithoutScanning(t *testing.T) {
-	for _, choice := range []string{"empty", "copy", "offline"} {
+func TestChangingLibraryDefersVerificationUntilTargetScan(t *testing.T) {
+	for _, choice := range []string{"empty", "copy", "alias", "case", "offline"} {
 		t.Run(choice, func(t *testing.T) {
 			s, p := packSetup(t)
 			if _, err := s.Pack("ehv:42"); err != nil {
@@ -277,24 +277,110 @@ func TestChangingLibraryVerifiesPackedBooksWithoutScanning(t *testing.T) {
 			want := "organized"
 			switch choice {
 			case "copy":
-				dest := filepath.Join(newRoot, ordinary)
-				if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+				if err := os.CopyFS(newRoot, os.DirFS(p.Kavita)); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(dest, old, 0600); err != nil {
-					t.Fatal(err)
-				}
+			case "alias":
+				newRoot = filepath.Join(newRoot, "alias")
+				galleryLink(t, p.Kavita, newRoot)
 				want = "packed"
+			case "case":
+				newRoot = filepath.Join(filepath.Dir(p.Kavita), "BOOKS")
+				if _, err := os.Stat(newRoot); err == nil {
+					want = "packed"
+				} else if err := os.Mkdir(newRoot, 0700); err != nil {
+					t.Fatal(err)
+				}
 			case "offline":
 				newRoot = filepath.Join(newRoot, "offline")
-				want = "packed"
 			}
-			s = switchArchiveRoot(t, s, newRoot)
-			d, err := s.Detail("ehv:42")
-			if err != nil || d.Status != want || d.PackedPath != ordinary || !bytes.Equal(old, readBytes(t, filepath.Join(p.Kavita, ordinary))) {
-				t.Fatalf("切换书库后的旧件和状态：%+v %v", d, err)
+			settings := s.Settings()
+			settings.Kavita = newRoot
+			page, err := s.Configure(library.Setup{Mode: "save", Paths: settings})
+			if err != nil || page == nil || page.LibraryChanged != (want == "organized") || len(page.Items) != 1 || page.Items[0].Status != want {
+				t.Fatalf("保存后的书库提醒和状态：%+v %v", page, err)
+			}
+			checkBook := func(root, status string) {
+				t.Helper()
+				d, err := s.Detail("ehv:42")
+				if err != nil || d.Status != status || d.PackedPath != ordinary {
+					t.Fatalf("作品状态和路径：%+v %v", d, err)
+				}
+				expected, err := filepath.EvalSymlinks(filepath.Join(root, "Artist"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var opened string
+				files := library.Dialogs{Library: s, OpenFolder: func(path string) error { opened = path; return nil }}
+				if err := files.RevealPacked("ehv:42"); err != nil || opened != expected {
+					t.Fatalf("登记目录 %q，期望 %q：%v", opened, expected, err)
+				}
+				if !bytes.Equal(old, readBytes(t, filepath.Join(p.Kavita, ordinary))) ||
+					(choice == "copy" && !bytes.Equal(old, readBytes(t, filepath.Join(newRoot, ordinary)))) {
+					t.Fatal("书库中的 CBZ 被改写")
+				}
+			}
+			checkBook(p.Kavita, want)
+			s = desktop(t, filepath.Dir(p.Database))
+			if page, err := s.Resume(); err != nil || page == nil || page.LibraryChanged {
+				t.Fatalf("重开工作库不应再次提醒：%+v %v", page, err)
+			}
+			checkBook(p.Kavita, want)
+			if choice == "copy" {
+				if got := targetScan(t, s); got.Verified != 1 || got.RestoredPacked != 1 || got.New != 0 {
+					t.Fatalf("手动扫描未恢复已入库：%+v", got)
+				}
+				checkBook(newRoot, "packed")
 			}
 		})
+	}
+}
+
+func TestChangingLibraryAfterAliasRetargeted(t *testing.T) {
+	s, p := packSetup(t)
+	if _, err := s.Pack("ehv:42"); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	galleryLink(t, p.Kavita, alias)
+	s = switchArchiveRoot(t, s, alias)
+	if err := os.Remove(alias); err != nil {
+		t.Fatal(err)
+	}
+	p.Kavita = t.TempDir()
+	galleryLink(t, p.Kavita, alias)
+	page, err := s.Configure(library.Setup{Mode: "save", Paths: p})
+	if err != nil || !page.LibraryChanged || page.Stats.Organized != 1 {
+		t.Fatalf("别名改指后，旧书库的入库状态不能沿用：%+v %v", page, err)
+	}
+}
+
+func TestMovingLibraryKeepsPreviousSettingsOnFailedCommit(t *testing.T) {
+	s, p := packSetup(t)
+	if _, err := s.Pack("ehv:42"); err != nil {
+		t.Fatal(err)
+	}
+	next := p
+	next.Kavita = filepath.Join(filepath.Dir(p.Kavita), "moved")
+	if err := os.Rename(p.Kavita, next.Kavita); err != nil {
+		t.Fatal(err)
+	}
+	editPack(t, s, `CREATE TABLE fail(gid TEXT REFERENCES manga(gid) DEFERRABLE INITIALLY DEFERRED);
+		CREATE TRIGGER reject AFTER UPDATE OF status ON manga BEGIN INSERT INTO fail VALUES('missing'); END;`)
+	save := library.Setup{Mode: "save", Paths: next}
+	if _, err := s.Configure(save); err == nil || s.Settings().Kavita != p.Kavita {
+		t.Fatal("提交失败后仍切换了书库")
+	}
+	s = desktop(t, filepath.Dir(p.Database))
+	if page, err := s.Resume(); err != nil || page == nil || page.Stats.Packed != 1 || s.Settings().Kavita != p.Kavita {
+		t.Fatalf("重开后未保留原书库和作品状态：%+v %v", page, err)
+	}
+	editPack(t, s, "DROP TRIGGER reject")
+	if page, err := s.Configure(save); err != nil || !page.LibraryChanged || page.Stats.Organized != 1 {
+		t.Fatalf("重试更换书库失败：%+v %v", page, err)
+	}
+	if got := targetScan(t, s); got.RestoredPacked != 1 || got.Verified != 1 {
+		t.Fatalf("搬迁后手动扫描未恢复已入库：%+v", got)
 	}
 }
 
@@ -329,8 +415,7 @@ func TestOnlyScanRestoresOrganizedBookAfterLibrarySwitch(t *testing.T) {
 	if _, err := s.Pack("ehv:42"); err != nil {
 		t.Fatal(err)
 	}
-	// Leave a valid copy in both roots. A different packed book ensures
-	// switching runs its verification even though this one awaits repacking.
+	// 切库时两本都保留旧路径，只有原先已整理的作品在新书库有可供扫描核验的副本。
 	editPack(t, s, `UPDATE manga SET status='organized' WHERE gid='ehv:42';
 		INSERT INTO manga(gid,title,source_path,target_folder,packed_path,status,created_at,updated_at)
 		VALUES('ehv:43','Other',?,'Artist','Artist/Other.cbz','packed',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, filepath.Join(p.Download, "43-Other"))

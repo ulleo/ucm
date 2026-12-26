@@ -138,11 +138,16 @@ func (s *Service) activate(p Paths, previous *Paths, expected os.FileInfo) (*Pag
 	if expected != nil && !os.SameFile(expected, file) {
 		return nil, errors.New("工作库文件已替换，请重新打开。")
 	}
+	// Only saving the active working copy supplies an expected identity.
+	if expected != nil && p.Kavita != "" && p.Kavita != s.current.Kavita {
+		return s.saveLibrarySwitch(p)
+	}
 	page, err := readPage(p.Database, 1)
 	if err != nil {
 		return nil, err
 	}
-	if previous != nil && page.Stats.Packed != 0 && (p.Database != previous.Database || p.Kavita != previous.Kavita) && archiveRootAvailable(p.Kavita) {
+	openingAnother := expected == nil && previous != nil && (p.Database != previous.Database || p.Kavita != previous.Kavita)
+	if openingAnother && page.Stats.Packed != 0 && archiveRootAvailable(p.Kavita) {
 		if err := verifyLibrarySwitch(p); err != nil {
 			return nil, err
 		}

@@ -5,7 +5,7 @@ import UiIcon from './UiIcon.vue'
 import type { Page } from './library'
 
 const props = defineProps<{ writable: boolean }>()
-const emit = defineEmits<{ opened: [page: Page]; saved: []; synced: []; cancel: [] }>()
+const emit = defineEmits<{ opened: [page: Page]; saved: [libraryChanged: boolean]; synced: []; cancel: [] }>()
 const actions = { open: '打开工作库', create: '新建工作库', import: '从旧库导入' }
 const rows = [
   ['ehviewer_download', '下载源', 'directory', 'EhViewer 下载目录（可选）'],
@@ -122,7 +122,7 @@ function submit() {
     const { delay } = network.value
     if (delay !== '' && delay !== savedNetwork?.delay) request.delay = delay
     const page = await configure(request)
-    if (setup.value.mode === 'save') emit('saved')
+    if (setup.value.mode === 'save') emit('saved', !!page.library_changed)
     else emit('opened', page)
   })
 }

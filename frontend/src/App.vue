@@ -14,6 +14,7 @@ const browser = ref<InstanceType<typeof LibraryBrowser>>()
 const { start, running, restoreTasks } = provideTasks(() => browser.value?.refresh())
 const generation = ref(0)
 const settings = ref(false)
+const libraryChanged = ref(false)
 const confirmations = {
   pack: {
     title: '全库打包',
@@ -42,7 +43,22 @@ function opened(result: Page) {
   restoreTasks(!!result.writable)
   page.value = result
   settings.value = false
+  libraryChanged.value = false
   error.value = ''
+}
+
+function saved(changed: boolean) {
+  settings.value = false
+  libraryChanged.value = changed
+  browser.value?.refresh()
+}
+
+function scanTarget() {
+  start(async () => {
+    const id = await startTargetScan()
+    libraryChanged.value = false
+    return id
+  })
 }
 
 onMounted(() => load(true))
@@ -98,7 +114,7 @@ async function load(restore = false) {
             </button>
             <span class="h-4 border-l border-slate-200"></span>
             <button :disabled="busy || running" class="hover:bg-slate-50"
-                    title="从书库中的 CBZ 恢复或补录作品，只更新工作库，无需下载源或导出库" @click="start(startTargetScan)">
+                    title="从书库中的 CBZ 恢复或补录作品，只更新工作库，无需下载源或导出库" @click="scanTarget">
               <UiIcon name="library" />扫描目标书库
             </button>
           </div>
@@ -115,6 +131,16 @@ async function load(restore = false) {
       </div>
     </header>
 
+    <section v-if="libraryChanged" aria-label="书库变更提醒"
+             class="flex shrink-0 items-center gap-3 border-b border-teal-200 bg-teal-50 px-(--gutter) py-3 text-teal-950">
+      <UiIcon name="library" class="size-5 text-teal-700" />
+      <div role="status" class="min-w-0 flex-1">
+        <p class="text-sm font-semibold">书库位置已更改，新目录尚未扫描</p>
+        <p class="mt-0.5 text-xs leading-5">登记在其他书库的作品会从「已入库」退回「已整理」，保留原路径和 CBZ。扫描通过后恢复「已入库」。</p>
+      </div>
+      <button class="primary" :disabled="busy || running" @click="scanTarget">扫描目标书库</button>
+      <button class="text-teal-900 hover:bg-teal-100" @click="libraryChanged = false">关闭</button>
+    </section>
     <TaskBar @connected="browser?.refresh()" />
     <p v-if="error" role="alert" class="max-h-20 overflow-auto bg-rose-50 px-6 py-2 text-center text-sm wrap-anywhere text-rose-800">{{ error }}</p>
     <LibraryBrowser v-if="page" ref="browser" :key="generation" :initial="page" />
@@ -148,7 +174,7 @@ async function load(restore = false) {
     </section>
   </main>
   <Settings v-if="settings" :writable="!!page?.writable" @opened="opened" @synced="browser?.refresh()"
-            @saved="settings = false; browser?.refresh()" @cancel="settings = false" />
+            @saved="saved" @cancel="settings = false" />
   <dialog v-if="confirmTask" ref="taskDialog" role="dialog" aria-labelledby="task-heading" aria-describedby="task-description"
           class="m-auto w-full max-w-md rounded-2xl bg-white p-6 text-slate-800 shadow-xl backdrop:bg-slate-950/30"
           @close="confirmTask = undefined">
