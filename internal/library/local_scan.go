@@ -60,20 +60,50 @@ func scanLocal(db sqliteReader, database, id string) (localScan, error) {
 	}
 	scan.src = src
 	scan.Warnings = inv.Warnings
+	scan.match(inv, books)
+	scan.Token, err = localToken(database, src, books, inv)
+	return scan, err
+}
+
+func (scan *localScan) match(inv local.Inventory, books []localBook) {
+	present := make(map[string]bool)
+	copies := make(map[string]int)
+	for _, item := range inv.Items {
+		present[item.Path] = true
+		copies[item.Hash]++
+	}
 	originals := make(map[string]localBook)
+	byHash := make(map[string][]string)
+	eligible := make(map[string][]string)
+	recovered := make(map[string][]string)
+	missing := make(map[string]bool)
 	for _, b := range books {
-		if b.Record.SourceID == id {
-			originals[b.Record.Path] = b
+		r := b.Record
+		byHash[r.Hash] = append(byHash[r.Hash], b.GID)
+		if r.SourceID == scan.src.ID {
+			originals[r.Path] = b
+			if !present[r.Path] && local.Covers(scan.src, r.Path, r.Kind) && !slices.ContainsFunc(inv.Gaps, func(gap string) bool {
+				return underLocalPath(gap, r.Path) || r.Kind == "merge" && underLocalPath(r.Path, gap)
+			}) {
+				missing[b.GID] = true
+			}
+		}
+		if missing[b.GID] || r.SourceID == "" && b.SourcePath == "" {
+			if r.Hash != "" {
+				eligible[r.Hash] = append(eligible[r.Hash], b.GID)
+			} else if b.ArchivePayload != "" {
+				recovered[b.ArchivePayload] = append(recovered[b.ArchivePayload], b.GID)
+			}
 		}
 	}
 	scan.Items = []LocalCandidate{}
 	ignored := make(map[local.Ignored]bool)
-	for _, skip := range src.Ignored {
+	for _, skip := range scan.src.Ignored {
 		ignored[skip] = true
 	}
+	matched := make(map[string]bool)
 	for _, item := range inv.Items {
 		b, known := originals[item.Path]
-		delete(originals, item.Path)
 		if ignored[local.Ignored{Path: item.Path, Hash: item.Hash}] {
 			continue
 		}
@@ -84,17 +114,25 @@ func scanLocal(db sqliteReader, database, id string) (localScan, error) {
 			if b.Record.Hash != item.Hash {
 				c.State = "changed"
 			}
+		} else if ids := slices.Concat(eligible[item.Hash], recovered[item.Payload]); len(ids) > 0 {
+			c.State, c.Matches = "reconnect", ids
+			for _, gid := range ids {
+				matched[gid] = true
+			}
+			if len(ids) == 1 && copies[item.Hash] == 1 {
+				c.GID = ids[0]
+				if missing[c.GID] {
+					c.State = "moved"
+				}
+			}
+		} else if ids := byHash[item.Hash]; len(ids) > 0 || copies[item.Hash] > 1 {
+			c.State, c.Matches = "duplicate", ids
 		}
 		scan.Items = append(scan.Items, c)
 	}
 	for _, b := range books {
 		r := b.Record
-		if r.SourceID != id || originals[r.Path].GID != b.GID || !local.Covers(src, r.Path, r.Kind) {
-			continue
-		}
-		if slices.ContainsFunc(inv.Gaps, func(gap string) bool {
-			return underLocalPath(gap, r.Path) || r.Kind == "merge" && underLocalPath(r.Path, gap)
-		}) {
+		if !missing[b.GID] || matched[b.GID] {
 			continue
 		}
 		if b.PackedPath != "" {
@@ -103,6 +141,4 @@ func scanLocal(db sqliteReader, database, id string) (localScan, error) {
 		}
 		scan.Items = append(scan.Items, LocalCandidate{State: "missing", GID: b.GID, Item: local.Item{Path: r.Path, Kind: r.Kind, Metadata: r.Metadata}})
 	}
-	scan.Token, err = localToken(database, src, books, inv)
-	return scan, err
 }
