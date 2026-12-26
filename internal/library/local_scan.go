@@ -96,7 +96,12 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 			if !present[r.Path] && local.Covers(scan.src, r.Path, r.Kind) && !slices.ContainsFunc(inv.Gaps, func(gap string) bool {
 				return underLocalPath(gap, r.Path) || r.Kind == "merge" && underLocalPath(r.Path, gap)
 			}) {
-				missing[b.GID] = true
+				// An empty or unreadable original cannot move or be cleaned up.
+				if _, err := os.Lstat(filepath.Join(scan.src.Root, filepath.FromSlash(r.Path))); os.IsNotExist(err) {
+					missing[b.GID] = true
+				} else {
+					scan.Warnings = append(scan.Warnings, r.Path+" 未找到可用图片，已保留记录："+b.GID)
+				}
 			}
 		}
 		if missing[b.GID] || r.SourceID == "" && b.SourcePath == "" {
@@ -144,12 +149,6 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 	for _, b := range books {
 		r := b.Record
 		if !missing[b.GID] || matched[b.GID] {
-			continue
-		}
-		// An empty directory, a replaced file or an inaccessible path is not
-		// evidence that the original location has disappeared.
-		if _, err := os.Lstat(filepath.Join(scan.src.Root, filepath.FromSlash(r.Path))); !os.IsNotExist(err) {
-			scan.Warnings = append(scan.Warnings, r.Path+" 未找到可用图片，已保留记录："+b.GID)
 			continue
 		}
 		if b.PackedPath != "" {
