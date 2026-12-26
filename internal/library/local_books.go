@@ -34,13 +34,16 @@ func saveLocalRecord(tx *sql.Tx, gid string, r local.Record) error {
 type localBook struct {
 	GID, SourcePath, PackedPath, Updated, ArchivePayload string
 	Record                                               local.Record
+	Current                                              local.Metadata
+	ManualTags                                           []local.Tag
 }
 
 // A local book recovered from the target library may have only the registered
 // CBZ fingerprint. Read the registration separately from the accepted original.
 func readLocalBooks(db sqliteReader) ([]localBook, error) {
 	rows, err := db.Query(`SELECT m.gid,m.source_path,coalesce(m.packed_path,''),replace(m.updated_at,' ','T'),
- coalesce(a.value,''),coalesce(r.value,'{}') FROM manga m
+ coalesce(a.value,''),coalesce(r.value,'{}'),m.title,coalesce(m.language,''),coalesce(m.category,''),
+ coalesce(m.notes,''),coalesce(m.url,'') FROM manga m
  LEFT JOIN config r ON r.key=?||m.gid LEFT JOIN config a ON a.key=?||m.gid
  WHERE m.gid GLOB 'local:*' ORDER BY m.gid`, localBookKey, payloadKey)
 	if err != nil {
@@ -51,15 +54,44 @@ func readLocalBooks(db sqliteReader) ([]localBook, error) {
 	for rows.Next() {
 		var b localBook
 		var raw string
-		if err := rows.Scan(&b.GID, &b.SourcePath, &b.PackedPath, &b.Updated, &b.ArchivePayload, &raw); err != nil {
+		m := &b.Current
+		if err := rows.Scan(&b.GID, &b.SourcePath, &b.PackedPath, &b.Updated, &b.ArchivePayload, &raw, &m.Title, &m.Language, &m.Category, &m.Notes, &m.URL); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(raw), &b.Record); err != nil {
 			return nil, err
 		}
+		hints := b.Record.Metadata
+		m.Folder, m.Series, m.Number, m.Volume = hints.Folder, hints.Series, hints.Number, hints.Volume
 		books = append(books, b)
 	}
-	return books, rows.Err()
+	if err := rows.Err(); err != nil || len(books) == 0 {
+		return books, err
+	}
+	byGID := make(map[string]*localBook, len(books))
+	for i := range books {
+		byGID[books[i].GID] = &books[i]
+	}
+	tags, err := db.Query(`SELECT t.manga_gid,d.namespace,d.name,coalesce(t.origin,'') FROM tags t
+ JOIN tag_definitions d ON d.id=t.tag_def_id WHERE t.manga_gid GLOB 'local:*' ORDER BY t.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer tags.Close()
+	for tags.Next() {
+		var gid, origin string
+		var tag local.Tag
+		if err := tags.Scan(&gid, &tag.Namespace, &tag.Name, &origin); err != nil {
+			return nil, err
+		}
+		if b := byGID[gid]; b != nil {
+			b.Current.Tags = append(b.Current.Tags, tag)
+			if origin == "manual" {
+				b.ManualTags = append(b.ManualTags, tag)
+			}
+		}
+	}
+	return books, tags.Err()
 }
 
 // Confirmation always refers to the same library and observed inputs.

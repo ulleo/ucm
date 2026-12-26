@@ -77,4 +77,5 @@ type Record struct {
 	Payload  string   `json:"payload"`
 	Metadata Metadata `json:"metadata"`
 	Excluded []Tag    `json:"excluded"`
+	Manual   []string `json:"manual,omitempty"`
 }

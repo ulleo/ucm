@@ -345,3 +345,42 @@ func TestLocalReconnectDetachedBookOnlyWhenBothSidesUnique(t *testing.T) {
 		t.Fatal(d, err)
 	}
 }
+
+func TestLocalReapplyPreviewsDiffAndPreservesManualCorrections(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: ".", Artist: "原作者", Language: "zh", Group: "原社团", Folder: "原分组"})
+	localPage(t, src.Root, "书", "1")
+	p := localPreview(t, s, src)
+	corrected := p.Items[0].Item.Metadata
+	corrected.Title = "手工标题"
+	corrected.Folder = "手工分组"
+	corrected.Tags = []local.Tag{{Namespace: "artist", Name: "原作者"}, {Namespace: "artist", Name: "手工作者"}}
+	applyLocal(t, s, src, p, library.LocalChoice{Path: "书", Action: "import", Metadata: &corrected})
+	gid := localPreview(t, s, src).Items[0].GID
+	notes := "我的备注"
+	if _, err := s.SaveManga(gid, library.MangaEdit{Notes: &notes}); err != nil {
+		t.Fatal(err)
+	}
+	src.Rules[0].Artist = "新作者"
+	src.Rules[0].Language = "ja"
+	src.Rules[0].Folder = "新建议"
+	if _, err := s.SaveLocalSource(src); err != nil {
+		t.Fatal(err)
+	}
+	p = localPreview(t, s, src)
+	c := p.Items[0]
+	if c.Current == nil || c.Current.Title != "手工标题" || c.Current.Folder != "手工分组" || c.Current.Language != "zh" || c.Current.Notes != notes || c.Item.Metadata.Language != "ja" {
+		t.Fatal(c)
+	}
+	applyLocal(t, s, src, p, library.LocalChoice{Path: "书", Action: "reapply", GID: gid})
+	d, err := s.Detail(gid)
+	if err != nil || d.Title != "手工标题" || d.Language != "ja" || d.Notes != notes || len(d.Tags) != 2 || d.TargetFolder != "" {
+		t.Fatal(d, err)
+	}
+	if d.Tags[0].Name != "手工作者" || d.Tags[0].Origin != "manual" || d.Tags[1].Name != "新作者" || d.Tags[1].Origin != "local" {
+		t.Fatal(d.Tags)
+	}
+	c = localPreview(t, s, src).Items[0]
+	if c.Current.Folder != "手工分组" {
+		t.Fatal(c)
+	}
+}

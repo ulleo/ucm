@@ -61,6 +61,16 @@ func scanLocal(db sqliteReader, database, id string) (localScan, error) {
 	scan.src = src
 	scan.Warnings = inv.Warnings
 	scan.match(inv, books)
+	current := make(map[string]*local.Metadata, len(books))
+	for i := range books {
+		current[books[i].GID] = &books[i].Current
+	}
+	for i, c := range scan.Items {
+		scan.Items[i].Current = current[c.GID]
+		if c.State == "missing" {
+			scan.Items[i].Item.Metadata = *current[c.GID]
+		}
+	}
 	scan.Token, err = localToken(database, src, books, inv)
 	return scan, err
 }
