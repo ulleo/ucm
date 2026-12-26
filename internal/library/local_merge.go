@@ -31,7 +31,9 @@ func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]s
 		}
 	}
 	for _, gap := range inv.Gaps {
-		block(gap)
+		if !gap.ZIP {
+			block(gap.Path)
+		}
 	}
 	for dir, b := range originals {
 		if b.Record.Kind != "zip" {

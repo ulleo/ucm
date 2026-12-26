@@ -29,15 +29,15 @@ func Scan(src Source) (Inventory, error) {
 	s := scanner{root: root, rules: IndexRules(src)}
 	_, err = s.walk(".", s.rules.at(Rule{}, "."), nil)
 	slices.SortFunc(s.Items, func(a, b Item) int { return strings.Compare(a.Path, b.Path) })
-	slices.Sort(s.Gaps)
+	slices.SortFunc(s.Gaps, func(a, b Gap) int { return strings.Compare(a.Path, b.Path) })
 	slices.Sort(s.Warnings)
 	return s.Inventory, err
 }
 
-func (s *scanner) gap(name string, err error) {
-	s.Gaps = append(s.Gaps, name)
+func (s *scanner) gap(g Gap, err error) {
+	s.Gaps = append(s.Gaps, g)
 	if err != nil {
-		s.Warnings = append(s.Warnings, fmt.Sprintf("%s 未能完整读取：%v", name, err))
+		s.Warnings = append(s.Warnings, fmt.Sprintf("%s 未能完整读取：%v", g.Path, err))
 	}
 }
 
@@ -52,7 +52,7 @@ type group struct {
 // images, while ZIPs are always handled in their own directories.
 func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 	if r.Mode == "ignore" {
-		s.gap(dir, nil)
+		s.gap(Gap{Path: dir}, nil)
 		return false, nil
 	}
 	f, err := s.root.Open(filepath.FromSlash(dir))
@@ -88,14 +88,14 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 			}
 			child, err := s.walk(rel, s.rules.at(r, rel), merged)
 			if err != nil {
-				s.gap(rel, err)
+				s.gap(Gap{Path: rel}, err)
 				if merged != nil {
 					merged.incomplete = true
 				}
 			}
 			childImages = childImages || child
 		case !entry.Type().IsRegular():
-			s.gap(rel, nil)
+			s.gap(Gap{Path: rel}, nil)
 		case strings.EqualFold(name, "ComicInfo.xml") && owner:
 			metadata = append(metadata, file{name: rel})
 		case cbz.ImageName(name) && r.Mode != "zip":
@@ -104,7 +104,7 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 		case !s.selected && strings.EqualFold(path.Ext(name), ".zip") && r.Mode != "images":
 			item, err := s.archive(rel, r)
 			if err != nil {
-				s.gap(rel, err)
+				s.gap(Gap{Path: rel, ZIP: true}, err)
 			} else if item.Pages > 0 {
 				archives = append(archives, item)
 			}
@@ -116,7 +116,7 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 	}
 	book.mixed = book.mixed || (images && len(archives) > 0)
 	if owner && book.incomplete {
-		s.gap(dir, nil)
+		s.gap(Gap{Path: dir}, nil)
 	} else if owner && len(book.pages) > 0 {
 		kind := "dir"
 		if r.Merge {
@@ -124,7 +124,7 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 		}
 		item, err := s.book(dir, kind, book.pages, metadata, r)
 		if err != nil {
-			s.gap(dir, err)
+			s.gap(Gap{Path: dir}, err)
 		} else {
 			item.Mixed = book.mixed || (!r.Merge && childImages)
 			s.Items = append(s.Items, item)

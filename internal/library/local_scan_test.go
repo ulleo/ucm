@@ -895,3 +895,38 @@ func TestLocalMergedMoveRespectsMissingBookUnderCaseAlias(t *testing.T) {
 		t.Fatal("拒绝移动后应保留规则和登记", again)
 	}
 }
+
+func TestLocalMergedMoveIsIndependentOfBrokenZIP(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: "旧名", Merge: true}, local.Rule{Path: "新名/附件.zip", Mode: "ignore"})
+	localPage(t, src.Root, "旧名/春", "春")
+	localPage(t, src.Root, "旧名/夏", "夏")
+	if err := os.WriteFile(filepath.Join(src.Root, "旧名", "特典.zip"), []byte("损坏"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	gid := groupedLocalBook(t, s, src, "旧名")
+	if err := os.Rename(filepath.Join(src.Root, "旧名"), filepath.Join(src.Root, "新名")); err != nil {
+		t.Fatal(err)
+	}
+	p := localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].State != "moved" || p.Items[0].GID != gid || p.Items[0].Item.Pages != 2 ||
+		len(p.Warnings) == 0 || !strings.Contains(p.Warnings[0], "特典.zip") {
+		t.Fatal("损坏的 ZIP 应独立提示，图片合并本仍可移动", p)
+	}
+	move := library.LocalChoice{Path: "新名", Action: "move", GID: gid}
+	localPage(t, src.Root, "新名/附件.zip", "未扫描")
+	for _, c := range localPreview(t, s, src).Items {
+		if c.Item.Kind == "merge" && c.State == "moved" {
+			t.Fatal("被忽略的 .zip 目录仍应阻止自动合并", c)
+		}
+	}
+	if err := s.ApplyLocal(src.ID, p.Token, []library.LocalChoice{move}); err == nil {
+		t.Fatal("被忽略的 .zip 目录未扫描，不能按原预览确认合并")
+	}
+	if err := os.Rename(filepath.Join(src.Root, "新名", "附件.zip"), filepath.Join(t.TempDir(), "附件.zip")); err != nil {
+		t.Fatal(err)
+	}
+	applyLocal(t, s, src, localPreview(t, s, src), move)
+	if again := localPreview(t, s, src); len(again.Items) != 1 || again.Items[0].State != "same" || again.Items[0].GID != gid || len(again.Warnings) == 0 {
+		t.Fatal(again)
+	}
+}

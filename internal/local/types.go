@@ -65,8 +65,15 @@ type Item struct {
 
 type Inventory struct {
 	Items    []Item   `json:"items"`
-	Gaps     []string `json:"gaps"`
+	Gaps     []Gap    `json:"gaps"`
 	Warnings []string `json:"warnings"`
+}
+
+// An unreadable ZIP is independent of its parent directory's images.
+// A directory named *.zip can still contain chapters.
+type Gap struct {
+	Path string `json:"path"`
+	ZIP  bool   `json:"zip"`
 }
 
 // Record keeps the last accepted original and its metadata separate from
