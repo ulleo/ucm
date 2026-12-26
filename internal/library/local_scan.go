@@ -97,7 +97,7 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 		if r.SourceID == scan.src.ID {
 			originals[r.Path] = b
 			if !present[r.Path] && local.Covers(scan.src, r.Path, r.Kind) && !slices.ContainsFunc(inv.Gaps, func(gap local.Gap) bool {
-				return underLocalPath(gap.Path, r.Path) || r.Kind == "merge" && !gap.ZIP && underLocalPath(r.Path, gap.Path)
+				return underLocalPath(scan.src, gap.Path, r.Path) || r.Kind == "merge" && !gap.ZIP && underLocalPath(scan.src, r.Path, gap.Path)
 			}) {
 				// An empty or unreadable original cannot move or be cleaned up.
 				if _, err := os.Lstat(filepath.Join(scan.src.Root, filepath.FromSlash(r.Path))); os.IsNotExist(err) {

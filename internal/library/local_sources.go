@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 
@@ -131,8 +132,20 @@ func (s *Service) SaveLocalSource(src local.Source) (local.Source, error) {
 	return src, err
 }
 
-func underLocalPath(root, rel string) bool {
-	return root == "." || rel == root || strings.HasPrefix(rel, root+"/")
+func underLocalPath(src local.Source, root, rel string) bool {
+	if root == "." {
+		return true
+	}
+	// Compare the ancestor itself. A skipped directory can still have an
+	// accessible alias even when its recorded chapter no longer exists.
+	levels := strings.Count(rel, "/") - strings.Count(root, "/")
+	if levels < 0 {
+		return false
+	}
+	for range levels {
+		rel = path.Dir(rel)
+	}
+	return src.SamePath(root, rel)
 }
 
 // A change of drive preserves the original relative paths. Combining or

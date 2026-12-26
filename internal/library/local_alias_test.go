@@ -70,3 +70,32 @@ func TestLocalUnicodeMergeRuleSurvivesMove(t *testing.T) {
 		t.Fatal("旧目录撤走后，别名规则仍能定位合并本", p)
 	}
 }
+
+func TestLocalUnscannedParentAliasProtectsMissingChapter(t *testing.T) {
+	for _, pair := range [][2]string{{"Book", "BOOK"}, {"が", "か\u3099"}, {"ß", "ss"}} {
+		t.Run(pair[0], func(t *testing.T) {
+			s, src := newLocalSource(t)
+			chapter := "书架/" + pair[0] + "/1"
+			localPage(t, src.Root, chapter, "春")
+			gid := groupedLocalBook(t, s, src, chapter)
+			old := filepath.Join(src.Root, "书架", pair[0])
+			if err := os.Rename(old, filepath.Join(t.TempDir(), "原件")); err != nil {
+				t.Fatal(err)
+			}
+			galleryLink(t, t.TempDir(), filepath.Join(src.Root, "书架", pair[1]))
+			p := localPreview(t, s, src)
+			if _, err := os.Lstat(old); os.IsNotExist(err) {
+				if len(p.Items) != 1 || p.Items[0].State != "missing" || p.Items[0].GID != gid {
+					t.Fatal("其他目录的扫描缺口不影响已确认的原件缺失", p)
+				}
+				return
+			}
+			if len(p.Items) != 0 {
+				t.Error("未扫描的父目录下不能判定原件缺失", p)
+			}
+			if err := s.ApplyLocal(src.ID, p.Token, []library.LocalChoice{{Path: chapter, GID: gid, Action: "cleanup"}}); err == nil {
+				t.Fatal("允许清理未扫描的章节")
+			}
+		})
+	}
+}

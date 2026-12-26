@@ -84,7 +84,7 @@ func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]s
 			continue
 		}
 		inv.Items = slices.DeleteFunc(inv.Items, func(item local.Item) bool {
-			if !underLocalPath(dir, item.Path) {
+			if !underLocalPath(scan.src, dir, item.Path) {
 				return false
 			}
 			if item.Kind == "zip" {
