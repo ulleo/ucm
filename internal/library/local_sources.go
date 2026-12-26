@@ -93,6 +93,9 @@ func (s *Service) SaveLocalSource(src local.Source) (local.Source, error) {
 		}
 	}
 	err = Write(s, func(tx *sql.Tx, p Paths) error {
+		if err := isolate(s.outputs(p), src.Root); err != nil {
+			return err
+		}
 		if src.ID == "" {
 			src.ID = uuid.NewString()
 		} else {
