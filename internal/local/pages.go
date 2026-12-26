@@ -57,7 +57,15 @@ func (s *scanner) archive(rel string, r Rule) (Item, error) {
 		if !entry.Mode().IsRegular() {
 			continue
 		}
-		if !fs.ValidPath(name) || slices.ContainsFunc(strings.Split(name, "/"), hidden) {
+		// Reject hidden components (including "..") before cleaning away
+		// harmless "." components in both image and ComicInfo paths.
+		if slices.ContainsFunc(strings.Split(name, "/"), func(part string) bool {
+			return part == "" || part != "." && hidden(part)
+		}) {
+			continue
+		}
+		name = path.Clean(name)
+		if !fs.ValidPath(name) || len(name) >= 3 && name[1:3] == ":/" {
 			continue
 		}
 		if cbz.ImageName(name) {
