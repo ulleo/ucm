@@ -200,12 +200,7 @@ func (m metadata) comicInfo(gid string, member bool) []byte {
 	add("Characters", m.tags("character"))
 	add("Teams", m.tags("group"))
 	add("Coser", m.tags("cosplayer"))
-	for _, genre := range []string{"Manga", "Doujinshi", "Game CG", "Cosplay", "Artist CG", "Non-H", "Misc", "Western"} {
-		if strings.EqualFold(genre, m.category) {
-			add("Genre", genre)
-			break
-		}
-	}
+	add("Genre", Category(m.category))
 	add("Tags", m.tags(m.namespaces...))
 	add("LanguageISO", m.language)
 	if m.url == "" && m.token != "" && strings.HasPrefix(gid, "ehv:") {
@@ -305,4 +300,13 @@ func languageCode(raw string) string {
 		return raw
 	}
 	return languageNames[raw]
+}
+
+func Category(value string) string {
+	for _, genre := range []string{"Manga", "Doujinshi", "Game CG", "Cosplay", "Artist CG", "Non-H", "Misc", "Western"} {
+		if strings.EqualFold(genre, value) {
+			return genre
+		}
+	}
+	return ""
 }

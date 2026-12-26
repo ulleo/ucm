@@ -38,7 +38,7 @@ func readTargetDescription(z *zip.Reader) (targetDescription, []byte, error) {
 		if err := cbz.CopyVerifiedEntry(&raw, entry); err != nil {
 			return doc, nil, err
 		}
-		if err := decodeMetadata(bytes.NewReader(raw.Bytes()), &doc); err != nil {
+		if err := cbz.DecodeMetadata(bytes.NewReader(raw.Bytes()), &doc); err != nil {
 			return doc, nil, fmt.Errorf("ComicInfo 格式不正确：%w", err)
 		}
 	}
@@ -127,28 +127,6 @@ func targetSeries(tx *sql.Tx, folder, name string) (int, error) {
 	return id, nil
 }
 
-// FormatTag puts the identity in the final parenthesized suffix. The display
-// may contain a colon, and the original name can itself contain parentheses.
-func splitTargetTag(raw string) (ns, name, display string) {
-	value := raw
-	if strings.HasSuffix(raw, ")") {
-		depth := 1
-		for i := len(raw) - 2; i > 0 && depth > 0; i-- {
-			switch raw[i] {
-			case ')':
-				depth++
-			case '(':
-				depth--
-				if depth == 0 && strings.Contains(raw[i+1:], ":") {
-					display, value = raw[:i], raw[i+1:len(raw)-1]
-				}
-			}
-		}
-	}
-	ns, name, _ = strings.Cut(value, ":")
-	return ns, name, display
-}
-
 // The packer emits Writer, Coser, Teams and Characters from the same rows as
 // Tags. Reading only Tags preserves the order without duplicating these rows.
 func (doc targetDescription) insertTags(tx *sql.Tx, gid, now string) error {
@@ -157,7 +135,7 @@ func (doc targetDescription) insertTags(tx *sql.Tx, gid, now string) error {
 		if raw == "" {
 			continue
 		}
-		ns, name, display := splitTargetTag(raw)
+		ns, name, display := cbz.ParseTag(raw)
 		if ns == "" || name == "" {
 			return errors.New("标签缺少命名空间或原名")
 		}

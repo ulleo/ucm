@@ -52,21 +52,25 @@ func (s *scanner) archive(rel string, r Rule) (Item, error) {
 	if err != nil {
 		return Item{}, err
 	}
-	var pages []file
+	var pages, metadata []file
 	for _, entry := range z.File {
 		name := strings.ReplaceAll(entry.Name, "\\", "/")
-		if !entry.Mode().IsRegular() || !cbz.ImageName(name) {
+		if !entry.Mode().IsRegular() {
 			continue
 		}
 		if !fs.ValidPath(name) || slices.ContainsFunc(strings.Split(name, "/"), hidden) {
 			continue
 		}
-		pages = append(pages, file{name, entry})
+		if cbz.ImageName(name) {
+			pages = append(pages, file{name, entry})
+		} else if strings.EqualFold(path.Base(name), "ComicInfo.xml") {
+			metadata = append(metadata, file{name, entry})
+		}
 	}
 	if len(pages) == 0 {
 		return Item{}, nil
 	}
-	return s.book(rel, "zip", pages, r)
+	return s.book(rel, "zip", pages, metadata, r)
 }
 
 func pageOrder(a, b file) int {
@@ -95,18 +99,13 @@ func flatten(pages []file) bool {
 	return false
 }
 
-func (s *scanner) book(rel, kind string, pages []file, r Rule) (Item, error) {
+func (s *scanner) book(rel, kind string, pages, metadata []file, r Rule) (Item, error) {
 	title := filepath.Base(filepath.Join(s.root.Name(), filepath.FromSlash(rel)))
 	if kind == "zip" {
 		title = strings.TrimSuffix(title, path.Ext(title))
 	}
-	item := Item{Path: rel, Kind: kind, Pages: len(pages), Metadata: Metadata{Title: title, Language: r.Language, Series: r.Series, Folder: r.Folder}}
-	if r.Artist != "" {
-		item.Metadata.Tags = append(item.Metadata.Tags, Tag{"artist", r.Artist})
-	}
-	if r.Group != "" {
-		item.Metadata.Tags = append(item.Metadata.Tags, Tag{"group", r.Group})
-	}
+	item := Item{Path: rel, Kind: kind, Pages: len(pages), Metadata: Metadata{Title: title}}
+	item.metadata(s.root, metadata, pages, r)
 	if len(pages) == 0 {
 		return item, errors.New("没有可读图片")
 	}

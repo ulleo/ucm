@@ -70,6 +70,7 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 		}
 	}
 	var archives []Item
+	var metadata []file
 	var childImages, images bool
 	for _, entry := range entries {
 		name := entry.Name()
@@ -89,6 +90,8 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 			childImages = childImages || child
 		case !entry.Type().IsRegular():
 			s.gap(rel, nil)
+		case strings.EqualFold(name, "ComicInfo.xml") && owner:
+			metadata = append(metadata, file{name: rel})
 		case cbz.ImageName(name) && r.Mode != "zip":
 			book.pages = append(book.pages, file{name: rel})
 			images = true
@@ -113,7 +116,7 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 		if r.Merge {
 			kind = "merge"
 		}
-		item, err := s.book(dir, kind, book.pages, r)
+		item, err := s.book(dir, kind, book.pages, metadata, r)
 		if err != nil {
 			s.gap(dir, err)
 		} else {

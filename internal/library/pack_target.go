@@ -3,9 +3,7 @@ package library
 import (
 	"archive/zip"
 	"bytes"
-	"encoding/xml"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -77,7 +75,7 @@ func checkOwnership(z *zip.Reader, gid string, known bool) error {
 		var doc struct {
 			IDs []string `xml:"Gid"`
 		}
-		if err := decodeMetadata(&metadata, &doc); err != nil {
+		if err := cbz.DecodeMetadata(&metadata, &doc); err != nil {
 			return err
 		}
 		for _, id := range doc.IDs {
@@ -94,35 +92,6 @@ func checkOwnership(z *zip.Reader, gid string, known bool) error {
 		return errUnknownArchive
 	}
 	return nil
-}
-
-// Consume to EOF to reject multiple XML roots.
-func decodeMetadata(r io.Reader, doc any) error {
-	decoder := xml.NewDecoder(r)
-	readRoot := false
-	for {
-		token, err := decoder.Token()
-		if err == io.EOF && readRoot {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		switch t := token.(type) {
-		case xml.StartElement:
-			if readRoot {
-				return errors.New("ComicInfo 存在多个根节点")
-			}
-			if err := decoder.DecodeElement(doc, &t); err != nil {
-				return err
-			}
-			readRoot = true
-		case xml.CharData:
-			if strings.TrimSpace(string(t)) != "" {
-				return errors.New("ComicInfo 包含无效文本")
-			}
-		}
-	}
 }
 
 func previousArchive(db sqliteReader, lib *cbz.Library, book cbz.Book, root string) (archivePath, error) {
