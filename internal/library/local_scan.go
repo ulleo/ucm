@@ -183,7 +183,7 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 	}
 }
 
-// A case-only rename can leave the old spelling accessible. Only use the
+// A case or Unicode spelling change can leave the old path accessible. Only use the
 // spelling returned by the scan if both names still identify the same entry.
 func renamedLocalPath(src local.Source, old string, present map[string]bool) string {
 	for rel := range present {

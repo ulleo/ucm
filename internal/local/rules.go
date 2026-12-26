@@ -6,15 +6,17 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/ulleo/ucm/internal/safepath"
 )
 
 // SamePath accepts two spellings only when the volume itself resolves both
-// to the same entry. Distinct files on case-sensitive volumes stay distinct.
+// to the same entry. A matching key alone cannot prove identity.
 func (src Source) SamePath(a, b string) bool {
 	if a == b {
 		return true
 	}
-	if !strings.EqualFold(a, b) {
+	if safepath.Key(a) != safepath.Key(b) {
 		return false
 	}
 	left, err := os.Lstat(filepath.Join(src.Root, filepath.FromSlash(a)))
@@ -33,14 +35,14 @@ type RuleIndex struct {
 func IndexRules(src Source) RuleIndex {
 	index := RuleIndex{src: src, byName: make(map[string][]Rule, len(src.Rules))}
 	for _, r := range src.Rules {
-		key := strings.ToLower(r.Path)
+		key := safepath.Key(r.Path)
 		index.byName[key] = append(index.byName[key], r)
 	}
 	return index
 }
 
 func (index RuleIndex) lookup(dir string) (rule Rule, duplicate bool) {
-	for _, candidate := range index.byName[strings.ToLower(dir)] {
+	for _, candidate := range index.byName[safepath.Key(dir)] {
 		if index.src.SamePath(candidate.Path, dir) {
 			if rule.Path != "" {
 				return rule, true
@@ -72,8 +74,8 @@ func (index RuleIndex) PreservesBoundary(rec Record) bool {
 		// old spelling. Recheck that alias if the directory reappears.
 		if dir == rec.Path && rec.Kind == "merge" && r.Path == "" {
 			if _, err := os.Lstat(filepath.Join(index.src.Root, filepath.FromSlash(dir))); os.IsNotExist(err) {
-				r.Merge = slices.ContainsFunc(index.byName[strings.ToLower(dir)], func(candidate Rule) bool {
-					return candidate.Merge && strings.EqualFold(candidate.Path, dir)
+				r.Merge = slices.ContainsFunc(index.byName[safepath.Key(dir)], func(candidate Rule) bool {
+					return candidate.Merge
 				})
 			}
 		}
