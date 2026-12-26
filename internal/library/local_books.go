@@ -32,16 +32,21 @@ func saveLocalRecord(tx *sql.Tx, gid string, r local.Record) error {
 }
 
 type localBook struct {
-	GID, SourcePath, PackedPath, Updated, ArchivePayload string
-	Record                                               local.Record
-	Current                                              local.Metadata
-	ManualTags                                           []local.Tag
+	GID, SourcePath, PackedPath, Revision, ArchivePayload string
+	Record                                                local.Record
+	Current                                               local.Metadata
+	ManualTags                                            []local.Tag
 }
 
 // A local book recovered from the target library may have only the registered
 // CBZ fingerprint. Read the registration separately from the accepted original.
 func readLocalBooks(db sqliteReader) ([]localBook, error) {
-	rows, err := db.Query(`SELECT m.gid,m.source_path,coalesce(m.packed_path,''),replace(m.updated_at,' ','T'),
+	// Membership and ordering edits need not update manga.updated_at.
+	// Include all organizing decisions a cleanup would discard in the token.
+	rows, err := db.Query(`SELECT m.gid,m.source_path,coalesce(m.packed_path,''),
+ json_array(m.updated_at,m.title_japanese,m.final_title,m.sub_title,m.target_folder,m.status,m.is_special,
+   (SELECT json_group_array(json_array(series_id,chapter,sort_order) ORDER BY series_id)
+    FROM manga_series WHERE manga_gid=m.gid)),
  coalesce(a.value,''),coalesce(r.value,'{}'),m.title,coalesce(m.language,''),coalesce(m.category,''),
  coalesce(m.notes,''),coalesce(m.url,'') FROM manga m
  LEFT JOIN config r ON r.key=?||m.gid LEFT JOIN config a ON a.key=?||m.gid
@@ -55,7 +60,7 @@ func readLocalBooks(db sqliteReader) ([]localBook, error) {
 		var b localBook
 		var raw string
 		m := &b.Current
-		if err := rows.Scan(&b.GID, &b.SourcePath, &b.PackedPath, &b.Updated, &b.ArchivePayload, &raw, &m.Title, &m.Language, &m.Category, &m.Notes, &m.URL); err != nil {
+		if err := rows.Scan(&b.GID, &b.SourcePath, &b.PackedPath, &b.Revision, &b.ArchivePayload, &raw, &m.Title, &m.Language, &m.Category, &m.Notes, &m.URL); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(raw), &b.Record); err != nil {
