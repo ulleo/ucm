@@ -79,11 +79,19 @@ func applyLocalTags(tx *sql.Tx, gid string, current []Tag, r *local.Record, prop
 		}
 	}
 	for _, tag := range current {
-		key := local.Tag{Namespace: tag.Namespace, Name: tag.Name}
-		if tag.Origin != "local" || slices.Contains(accepted.Tags, key) {
+		if tag.Origin != "local" {
 			continue
 		}
-		if _, err := tx.Exec("DELETE FROM tags WHERE id=?", tag.ID); err != nil {
+		key := local.Tag{Namespace: tag.Namespace, Name: tag.Name}
+		query := "DELETE FROM tags WHERE id=?"
+		if slices.Contains(accepted.Tags, key) {
+			if slices.Contains(proposed.Tags, key) {
+				continue
+			}
+			// A correction can explicitly keep an old automatic tag. Preserve its order.
+			query = "UPDATE tags SET origin='manual' WHERE id=?"
+		}
+		if _, err := tx.Exec(query, tag.ID); err != nil {
 			return err
 		}
 	}
