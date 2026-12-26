@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ulleo/ucm/internal/cbz"
+	"github.com/ulleo/ucm/internal/local"
 )
 
 type targetDescription struct {
@@ -20,7 +21,7 @@ type targetDescription struct {
 	Series, Number, Format, Tags                    string
 }
 
-var targetID = regexp.MustCompile(`^ehv:\p{Nd}+$`)
+var targetID = regexp.MustCompile(`^(ehv:\p{Nd}+|local:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})$`)
 
 func readTargetDescription(z *zip.Reader) (targetDescription, []byte, error) {
 	var doc targetDescription
@@ -47,6 +48,11 @@ func readTargetDescription(z *zip.Reader) (targetDescription, []byte, error) {
 	}
 	if len(doc.IDs) != 1 || !targetID.MatchString(doc.IDs[0]) {
 		return doc, nil, errors.New("ComicInfo 的 Gid 缺失、冲突或格式不正确")
+	}
+	if strings.HasPrefix(doc.IDs[0], "local:") {
+		if err := local.CheckArchive(z); err != nil {
+			return doc, nil, err
+		}
 	}
 	return doc, raw.Bytes(), nil
 }

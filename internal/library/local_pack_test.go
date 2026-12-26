@@ -102,3 +102,80 @@ func TestPackLocalImagesInReadingOrder(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalTargetRecoveryAndRemovalUseProjectedPages(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: ".", Artist: "甲"})
+	archive := filepath.Join(src.Root, "四季.zip")
+	writeLegacy(t, archive, oldEntry{"春/1.jpg", "首", zip.Store}, oldEntry{"秋/1.jpg", "末", zip.Store}, oldEntry{"附件.txt", "说明", zip.Store})
+	gid := groupedLocalBook(t, s, src, "四季.zip")
+	result, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := s.PrepareRemoval(gid)
+	if err != nil || plan.Warning != "" || plan.Path != filepath.Join(s.Settings().Kavita, result.Path) {
+		t.Fatalf("扁平化后的页序和名称应能重新核对：%+v %v", plan, err)
+	}
+	recovered := emptyTargetLibrary(t, s.Settings().Kavita)
+	if got := targetScan(t, recovered); got.New != 1 || got.Verified != 1 {
+		t.Fatalf("目标恢复失败：%+v", got)
+	}
+	d, err := recovered.Detail(gid)
+	if err != nil || d.Status != "packed" || d.SourcePath != "" || d.PackedPath != result.Path || d.FinalTitle != "四季" || len(d.Tags) != 1 || d.Tags[0].Name != "甲" {
+		t.Fatal(d, err)
+	}
+	if _, err := recovered.SaveManga(gid, library.MangaEdit{Notes: new("笔记")}); err != nil {
+		t.Fatal(err)
+	}
+	rebuilt, err := recovered.Pack(gid)
+	if err != nil || !rebuilt.Rebuild || rebuilt.Pages != 2 {
+		t.Fatal(rebuilt, err)
+	}
+	checkLocalCBZ(t, plan.Path, gid, oldEntry{"0001.jpg", "首", zip.Store}, oldEntry{"0002.jpg", "末", zip.Store})
+	if removal, err := recovered.PrepareRemoval(gid); err != nil || removal.Warning == "" {
+		t.Fatalf("无源应提示风险：%+v %v", removal, err)
+	}
+}
+
+func TestLocalReplacementRequiresConfirmationAndNewPack(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "四季", "原版")
+	gid := groupedLocalBook(t, s, src, "四季")
+	r, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.Settings().Kavita, r.Path)
+	before := readBytes(t, path)
+	localPage(t, src.Root, "四季", "新版")
+	if _, err := s.SaveManga(gid, library.MangaEdit{Notes: new("内容待重打")}); err != nil {
+		t.Fatal(err)
+	}
+	for _, start := range []func() (string, error){s.StartPackAll, func() (string, error) { return s.StartBatchPack([]string{gid}) }} {
+		id, err := start()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := awaitPack(t, s, id); got.Success != 0 || got.Failed != 1 || !bytes.Equal(before, readBytes(t, path)) {
+			t.Fatalf("未经确认的换图被批量打包：%+v", got)
+		}
+	}
+	if _, err := s.SaveManga(gid, library.MangaEdit{Notes: new("")}); err != nil {
+		t.Fatal(err)
+	}
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "四季", Action: "replace", GID: gid})
+	if got := targetScan(t, s); got.Verified != 0 || got.RestoredPacked != 0 || got.Review != 1 {
+		t.Fatalf("旧包被误认成新版：%+v", got)
+	}
+	d, err := s.Detail(gid)
+	if err != nil || d.Status != "organized" || d.PackedPath != r.Path || !bytes.Equal(before, readBytes(t, path)) {
+		t.Fatal(d, err)
+	}
+	if got, err := s.Pack(gid); err != nil || got.Path != r.Path || got.Rebuild {
+		t.Fatal(got, err)
+	}
+	checkLocalCBZ(t, path, gid, oldEntry{"01.jpg", "新版", zip.Store})
+	if got := targetScan(t, s); got.Verified != 1 {
+		t.Fatal(got)
+	}
+}

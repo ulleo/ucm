@@ -60,6 +60,16 @@ var errUnknownArchive = errors.New("CBZ 归属不明")
 // Even a registered path can belong to another work. Every Gid in every
 // root metadata entry must agree. An unregistered copy needs a positive ID.
 func checkOwnership(z *zip.Reader, gid string, known bool) error {
+	if strings.HasPrefix(gid, "local:") {
+		doc, _, err := readTargetDescription(z)
+		if err != nil {
+			return err
+		}
+		if doc.IDs[0] != gid {
+			return errors.New("GID 不一致")
+		}
+		return nil
+	}
 	for _, entry := range z.File {
 		if !strings.EqualFold(entry.Name, "ComicInfo.xml") {
 			continue
