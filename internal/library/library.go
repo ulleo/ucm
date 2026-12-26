@@ -27,6 +27,8 @@ type Page struct {
 
 type Manga struct {
 	GID        string `json:"gid"`
+	SourceName string `json:"source_name,omitempty"`
+	SourceKind string `json:"source_kind,omitempty"`
 	HasToken   bool   `json:"has_token"`
 	Title      string `json:"title"`
 	FinalTitle string `json:"final_title"`

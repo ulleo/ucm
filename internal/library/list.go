@@ -1,6 +1,7 @@
 package library
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -23,8 +24,8 @@ type Stats struct {
 }
 
 type listFilter struct {
-	keyword, status string
-	tag             *TagKey
+	keyword, status, source string
+	tag                     *TagKey
 }
 
 func (s *Service) Search(number int, keyword, status string) (*Page, error) {
@@ -33,6 +34,12 @@ func (s *Service) Search(number int, keyword, status string) (*Page, error) {
 
 func (s *Service) SearchByTag(number int, key TagKey, status string) (*Page, error) {
 	return s.search(number, listFilter{tag: &key, status: status})
+}
+
+// Source is either an origin type ("local" or "ehv") or the ID behind a
+// named source. Renaming a source need not rewrite any books.
+func (s *Service) SearchSource(number int, keyword, status, source string, tag *TagKey) (*Page, error) {
+	return s.search(number, listFilter{keyword: keyword, status: status, source: source, tag: tag})
 }
 
 func (s *Service) search(number int, filter listFilter) (*Page, error) {
@@ -102,7 +109,10 @@ func (f listFilter) where(db sqliteReader, japanese, tags bool) (string, []any, 
 		return where, []any{f.status, f.tag.Namespace, f.tag.Name}, nil
 	}
 	// Accept a copied GID or its number without changing the literal substring query.
-	gid := "ehv:" + strings.TrimPrefix(strings.ToLower(strings.TrimSpace(f.keyword)), "ehv:")
+	gid := strings.ToLower(strings.TrimSpace(f.keyword))
+	if !strings.HasPrefix(gid, "local:") && !strings.HasPrefix(gid, "ehv:") {
+		gid = "ehv:" + gid
+	}
 	args := []any{f.keyword, f.status, gid}
 	// instr treats %, _, and backslashes literally.
 	match := `?1 = '' OR gid = ?3 OR instr(lower(title),lower(?1)) OR instr(lower(final_title),lower(?1))`
@@ -161,6 +171,16 @@ func queryPage(db sqliteReader, path string, number int, filter listFilter) (*Pa
 	if err != nil {
 		return nil, err
 	}
+	switch filter.source {
+	case "":
+	case "ehv", "local":
+		where += " AND gid GLOB ?"
+		args = append(args, filter.source+":*")
+	default:
+		where += ` AND gid GLOB 'local:*' AND EXISTS (
+            SELECT 1 FROM config WHERE key=?||manga.gid AND json_extract(value,'$.source_id')=?)`
+		args = append(args, localBookKey, filter.source)
+	}
 	err = db.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER(WHERE status='pending'),
         COUNT(*) FILTER(WHERE status='organized'), COUNT(*) FILTER(WHERE status='packed'),
         COUNT(*) FILTER(WHERE status='error'), COUNT(*) FILTER(`+where+`) FROM manga`, args...).
@@ -197,5 +217,26 @@ func queryPage(db sqliteReader, path string, number int, filter listFilter) (*Pa
 	if err := rows.Err(); err != nil {
 		return nil, unreadable
 	}
+	for i := range page.Items {
+		if _, err := page.Items[i].readSource(db); err != nil {
+			return nil, err
+		}
+	}
 	return &page, nil
+}
+
+// A local book restored from a CBZ may still be waiting to be reconnected.
+func (m *Manga) readSource(db sqliteReader) (string, error) {
+	if !strings.HasPrefix(m.GID, "local:") {
+		return "", nil
+	}
+	var folder string
+	err := db.QueryRow(`SELECT coalesce(json_extract(s.value,'$.name'),''),
+        coalesce(json_extract(b.value,'$.kind'),''),coalesce(json_extract(b.value,'$.metadata.folder'),'')
+        FROM config b LEFT JOIN config s ON s.key=?||json_extract(b.value,'$.source_id')
+        WHERE b.key=?`, localSourceKey, localBookKey+m.GID).Scan(&m.SourceName, &m.SourceKind, &folder)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return folder, err
 }

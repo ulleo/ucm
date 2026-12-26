@@ -34,6 +34,7 @@ func buildID() string {
 // contents of WebView events to the file writer.
 var actions = strings.Fields(`
 	Open Search SearchByTag Detail VisitGallery Tree TagNamespaces SearchTags SetTagManual SaveManga
+	SearchSource LocalSources SaveLocalSource PreviewLocal ApplyLocal PreviewLocalRemoval RemoveLocalSource
 	Pack Organize MoveToTag MoveManga StartOrganize StartFetchTags StartBatchPack
 	StartPackAll StartScan StartDeepScan StartTargetScan ConfirmSource TaskProgress TaskSeen CreateSeries ListSeries AddSeriesMembers
 	Series UpdateSeries RemoveSeriesMember DeleteSeries ReorderSeries DetectSeries
