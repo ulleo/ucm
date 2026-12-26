@@ -22,7 +22,7 @@ func keepLocalMerge(src *local.Source, dir string) {
 // Without the original rule, a renamed merged directory looks like several
 // unrelated books. Try only roots consistent with the first page's directory,
 // then require a complete scan and a match of the entire ordered image set.
-func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]string, eligible map[string][]string, originals map[string]localBook, ignored map[local.Ignored]bool) {
+func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]string, eligible map[string][]string, originals map[string]localBook, ignored func(local.Item) bool) {
 	blocked := make(map[string]bool)
 	block := func(dir string) {
 		// A merge at the source root also owns every child directory.
@@ -47,7 +47,7 @@ func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]s
 		if item.Kind == "zip" {
 			continue
 		}
-		if item.Kind == "merge" || ignored[local.Ignored{Path: item.Path, Hash: item.Hash}] {
+		if item.Kind == "merge" || ignored(item) {
 			block(item.Path)
 			continue
 		}

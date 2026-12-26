@@ -121,9 +121,14 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 		}
 	}
 	scan.Items = []LocalCandidate{}
-	ignored := make(map[local.Ignored]bool)
+	ignoredPaths := make(map[string][]string)
 	for _, skip := range scan.src.Ignored {
-		ignored[skip] = true
+		ignoredPaths[skip.Hash] = append(ignoredPaths[skip.Hash], skip.Path)
+	}
+	ignored := func(item local.Item) bool {
+		return slices.ContainsFunc(ignoredPaths[item.Hash], func(rel string) bool {
+			return scan.src.SamePath(rel, item.Path)
+		})
 	}
 	if len(merges) > 0 {
 		scan.findMergedMoves(&inv, merges, eligible, originals, ignored)
@@ -135,7 +140,7 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 	matched := make(map[string]bool)
 	for _, item := range inv.Items {
 		b, known := originals[item.Path]
-		if ignored[local.Ignored{Path: item.Path, Hash: item.Hash}] {
+		if !known && ignored(item) {
 			continue
 		}
 		c := LocalCandidate{Item: item, State: "new"}

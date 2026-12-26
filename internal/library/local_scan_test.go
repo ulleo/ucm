@@ -106,6 +106,55 @@ func TestLocalIgnoreMatchesContentsAndCanBeCancelled(t *testing.T) {
 	}
 }
 
+func TestLocalIgnoredChapterSurvivesCaseRenameUntilPicturesChange(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: "原件", Merge: true})
+	localPage(t, src.Root, "原件/1", "春")
+	localPage(t, src.Root, "原件/2", "夏")
+	gid := groupedLocalBook(t, s, src, "原件")
+	localPage(t, src.Root, "Book/1", "春")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "Book/1", Action: "ignore"})
+	next := filepath.Join(src.Root, "BOOK")
+	if _, err := os.Lstat(next); os.IsNotExist(err) {
+		localPage(t, src.Root, "BOOK/1", "春")
+		if p := localPreview(t, s, src); len(p.Items) != 2 || p.Items[0].Item.Path != "BOOK/1" {
+			t.Fatal("不同目录的副本仍应可见", p)
+		}
+		return
+	}
+	if err := os.Rename(filepath.Join(src.Root, "Book"), next); err != nil {
+		t.Fatal(err)
+	}
+	localPage(t, src.Root, "BOOK/2", "夏")
+	if err := os.Rename(filepath.Join(src.Root, "原件"), filepath.Join(t.TempDir(), "原件")); err != nil {
+		t.Fatal(err)
+	}
+	p := localPreview(t, s, src)
+	if len(p.Items) != 2 || p.Items[0].Item.Path != "BOOK/2" || p.Items[1].State != "missing" || p.Items[1].GID != gid {
+		t.Fatal("不应合并已忽略的章节", p)
+	}
+	localPage(t, src.Root, "BOOK/1", "新版")
+	if p := localPreview(t, s, src); len(p.Items) != 3 || p.Items[0].Item.Path != "BOOK/1" || p.Items[0].State != "new" {
+		t.Fatal("忽略的章节换图后应重新出现", p)
+	}
+}
+
+func TestLocalImportedBookCanSwitchBackToPreviouslyIgnoredPictures(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "原件", "旧版")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "原件", Action: "ignore"})
+	localPage(t, src.Root, "原件", "新版")
+	gid := groupedLocalBook(t, s, src, "原件")
+	localPage(t, src.Root, "原件", "旧版")
+	p := localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].State != "changed" || p.Items[0].GID != gid {
+		t.Fatal("已有记录换回曾忽略的图片也需要确认", p)
+	}
+	applyLocal(t, s, src, p, library.LocalChoice{Path: "原件", Action: "replace", GID: gid})
+	if p := localPreview(t, s, src); len(p.Items) != 1 || p.Items[0].State != "same" || p.Items[0].GID != gid {
+		t.Fatal(p)
+	}
+}
+
 func TestLocalMoveRootAndProtectImportedBookBoundaries(t *testing.T) {
 	for _, merge := range []bool{false, true} {
 		s, src := newLocalSource(t, local.Rule{Path: "四季", Merge: merge})
