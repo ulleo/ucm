@@ -179,3 +179,65 @@ func TestLocalReplacementRequiresConfirmationAndNewPack(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestLocalPackRefusesChangedRegisteredArchive(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "书", "原页")
+	gid := groupedLocalBook(t, s, src, "书")
+	r, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.Settings().Kavita, r.Path)
+	other := priorCBZ(t, s.Settings().Kavita, r.Path, gid)
+	if _, err := s.Pack(gid); err == nil || !bytes.Equal(other, readBytes(t, path)) {
+		t.Fatalf("同编号但内容不同的包不应被覆盖：%v", err)
+	}
+	if _, err := s.PrepareRemoval(gid); err == nil {
+		t.Fatal("同编号但内容不同的包不应允许移除")
+	}
+}
+
+func TestLocalReattachByImagesAfterArchiveOnlyRecovery(t *testing.T) {
+	s, src := newLocalSource(t)
+	writeLegacy(t, filepath.Join(src.Root, "原件.zip"), oldEntry{"章1/1.jpg", "甲", zip.Store}, oldEntry{"章2/1.jpg", "乙", zip.Store})
+	gid := groupedLocalBook(t, s, src, "原件.zip")
+	if _, err := s.Pack(gid); err != nil {
+		t.Fatal(err)
+	}
+	recovered := emptyTargetLibrary(t, s.Settings().Kavita)
+	if got := targetScan(t, recovered); got.New != 1 {
+		t.Fatal(got)
+	}
+	root := t.TempDir()
+	for name, data := range map[string]string{"2.jpg": "甲", "10.jpg": "乙"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moved, err := recovered.SaveLocalSource(local.Source{Name: "新盘", Root: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := localPreview(t, recovered, moved)
+	if len(p.Items) != 1 || p.Items[0].State != "reconnect" || p.Items[0].GID != gid {
+		t.Fatalf("同页序改名后未能接回：%+v", p)
+	}
+	applyLocal(t, recovered, moved, p, library.LocalChoice{Path: ".", Action: "reconnect", GID: gid})
+	r, err := recovered.Pack(gid)
+	if err != nil || r.Rebuild {
+		t.Fatal(r, err)
+	}
+	checkLocalCBZ(t, filepath.Join(s.Settings().Kavita, r.Path), gid, oldEntry{"2.jpg", "甲", zip.Store}, oldEntry{"10.jpg", "乙", zip.Store})
+	bin := filepath.Join(t.TempDir(), "回收.cbz")
+	library.UseTrash(recovered, func(path string) (string, error) { return bin, os.Rename(path, bin) })
+	if removal := removeConfirmed(t, recovered, gid); removal.Warning != "" {
+		t.Fatal(removal)
+	}
+	if d, err := recovered.Detail(gid); err != nil || d.PackedPath != "" || d.SourcePath != root || d.Status != "organized" {
+		t.Fatal(d, err)
+	}
+	if string(readBytes(t, filepath.Join(root, "2.jpg"))) != "甲" {
+		t.Fatal("移除目标包改变了原件")
+	}
+}

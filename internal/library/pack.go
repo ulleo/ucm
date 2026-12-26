@@ -350,6 +350,11 @@ func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err erro
 			return nil, fmt.Errorf("打包期间旧 CBZ 已变化，请核对后重试")
 		}
 	}
+	if j.local != nil {
+		if err := j.verifyLocalOutput(); err != nil {
+			return nil, err
+		}
+	}
 	err = pub.publish()
 	if err == nil {
 		err = db.commitArchive(tx, j, lib.Root())
