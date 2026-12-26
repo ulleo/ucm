@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/ulleo/ucm/internal/local"
 )
@@ -96,8 +97,10 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 				return underLocalPath(gap, r.Path) || r.Kind == "merge" && underLocalPath(r.Path, gap)
 			}) {
 				// An empty or unreadable original cannot move or be cleaned up.
-				if _, err := os.Lstat(filepath.Join(scan.src.Root, filepath.FromSlash(r.Path))); os.IsNotExist(err) {
+				if info, err := os.Lstat(filepath.Join(scan.src.Root, filepath.FromSlash(r.Path))); os.IsNotExist(err) {
 					missing[b.GID] = true
+				} else if rel := renamedLocalPath(scan.src.Root, r.Path, info, present); rel != "" && originals[rel].GID == "" {
+					originals[rel] = b
 				} else {
 					scan.Warnings = append(scan.Warnings, r.Path+" 未找到可用图片，已保留记录："+b.GID)
 				}
@@ -138,6 +141,8 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 			c.State = "same"
 			if b.Record.Kind != item.Kind || b.Record.Hash != item.Hash {
 				c.State = "changed"
+			} else if b.Record.Path != item.Path {
+				c.State = "moved"
 			}
 		} else if ids := slices.DeleteFunc(slices.Concat(eligible[item.Hash], recovered[item.Payload]), func(gid string) bool {
 			return item.Kind == "dir" && merges[gid] != ""
@@ -168,4 +173,22 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 		}
 		scan.Items = append(scan.Items, LocalCandidate{State: "missing", GID: b.GID, Item: local.Item{Path: r.Path, Kind: r.Kind, Metadata: r.Metadata}})
 	}
+}
+
+// A case-only rename can leave the old spelling accessible. Only use the
+// spelling returned by the scan if both names still identify the same entry.
+func renamedLocalPath(root, old string, info os.FileInfo, present map[string]bool) string {
+	if info == nil {
+		return ""
+	}
+	for rel := range present {
+		if !strings.EqualFold(rel, old) {
+			continue
+		}
+		other, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel)))
+		if err == nil && os.SameFile(info, other) {
+			return rel
+		}
+	}
+	return ""
 }
