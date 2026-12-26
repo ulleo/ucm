@@ -4,11 +4,21 @@
 
 ## 领域规则与验证入口
 
-- **工作库**是保存整理记录的 SQLite 数据库，按 `gid` 关联源漫画目录和目标 CBZ。导入时先备份原库，从备份恢复到新文件，核对路径对应关系后只升级副本。见 [工作库测试](../../internal/library/setup_test.go) 和 [导入与恢复验收](../../acceptance/workflow_test.go)。
-- **下载源**是 EhViewer 的只读目录，文件夹开头的数字转换为 `ehv:<数字>`。有导出库时读取其中的元数据，缺少导出库时仍可从文件夹名建档。见 `internal/library/scan_test.go` 和 `internal/library/protection_test.go`。
+- **工作库**是保存整理记录的 SQLite 数据库，按 `gid` 关联原件和目标 CBZ。可配置一个 EhViewer 下载源和多个本地来源，均可留空。导入时先备份原库，从备份恢复到新文件，核对路径对应关系后只升级副本。见 [工作库测试](../../internal/library/setup_test.go) 和 [导入与恢复验收](../../acceptance/workflow_test.go)。
+- **下载源**是 EhViewer 的只读目录，文件夹开头的数字转换为 `ehv:<数字>`。有导出库时读取其中的元数据，缺少导出库时仍可从文件夹名建档。离线扫描、深度校验和网络补全跳过本地漫画。打包只收录作品目录顶层非隐藏普通文件，含附件，已有的 `ComicInfo.xml` 由系统重新生成。见 `internal/library/scan_test.go` 和 `internal/library/protection_test.go`。
 - **分组和系列**决定目标目录。未分组或 `_unknown` 的漫画不能打包。系列目录以现有成员为准，空系列使用保存的目录。跨目录系列可保留，不参与自动匹配。同目录有多个候选时必须选择具体系列或改名新建。普通章节、章节范围和特典（SP）分别处理，改章不改变排序。见 `internal/library/series_test.go` 和 `internal/cbz/book_test.go`。
 - **状态**包括待整理（`pending`）、已整理（`organized`）、已入库（`packed`）和有错误（`error`）。待重打使用 `organized` 并保留旧路径。仅打包成功或扫描核验通过能授予已入库状态。见 `internal/library/edit_test.go` 和 `internal/library/scan_test.go`。
 - **书库**中每部漫画对应一份 CBZ，根目录内含一份 `ComicInfo.xml`。路径冲突时尝试带 GID 的文件名。即使文件暂缺，数据库记录也占用原路径。重打失败应保留旧件供重试。扫描时，源已消失但旧 CBZ 仍在的作品继续保留。见 `internal/library/pack_test.go`、`internal/library/pack_rebuild_test.go` 和 `acceptance/workflow_test.go`。
+
+## 本地来源
+
+[《四季》跨来源验收](../../acceptance/local_sources_test.go)从已有 EhViewer 第 1 章的旧库开始，导入第 2–3 章 ZIP、第 4 章图片目录和另一来源的特典，验证分组、加入原系列、打包、重开和接回原件。
+
+- **来源与作品**　[来源设置](../../internal/library/local_sources.go)和[单本记录](../../internal/library/local_books.go)保存在工作库中。按来源 ID 和相对路径定位原件，换盘可改根目录。确认导入新书时生成 `local:<UUID>`，不采用外来 XML 编号。当前和历史来源都受只读保护。见[路径保护测试](../../internal/library/local_protection_test.go)。
+- **识别与确认**　[本地扫描](../../internal/local/)默认每层图片一本、每个含图 ZIP 一本，导入前可合并目录图片。已导入作品不允许改为合并或拆分。[预览](../../internal/library/local_scan.go)只读，[确认](../../internal/library/local_apply.go)复核来源、原件和记录后整批提交勾选项。见[识别测试](../../internal/library/local_ingest_test.go)和[界面测试](../../frontend/src/LocalSources.test.ts)。
+- **资料与整理**　新书待整理、未分组。预览修正优先，其次取可用的 XML 字段、目录规则及原件名称。[重用资料规则](../../internal/library/local_metadata.go)需主动选择，保留手动修改的字段、手动标签和单本排除记录。建议分组供自动整理使用，原始系列和卷章供[系列识别](../../internal/library/local_detect.go)使用，确认后才建立成员关系。见[搜索、整理与标签测试](../../internal/library/local_consumer_test.go)和[卷章测试](../../internal/library/local_detect_test.go)。
+- **复扫与移除**　按阅读顺序比较图片内容。移动或接回仅在双向唯一匹配时预选。换图默认跳过，接受替换沿用编号和整理资料，另建新书则解除旧记录的来源关联。仅在可靠扫描范围内确认原件缺失且无入库登记时才可手动清理。停用保留全部记录。移除来源按 `packed_path` 判断，有登记的作品仅解除来源关联，无登记的删除记录。清理和移除都保留原件和 CBZ。见[复扫测试](../../internal/library/local_scan_test.go)和[来源管理测试](../../internal/library/local_sources_test.go)。
+- **打包与恢复**　[本地打包](../../internal/library/local_pack.go)只收录图片。跨目录先排根层，再按目录和文件名自然排序，统一编号。已确认原件的图片指纹与上次登记包的内容指纹分开保存，换图未确认时拒绝写入新图。目标书库扫描可按包内完整编号恢复无源作品，核验归属后可从旧包重建。见[打包、恢复与接回测试](../../internal/library/local_pack_test.go)。
 
 ## 术语与决策
 
