@@ -3,6 +3,7 @@ package library
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -58,6 +59,12 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 					return err
 				}
 			case choice.Action == "cleanup" && c.State == "missing":
+				if info, err := os.Stat(scan.src.Root); err != nil || !info.IsDir() {
+					return errLocalExpired
+				}
+				if _, err := os.Lstat(filepath.Join(scan.src.Root, filepath.FromSlash(c.Item.Path))); !os.IsNotExist(err) {
+					return errLocalExpired
+				}
 				if err := removeLocalBook(tx, c.GID); err != nil {
 					return err
 				}

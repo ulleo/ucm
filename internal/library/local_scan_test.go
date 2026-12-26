@@ -384,3 +384,27 @@ func TestLocalReapplyPreviewsDiffAndPreservesManualCorrections(t *testing.T) {
 		t.Fatal(c)
 	}
 }
+
+func TestLocalCleanupRequiresAbsentOriginalNotJustNoPictures(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "书", "A")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "书", Action: "import"})
+	gid := localPreview(t, s, src).Items[0].GID
+	book := filepath.Join(src.Root, "书")
+	if err := os.Rename(book, filepath.Join(t.TempDir(), "书")); err != nil {
+		t.Fatal(err)
+	}
+	p := localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].State != "missing" {
+		t.Fatal(p)
+	}
+	if err := os.Mkdir(book, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ApplyLocal(src.ID, p.Token, []library.LocalChoice{{Path: "书", Action: "cleanup", GID: gid}}); err == nil {
+		t.Fatal("原件位置已重新出现，仍按旧预览清理")
+	}
+	if _, err := s.Detail(gid); err != nil {
+		t.Fatal(err)
+	}
+}
