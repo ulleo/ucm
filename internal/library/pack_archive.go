@@ -2,47 +2,14 @@ package library
 
 import (
 	"archive/zip"
-	"cmp"
 	"errors"
 	"io"
 	"os"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/ulleo/ucm/internal/cbz"
 )
-
-// Compare alternating text and decimal runs as in the original packer.
-// Comparing significant lengths first avoids integer overflow.
-func natural(a, b string) int {
-	for {
-		i, j := strings.IndexFunc(a, unicode.IsDigit), strings.IndexFunc(b, unicode.IsDigit)
-		if i < 0 {
-			i = len(a)
-		}
-		if j < 0 {
-			j = len(b)
-		}
-		if c := cmp.Compare(a[:i], b[:j]); c != 0 {
-			return c
-		}
-		a, b = a[i:], b[j:]
-		if a == "" || b == "" {
-			return cmp.Compare(a, b)
-		}
-		x, y := strings.TrimLeftFunc(a, unicode.IsDigit), strings.TrimLeftFunc(b, unicode.IsDigit)
-		m, n := decimal(a[:len(a)-len(x)]), decimal(b[:len(b)-len(y)])
-		if c := cmp.Or(cmp.Compare(len(m), len(n)), cmp.Compare(m, n)); c != 0 {
-			return c
-		}
-		a, b = x, y
-	}
-}
-
-func decimal(digits string) string {
-	return strings.TrimLeft(cbz.ASCIIDigits(digits), "0")
-}
 
 func (j *packJob) writeArchive(out io.Writer, prior archivePath) error {
 	z := zip.NewWriter(out)
@@ -153,7 +120,7 @@ func sourceFiles(path string, result *PackResult, meter *archiveMeter) ([]string
 	if err != nil && !os.IsNotExist(err) {
 		return nil, err
 	}
-	slices.SortStableFunc(entries, func(a, b os.DirEntry) int { return natural(a.Name(), b.Name()) })
+	slices.SortStableFunc(entries, func(a, b os.DirEntry) int { return cbz.Natural(a.Name(), b.Name()) })
 	var files []string
 	for _, entry := range entries {
 		name := entry.Name()
