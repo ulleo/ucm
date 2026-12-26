@@ -22,7 +22,7 @@ func keepLocalMerge(src *local.Source, dir string) {
 // Without the original rule, a renamed merged directory looks like several
 // unrelated books. Try only roots consistent with the first page's directory,
 // then require a complete scan and a match of the entire ordered image set.
-func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]string, eligible map[string][]string, originals map[string]localBook, ignored func(local.Item) bool) {
+func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]string, eligible map[string][]string, originals map[string]localBook, books []localBook, ignored func(local.Item) bool) {
 	blocked := make(map[string]bool)
 	block := func(dir string) {
 		// A merge at the source root also owns every child directory.
@@ -70,6 +70,15 @@ func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]s
 		if err != nil || !slices.ContainsFunc(eligible[book.Hash], func(gid string) bool {
 			return merges[gid] == book.MergeAnchor
 		}) {
+			continue
+		}
+		// A missing chapter may still have an accessible parent under a
+		// different spelling. Check the proposed rule just like a manual edit.
+		proposed := scan.src
+		proposed.Rules = slices.Clone(proposed.Rules)
+		keepLocalMerge(&proposed, dir)
+		if err := checkLocalBoundaries(proposed, books); err != nil {
+			scan.Warnings = append(scan.Warnings, err.Error())
 			continue
 		}
 		inv.Items = slices.DeleteFunc(inv.Items, func(item local.Item) bool {

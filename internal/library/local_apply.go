@@ -94,6 +94,15 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 				return errLocalExpired
 			}
 		}
+		if merged {
+			books, err := readLocalBooks(tx)
+			if err != nil {
+				return err
+			}
+			if err := checkLocalBoundaries(scan.src, books); err != nil {
+				return err
+			}
+		}
 		if merged || len(scan.src.Ignored) > ignored {
 			return setLocalConfig(tx, localSourceKey+id, scan.src)
 		}

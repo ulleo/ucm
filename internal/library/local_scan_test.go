@@ -858,3 +858,40 @@ func TestLocalMergedMoveNeverClaimsImportedOrIgnoredChapters(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalMergedMoveRespectsMissingBookUnderCaseAlias(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: "旧书", Merge: true})
+	localPage(t, src.Root, "旧书/01", "春")
+	localPage(t, src.Root, "旧书/02", "夏")
+	gid := groupedLocalBook(t, s, src, "旧书")
+	localPage(t, src.Root, "Book/已登记", "秋")
+	next := filepath.Join(src.Root, "BOOK")
+	_, aliasErr := os.Lstat(next)
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "Book/已登记", Action: "import"})
+	if err := os.Rename(filepath.Join(src.Root, "Book"), filepath.Join(t.TempDir(), "Book")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(filepath.Join(src.Root, "旧书"), next); err != nil {
+		t.Fatal(err)
+	}
+	p := localPreview(t, s, src)
+	move := library.LocalChoice{Path: "BOOK", Action: "move", GID: gid}
+	if os.IsNotExist(aliasErr) {
+		applyLocal(t, s, src, p, move)
+		if again := localPreview(t, s, src); len(again.Items) != 2 || again.Items[0].State != "same" || again.Items[0].GID != gid {
+			t.Fatal("区分大小写的不同目录可独立移动", again)
+		}
+		return
+	}
+	for _, c := range p.Items {
+		if c.Item.Path == "BOOK" || c.State == "moved" {
+			t.Errorf("不能把仍有已登记章节的目录预选为合并本：%+v", c)
+		}
+	}
+	if err := s.ApplyLocal(src.ID, p.Token, []library.LocalChoice{move}); err == nil {
+		t.Error("允许写入会吞并已登记章节的规则")
+	}
+	if again := localPreview(t, s, src); again.Token != p.Token {
+		t.Fatal("拒绝移动后应保留规则和登记", again)
+	}
+}
