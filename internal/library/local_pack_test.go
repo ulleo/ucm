@@ -235,7 +235,12 @@ func TestLocalBatchReplacementKeepsEachPackedBook(t *testing.T) {
 			t.Fatalf("暂不处理改变了入库记录：%+v %v", d, err)
 		}
 	}
-	applyLocal(t, s, src, preview, choices...)
+	for i, status := range []string{"pending", "error"} {
+		if _, err := s.SaveManga(choices[i].GID, library.MangaEdit{Status: &status}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	applyLocal(t, s, src, localPreview(t, s, src), choices...)
 	for _, choice := range choices {
 		name, gid := choice.Path, choice.GID
 		d, err := s.Detail(gid)
