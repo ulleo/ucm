@@ -72,13 +72,15 @@ func (book *DetectedMember) detectLocal(r local.Record) {
 	if parent == "." {
 		parent = ""
 	}
-	// Standalone ComicInfo (including our own) commonly repeats Title as
-	// Series and sets Volume to 1. Neither is an independent series hint.
+	// Standalone ComicInfo often repeats Title as Series and defaults Volume
+	// to 1. Only use that 1 for a whole book in an independently named series.
 	volume := localChapterNumber(strings.TrimSpace(m.Volume))
 	if volume == "1" && strings.TrimSpace(m.Number) == "" {
-		volume = ""
 		if seriesKey(m.Series) == seriesKey(m.Title) {
 			m.Series = ""
+		}
+		if strings.TrimSpace(m.Series) == "" || title.chapter != "" || source.chapter != "" {
+			volume = ""
 		}
 	}
 	name := strings.TrimSpace(m.Series)

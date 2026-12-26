@@ -73,6 +73,8 @@ func TestLocalSeriesRecognizesVolumesChaptersAndSpecials(t *testing.T) {
 		{"四季 Vol.02 Ch.03", "", "", "", "四季 Vol.02", "3", false},
 		{"四季 Ch.02-03", "", "", "", "四季", "2-3", false},
 		{"四季 SP02", "", "", "", "四季", "2", true},
+		{"四季 Ch.06", "四季", "", "1", "四季", "6", false},
+		{"秋", "四季", "", "1", "四季", "1", false},
 		{"春", "四季", "", "03", "四季", "3", false},
 		{"夏", "四季", "03", "2", "四季 Vol.02", "3", false},
 		{"四季/Ch.05", "", "", "", "四季", "5", false},
