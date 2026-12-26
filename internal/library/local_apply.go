@@ -49,6 +49,10 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 			}
 			delete(candidates, choice.Path)
 			switch {
+			case choice.Action == "reapply" && c.State == "same":
+				if err := reapplyLocal(tx, c, choice.Metadata); err != nil {
+					return err
+				}
 			case choice.Action == "move" && c.State == "moved", choice.Action == "reconnect" && c.State == "reconnect" && c.GID != "":
 				if err := linkLocalBook(tx, c.GID, scan.src, c.Item); err != nil {
 					return err
@@ -57,7 +61,7 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 				if err := removeLocalBook(tx, c.GID); err != nil {
 					return err
 				}
-			case choice.Action == "ignore" && c.Item.Hash != "":
+			case choice.Action == "ignore" && (c.State == "new" || c.State == "duplicate"):
 				scan.src.Ignored = append(scan.src.Ignored, local.Ignored{Path: c.Item.Path, Hash: c.Item.Hash})
 			case choice.Action == "replace" && c.State == "changed":
 				if err := linkLocalBook(tx, c.GID, scan.src, c.Item); err != nil {
@@ -106,10 +110,8 @@ func linkLocalBook(tx *sql.Tx, gid string, src local.Source, item local.Item) er
 
 func importLocal(tx *sql.Tx, src local.Source, item local.Item, edit *local.Metadata) error {
 	gid := "local:" + uuid.NewString()
-	m := item.Metadata
-	if edit != nil {
-		m = *edit
-	}
+	r := local.Record{SourceID: src.ID, Path: item.Path, Kind: item.Kind, Hash: item.Hash, Payload: item.Payload}
+	m := acceptedMetadata(&r, item.Metadata, local.Metadata{}, edit)
 	if strings.TrimSpace(m.Title) == "" {
 		return errors.New("请填写原标题。")
 	}
@@ -120,12 +122,10 @@ func importLocal(tx *sql.Tx, src local.Source, item local.Item, edit *local.Meta
 	if err != nil {
 		return err
 	}
-	for _, tag := range m.Tags {
-		if err := addLocalTag(tx, gid, tag, "local"); err != nil {
-			return err
-		}
+	if err := applyLocalTags(tx, gid, nil, &r, item.Metadata, m); err != nil {
+		return err
 	}
-	r := local.Record{SourceID: src.ID, Path: item.Path, Kind: item.Kind, Hash: item.Hash, Payload: item.Payload, Metadata: m}
+	r.Metadata = m
 	return saveLocalRecord(tx, gid, r)
 }
 
@@ -134,8 +134,12 @@ func addLocalTag(tx *sql.Tx, gid string, tag local.Tag, origin string) error {
 		return errors.New("请输入标签命名空间和名称。")
 	}
 	now := timestamp()
+	source := origin
+	if origin == "manual" {
+		source = "user"
+	}
 	if _, err := tx.Exec(`INSERT INTO tag_definitions(namespace,name,source,created_at,updated_at)
- VALUES(?,?,?,?,?) ON CONFLICT(namespace,name) DO NOTHING`, tag.Namespace, tag.Name, origin, now, now); err != nil {
+ VALUES(?,?,?,?,?) ON CONFLICT(namespace,name) DO NOTHING`, tag.Namespace, tag.Name, source, now, now); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`INSERT INTO tags(manga_gid,tag_def_id,origin,created_at)
