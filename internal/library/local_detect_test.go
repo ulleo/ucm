@@ -230,6 +230,43 @@ func TestLocalSeriesMatchesChaptersOnlyToTheirOwnVolume(t *testing.T) {
 	}
 }
 
+func TestLocalSeriesKeepsEhViewerChapterSeparateFromVolume(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, s.Settings().Download, "42-四季 Ch.01", "春")
+	scan(t, s)
+	var choices []library.LocalChoice
+	for _, title := range []string{"四季 Vol.02 Ch.01", "四季 Vol.02 Ch.02"} {
+		localPage(t, src.Root, title, title)
+		choices = append(choices, library.LocalChoice{Path: title, Action: "import"})
+	}
+	applyLocal(t, s, src, localPreview(t, s, src), choices...)
+	gids := []string{"ehv:42"}
+	for _, c := range localPreview(t, s, src).Items {
+		gids = append(gids, c.GID)
+	}
+	for _, gid := range gids {
+		if err := s.MoveManga(gid, library.MangaMove{TargetFolder: new("作者")}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id, err := s.CreateSeries(library.NewSeries{Name: "四季", TargetFolder: "作者"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.DetectSeries(gids)
+	if err != nil || len(p.Groups) != 2 {
+		t.Fatal(p, err)
+	}
+	main, volume := p.Groups[0], p.Groups[1]
+	if main.Name != "四季" || len(main.Members) != 1 || main.Members[0].GID != "ehv:42" ||
+		len(main.Candidates) != 1 || main.Candidates[0].ID != id {
+		t.Fatal("EhViewer 章节应保留原系列候选", main)
+	}
+	if volume.Name != "四季 Vol.02" || len(volume.Members) != 2 || len(volume.Candidates) != 0 {
+		t.Fatal("卷内章节应独立成组", volume)
+	}
+}
+
 func TestLocalSeriesFillsMissingHintsFromPathAndRechecksBeforeApplying(t *testing.T) {
 	s, src := newLocalSource(t)
 	const rel = "四季/SP02.zip"
