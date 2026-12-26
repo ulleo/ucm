@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -31,13 +32,27 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 			candidates[c.Item.Path] = c
 		}
 		ignored := len(scan.src.Ignored)
+		used := make(map[string]bool)
 		for _, choice := range choices {
 			c, ok := candidates[choice.Path]
+			if c.State == "reconnect" && c.GID == "" && slices.Contains(c.Matches, choice.GID) {
+				c.GID = choice.GID
+			}
 			if !ok || (choice.GID != "" && choice.GID != c.GID) {
 				return errLocalExpired
 			}
+			if c.GID != "" {
+				if used[c.GID] {
+					return errLocalExpired
+				}
+				used[c.GID] = true
+			}
 			delete(candidates, choice.Path)
 			switch {
+			case choice.Action == "move" && c.State == "moved", choice.Action == "reconnect" && c.State == "reconnect" && c.GID != "":
+				if err := linkLocalBook(tx, c.GID, scan.src, c.Item); err != nil {
+					return err
+				}
 			case choice.Action == "cleanup" && c.State == "missing":
 				if err := removeLocalBook(tx, c.GID); err != nil {
 					return err
@@ -51,7 +66,7 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 				if err := MarkStale(tx, c.GID); err != nil {
 					return err
 				}
-			case choice.Action == "import" && (c.State == "new" || c.State == "changed"):
+			case choice.Action == "import" && (c.State == "new" || c.State == "changed" || c.State == "duplicate"):
 				if c.State == "changed" {
 					r, err := loadLocalRecord(tx, c.GID)
 					if err != nil {

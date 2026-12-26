@@ -263,3 +263,85 @@ func TestLocalReplaceOrDetachWithoutDiscardingOldWork(t *testing.T) {
 		t.Fatal(tags, err)
 	}
 }
+
+func TestLocalMoveRequiresMissingOriginalAndUniqueContents(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "原件", "1")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "原件", Action: "import"})
+	old := localPreview(t, s, src).Items[0]
+	localPage(t, src.Root, "副本", "1")
+	p := localPreview(t, s, src)
+	if len(p.Items) != 2 || p.Items[0].State != "duplicate" || p.Items[0].Item.Path != "副本" || p.Items[1].GID != old.GID {
+		t.Fatal(p)
+	}
+	if err := os.Rename(filepath.Join(src.Root, "原件"), filepath.Join(t.TempDir(), "原件")); err != nil {
+		t.Fatal(err)
+	}
+	p = localPreview(t, s, src)
+	if len(p.Items) != 1 || p.Items[0].State != "moved" || p.Items[0].GID != old.GID {
+		t.Fatal(p)
+	}
+	applyLocal(t, s, src, p, library.LocalChoice{Path: "副本", GID: old.GID, Action: "move"})
+	d, err := s.Detail(old.GID)
+	if err != nil || d.SourcePath != filepath.Join(src.Root, "副本") || d.Title != "原件" {
+		t.Fatal(d, err)
+	}
+}
+
+func TestLocalReconnectDetachedBookOnlyWhenBothSidesUnique(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "原件", "1")
+	gid := groupedLocalBook(t, s, src, "原件")
+	packed, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localPage(t, src.Root, "原件", "2")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "原件", Action: "replace"})
+	localPage(t, src.Root, "未入库", "3")
+	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "未入库", Action: "import"})
+	away := filepath.Join(t.TempDir(), "离线")
+	if err := os.Rename(s.Settings().Kavita, away); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := s.PreviewLocalRemoval(src.ID)
+	if err != nil || plan.Keep != 1 || plan.Remove != 1 {
+		t.Fatal(plan, err)
+	}
+	if err := s.RemoveLocalSource(src.ID, plan.Token); err != nil {
+		t.Fatal(err)
+	}
+	d, err := s.Detail(gid)
+	if err != nil || d.SourcePath != "" || d.Status != "organized" || d.PackedPath != packed.Path {
+		t.Fatal(d, err)
+	}
+	if _, err := os.Stat(filepath.Join(away, packed.Path)); err != nil {
+		t.Fatal(err)
+	}
+	src.ID = ""
+	src, err = s.SaveLocalSource(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := localPreview(t, s, src)
+	if len(p.Items) != 2 || p.Items[0].State != "reconnect" || p.Items[0].GID != gid {
+		t.Fatal(p)
+	}
+	localPage(t, src.Root, "副本", "2")
+	p = localPreview(t, s, src)
+	for _, c := range p.Items[:2] {
+		if c.State != "reconnect" || c.GID != "" || len(c.Matches) != 1 || c.Matches[0] != gid {
+			t.Fatal(p)
+		}
+	}
+	first := library.LocalChoice{Path: "副本", Action: "reconnect", GID: gid}
+	second := library.LocalChoice{Path: "原件", Action: "reconnect", GID: gid}
+	if err := s.ApplyLocal(src.ID, p.Token, []library.LocalChoice{first, second}); err == nil {
+		t.Fatal("将同一作品接回两份原件")
+	}
+	applyLocal(t, s, src, p, second)
+	d, err = s.Detail(gid)
+	if err != nil || d.SourcePath != filepath.Join(src.Root, "原件") || d.PackedPath != packed.Path || d.TargetFolder != "精选" {
+		t.Fatal(d, err)
+	}
+}
