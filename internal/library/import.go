@@ -52,15 +52,8 @@ func (s *Service) importCopy(req Setup, p *Paths) error {
 	if err := isolate([]string{p.Database, backup, s.settingsFile}, source); err != nil {
 		return err
 	}
-	original, err := inspect(source)
+	original, err := s.inspect(source, s.outputs(*p)...)
 	if err != nil {
-		return err
-	}
-	sources := make([]string, 0, len(original))
-	for _, entry := range original {
-		sources = append(sources, entry.Source)
-	}
-	if err := s.protectPaths(s.outputs(*p), sources); err != nil {
 		return err
 	}
 	if _, err := os.Lstat(p.Database); !os.IsNotExist(err) {
@@ -72,7 +65,7 @@ func (s *Service) importCopy(req Setup, p *Paths) error {
 	if err := copyVerified(backup, p.Database); err != nil {
 		return fmt.Errorf("恢复备份失败：%w", err)
 	}
-	restored, err := inspect(p.Database)
+	restored, err := s.inspect(p.Database, s.outputs(*p)...)
 	if err != nil || !maps.Equal(original, restored) {
 		return errors.New("恢复校验失败，原库及备份已保留。")
 	}
@@ -150,13 +143,16 @@ type location struct {
 	Packed sql.NullString
 }
 
-func inspect(path string) (map[string]location, error) {
+func (s *Service) inspect(path string, outputs ...string) (map[string]location, error) {
 	db, err := openReadOnly(path)
 	if err != nil {
 		return nil, err
 	}
 	defer db.Close()
 	if err := checkSchema(db, true); err != nil {
+		return nil, err
+	}
+	if err := s.protectSources(db, outputs...); err != nil {
 		return nil, err
 	}
 	return checkLocations(db)
