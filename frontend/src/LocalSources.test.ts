@@ -95,6 +95,7 @@ it('停用保留配置，移除前给出保留和删除数量并允许取消，�
   await click('本地来源')
   await click('停用')
   expect(invoke).toHaveBeenCalledWith(service + '.SaveLocalSource', { ...source, disabled: true })
+  expect(button('扫描预览').attributes('disabled')).toBeDefined()
   expect(button('启用')).toBeDefined()
   await click('移除')
   expect(invoke).toHaveBeenCalledWith(service + '.PreviewLocalRemoval', 'disk')
@@ -106,4 +107,130 @@ it('停用保留配置，移除前给出保留和删除数量并允许取消，�
   await click('确认移除')
   expect(invoke).toHaveBeenCalledWith(service + '.RemoveLocalSource', 'disk', 'check')
   expect(app.get('dialog').text()).not.toContain(source.name)
+})
+
+const metadata = {
+  title: '四季', language: 'zh', category: '', series: '四季', number: '2-3', volume: '1',
+  folder: '作者', url: '', notes: '', tags: [{ namespace: 'artist', name: '春' }],
+}
+function candidate(path: string, state = 'new', gid = '', mixed = false) {
+  const item = { path, kind: path.endsWith('.zip') ? 'zip' : 'dir', pages: 18, mixed,
+    metadata, warnings: ['XML 与目录规则冲突'] }
+  return { item, state, gid, matches: null, current: null }
+}
+
+async function scan(...items: object[]) {
+  await open({ PreviewLocal: { token: 'review', items, warnings: ['未扫描离线目录'] }, ApplyLocal: undefined })
+  await click('本地来源')
+  await click('扫描预览')
+  expect(invoke).toHaveBeenCalledWith(service + '.PreviewLocal', 'disk')
+}
+
+it('预览混放图片与 ZIP，勾选导入或持续忽略，取消勾选仅本次跳过', async () => {
+  await scan(candidate('四季', 'new', '', true), candidate('四季/春.zip', 'new', '', true), candidate('夏'))
+  const dialog = app.get('dialog')
+  for (const text of ['移动硬盘', '未扫描离线目录', 'XML 与目录规则冲突', '图片目录', 'ZIP', '18 页', '混放', '待整理', '未分组']) {
+    expect(dialog.text()).toContain(text)
+  }
+  const pick = (path: string) => app.get<HTMLInputElement>('[aria-label="选择 ' + path + '"]')
+  expect(pick('四季').element.checked).toBe(false)
+  expect(pick('四季/春.zip').element.checked).toBe(false)
+  expect(pick('夏').element.checked).toBe(true)
+  await pick('夏').setValue(false)
+  await app.get('[aria-label="处理 四季"]').setValue('ignore')
+  await pick('四季/春.zip').setValue(true)
+  await click('确认处理')
+  expect(invoke).toHaveBeenCalledWith(service + '.ApplyLocal', 'disk', 'review', [
+    { path: '四季', action: 'ignore', gid: '' },
+    { path: '四季/春.zip', action: 'import', gid: '' },
+  ])
+  expect(invoke).toHaveBeenCalledWith(service + '.Search', 1, '', '')
+})
+
+it('修正识别资料与标签后仅提交本书修正值，重用规则要先展示差异并单独选择', async () => {
+  const previous = { ...metadata, title: '旧标题', language: 'ja', tags: [] }
+  await scan(candidate('春'), { ...candidate('夏', 'same', 'local:2'), current: previous })
+  expect(app.get('dialog').text()).toContain('旧标题')
+  expect(app.get('dialog').text()).toContain('ja')
+  expect(app.get<HTMLInputElement>('[aria-label="选择 夏"]').element.checked).toBe(false)
+  await click('修正资料')
+  await app.get('[aria-label="原标题"]').setValue('春日')
+  await app.get('[aria-label="标签原名"]').setValue('画师')
+  await app.get('[aria-label="选择 夏"]').setValue(true)
+  await click('确认处理')
+  expect(invoke).toHaveBeenCalledWith(service + '.ApplyLocal', 'disk', 'review', [
+    { path: '春', action: 'import', gid: '', metadata: { ...metadata, title: '春日', tags: [{ namespace: 'artist', name: '画师' }] } },
+    { path: '夏', action: 'reapply', gid: 'local:2' },
+  ])
+})
+
+it('换图默认跳过，只批量接受筛选范围内的替换，可改为另建新书', async () => {
+  await scan(candidate('四季/春', 'changed', 'local:1'), candidate('四季/夏', 'changed', 'local:2'),
+    candidate('别册', 'changed', 'local:3'), candidate('特典', 'changed', 'local:4'))
+  expect(button('确认处理').attributes('disabled')).toBeDefined()
+  await app.get('[aria-label="筛选候选"]').setValue('四季/')
+  await click('接受筛选中的替换')
+  await app.get('[aria-label="筛选候选"]').setValue('')
+  await app.get('[aria-label="处理 特典"]').setValue('import')
+  expect(app.get('dialog').text()).toContain('保留旧记录')
+  expect(app.get('dialog [role=status]').text()).toContain('接受替换 2')
+  await click('确认处理')
+  expect(invoke).toHaveBeenCalledWith(service + '.ApplyLocal', 'disk', 'review', [
+    { path: '四季/春', action: 'replace', gid: 'local:1' },
+    { path: '四季/夏', action: 'replace', gid: 'local:2' },
+    { path: '特典', action: 'import', gid: 'local:4' },
+  ])
+})
+
+it('唯一移动和接回默认勾选，重复不默认导入，非唯一接回选择编号并阻止多本抢占同一编号', async () => {
+  const pending = { ...candidate('冬', 'reconnect'), matches: ['local:4'] }
+  const other = { ...candidate('冬.zip', 'reconnect'), matches: ['local:4', 'local:5'] }
+  await scan(candidate('春', 'moved', 'local:1'), candidate('夏', 'reconnect', 'local:2'),
+    { ...candidate('秋', 'duplicate'), matches: ['local:3'] }, pending, other)
+  expect(app.get('dialog').text()).toContain('local:3')
+  expect(app.get<HTMLInputElement>('[aria-label="选择 冬"]').element.checked).toBe(false)
+  await app.get('[aria-label="接回编号 冬"]').setValue('local:4')
+  await app.get('[aria-label="接回编号 冬.zip"]').setValue('local:4')
+  expect(button('确认处理').attributes('disabled')).toBeDefined()
+  expect(app.get('dialog [role=alert]').text()).toContain('local:4')
+  await app.get('[aria-label="接回编号 冬.zip"]').setValue('local:5')
+  await click('确认处理')
+  expect(invoke).toHaveBeenCalledWith(service + '.ApplyLocal', 'disk', 'review', [
+    { path: '春', action: 'move', gid: 'local:1' },
+    { path: '夏', action: 'reconnect', gid: 'local:2' },
+    { path: '冬', action: 'reconnect', gid: 'local:4' },
+    { path: '冬.zip', action: 'reconnect', gid: 'local:5' },
+  ])
+})
+
+it('清理失效记录需再次确认，原件恢复时保留错误提示与选择', async () => {
+  const items = [candidate('旧书', 'missing', 'local:1'), candidate('有登记', 'conflict', 'local:2')]
+  await open({ PreviewLocal: { token: 'missing', items }, ApplyLocal: new Error('预览已失效') })
+  await click('本地来源')
+  await click('扫描预览')
+  expect(button('确认处理').attributes('disabled')).toBeDefined()
+  expect(app.get('[aria-label="选择 有登记"]').attributes('disabled')).toBeDefined()
+  await app.get('[aria-label="选择 旧书"]').setValue(true)
+  await click('确认处理')
+  expect(app.get('dialog').text()).toContain('删除 1 本')
+  const request = [service + '.ApplyLocal', 'disk', 'missing', [{ path: '旧书', action: 'cleanup', gid: 'local:1' }]]
+  expect(invoke).not.toHaveBeenCalledWith(...request)
+  await click('确认清理并处理')
+  expect(invoke).toHaveBeenCalledWith(...request)
+  expect(app.get('dialog [role=alert]').text()).toContain('预览已失效')
+  expect(app.get<HTMLInputElement>('[aria-label="选择 旧书"]').element.checked).toBe(true)
+})
+
+it('分页保留选择，批量勾选普通新书排除混放项，并提示筛选外的提交范围', async () => {
+  await scan(...Array.from({ length: 26 }, (_, i) => candidate('卷/' + i)), candidate('封面', 'new', '', true))
+  await click('取消筛选内勾选')
+  expect(button('确认处理').attributes('disabled')).toBeDefined()
+  await click('勾选普通新书')
+  expect(app.get('dialog [role=status]').text()).toContain('作为新书导入 26')
+  await app.get('[aria-label="预览翻页"]').findAll('button')[1].trigger('click')
+  await app.get('[aria-label="选择 卷/25"]').setValue(false)
+  await app.get('[aria-label="筛选候选"]').setValue('卷/1')
+  expect(app.get('dialog [role=status]').text()).toContain('筛选外 14 本')
+  await click('取消')
+  expect(invoke.mock.calls.some(([method]) => method === service + '.ApplyLocal')).toBe(false)
 })

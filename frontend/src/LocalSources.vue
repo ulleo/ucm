@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef } from 'vue'
+import { applyLocal, previewLocal, type LocalChoice, type LocalPreview } from './local'
+import LocalScan from './LocalScan.vue'
 import { localSources, saveLocalSource, previewLocalRemoval, removeLocalSource, type LocalSource, type Rule, type LocalRemoval } from './local'
 import { selectPath } from './settings'
 import UiIcon from './UiIcon.vue'
@@ -11,6 +13,8 @@ const draft = ref<LocalSource & { rules: Rule[]; ignored: NonNullable<LocalSourc
 const attributes = { artist: '作者', group: '社团', language: '语言', folder: '建议分组', series: '系列' }
 const meanings = { artist: '作者', group: '社团', folder: '建议分组', series: '系列' }
 const removal = ref<LocalRemoval & { source: LocalSource }>()
+const preview = shallowRef<LocalPreview & { source: LocalSource }>()
+const message = ref('')
 const heading = computed(() => {
   if (draft.value) return draft.value.id ? '编辑来源' : '添加来源'
   if (removal.value) return '移除来源'
@@ -23,6 +27,7 @@ async function run(label: string, action: () => Promise<void>) {
   if (busy.value) return
   busy.value = label
   error.value = ''
+  message.value = ''
   try { await action() }
   catch (cause) { error.value = cause instanceof Error ? cause.message : '操作失败，请重试。' }
   finally { busy.value = '' }
@@ -39,6 +44,7 @@ function back() {
   error.value = ''
   if (draft.value) draft.value = undefined
   else if (removal.value) removal.value = undefined
+  else if (preview.value) preview.value = undefined
   else emit('close')
 }
 
@@ -79,6 +85,24 @@ function askToRemove(source: LocalSource) {
   })
 }
 
+function scan(source: LocalSource) {
+  run('正在读取原件…', async () => {
+    preview.value = { source, ...await previewLocal(source.id) }
+  })
+}
+
+function apply(choices: LocalChoice[]) {
+  if (!preview.value || !choices.length) return
+  const { source, token } = preview.value
+  run('正在复核并写入…', async () => {
+    await applyLocal(source.id, token, choices)
+    preview.value = undefined
+    message.value = '已处理 ' + choices.length + ' 本'
+    emit('changed')
+    if (choices.some(c => c.action === 'ignore')) sources.value = await localSources()
+  })
+}
+
 function remove() {
   if (!removal.value) return
   const { source, token } = removal.value
@@ -93,8 +117,10 @@ function remove() {
 
 <template>
   <dialog ref="dialog" role="dialog" aria-labelledby="local-heading" @cancel.prevent="back"
-          class="m-auto w-full max-w-3xl rounded-2xl bg-white text-sm text-slate-800 shadow-xl backdrop:bg-slate-950/30">
-    <div class="flex max-h-[calc(100dvh-3rem)] flex-col">
+          :class="preview ? 'max-w-5xl' : 'max-w-3xl'"
+          class="m-auto w-full rounded-2xl bg-white text-sm text-slate-800 shadow-xl backdrop:bg-slate-950/30">
+    <LocalScan v-if="preview" :preview="preview" :busy="busy" :error="error" @cancel="back" @apply="apply" />
+    <div v-else class="flex max-h-[calc(100dvh-3rem)] flex-col">
       <header class="flex shrink-0 items-center gap-2 border-b border-slate-200 px-6 py-4">
         <UiIcon name="folder" class="size-5 text-teal-700" />
         <h2 id="local-heading" class="text-lg font-semibold">{{ heading }}</h2>
@@ -182,6 +208,7 @@ function remove() {
               <p class="mt-1 text-xs text-slate-600">{{ s.root }}</p>
               <p class="mt-1 text-xs text-slate-500">目录规则 {{ s.rules?.length ?? 0 }} · 已忽略单本 {{ s.ignored?.length ?? 0 }}</p>
             </div>
+            <button class="primary" :disabled="s.disabled" @click="scan(s)"><UiIcon name="scan" />扫描预览</button>
             <button class="secondary" @click="edit(s)">编辑</button>
             <button class="secondary" title="停用后保留配置与所有记录" @click="save({ ...s, disabled: !s.disabled })">
               {{ s.disabled ? '启用' : '停用' }}
@@ -193,6 +220,7 @@ function remove() {
       <p v-if="error" role="alert" class="max-h-24 shrink-0 overflow-auto px-6 pb-3 whitespace-pre-wrap text-rose-800 wrap-anywhere">{{ error }}</p>
       <footer class="flex shrink-0 items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3">
         <span v-if="busy" class="mr-auto text-slate-600" role="status">{{ busy }}</span>
+        <span v-else-if="message && !draft" class="mr-auto text-teal-800" role="status">{{ message }}</span>
         <button class="secondary" :disabled="!!busy" @click="back">{{ draft || removal ? '取消' : '关闭' }}</button>
         <button v-if="draft" class="primary" :disabled="!!busy" type="submit" form="source-form">保存来源</button>
         <button v-else-if="removal" class="bg-rose-700 text-white" :disabled="!!busy" @click="remove">确认移除</button>
