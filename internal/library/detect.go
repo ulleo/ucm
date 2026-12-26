@@ -149,6 +149,7 @@ func seriesCandidates(db sqliteReader) (map[sql.NullString][]SeriesCandidate, er
 func (p *SeriesPreview) addFolder(folder string, books []DetectedMember, existing []SeriesCandidate) {
 	var names []string
 	groups := make(map[string][]DetectedMember)
+	hasLocal := make(map[string]bool)
 	for _, book := range books {
 		name := book.seriesName
 		if name == "" {
@@ -159,6 +160,9 @@ func (p *SeriesPreview) addFolder(folder string, books []DetectedMember, existin
 			names = append(names, name)
 		}
 		groups[name] = append(groups[name], book)
+		if strings.HasPrefix(book.GID, "local:") {
+			hasLocal[name] = true
+		}
 	}
 	// Legacy title guesses can merge by prefix. Keep local suggestions
 	// distinct, in particular a volume containing individually stored chapters.
@@ -169,10 +173,13 @@ func (p *SeriesPreview) addFolder(folder string, books []DetectedMember, existin
 		}
 	}
 	for _, name := range names {
-		if len(groups[name]) != 1 || strings.HasPrefix(groups[name][0].GID, "local:") {
+		if len(groups[name]) != 1 || hasLocal[name] {
 			continue
 		}
 		for _, other := range multi {
+			if hasLocal[other] && distinctVolumes(name, other) {
+				continue
+			}
 			if sameEdition(name, other) {
 				groups[other] = append(groups[other], groups[name]...)
 				delete(groups, name)
@@ -187,22 +194,25 @@ func (p *SeriesPreview) addFolder(folder string, books []DetectedMember, existin
 		}
 		key := seriesKey(name)
 		matches := []SeriesCandidate{}
-		hasLocal := slices.ContainsFunc(members, func(m DetectedMember) bool { return strings.HasPrefix(m.GID, "local:") })
 		for _, candidate := range existing {
 			other := seriesKey(candidate.Name)
-			if hasLocal && key != other && (localVolume.MatchString(name) || localVolume.MatchString(candidate.Name)) {
+			if hasLocal[name] && distinctVolumes(name, candidate.Name) {
 				continue
 			}
 			if strings.HasPrefix(other, key) || strings.HasPrefix(key, other) {
 				matches = append(matches, candidate)
 			}
 		}
-		if len(members) == 1 && len(matches) == 0 && (!hasLocal || members[0].Chapter == "") {
+		if len(members) == 1 && len(matches) == 0 && (!hasLocal[name] || members[0].Chapter == "") {
 			p.Singles = append(p.Singles, members[0])
 		} else {
 			p.Groups = append(p.Groups, DetectedGroup{Name: name, TargetFolder: folder, Members: members, Candidates: matches})
 		}
 	}
+}
+
+func distinctVolumes(a, b string) bool {
+	return (localVolume.MatchString(a) || localVolume.MatchString(b)) && seriesKey(a) != seriesKey(b)
 }
 
 type SeriesChoice struct {
