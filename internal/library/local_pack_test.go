@@ -276,6 +276,10 @@ func TestLocalImportAtOccupiedPathPreservesRegisteredBook(t *testing.T) {
 	if err != nil || book.Status != "pending" || book.SourcePath != filepath.Join(src.Root, "原件") || book.TargetFolder != "" || book.PackedPath != "" {
 		t.Fatal(book, err)
 	}
+	if rebuilt, err := s.Pack(gid); err != nil || !rebuilt.Rebuild {
+		t.Fatal(rebuilt, err)
+	}
+	checkLocalCBZ(t, path, gid, oldEntry{"01.jpg", "旧作", zip.Store})
 }
 
 func TestLocalPackRefusesChangedRegisteredArchive(t *testing.T) {
@@ -337,5 +341,64 @@ func TestLocalReattachByImagesAfterArchiveOnlyRecovery(t *testing.T) {
 	}
 	if string(readBytes(t, filepath.Join(root, "2.jpg"))) != "甲" {
 		t.Fatal("移除目标包改变了原件")
+	}
+}
+
+func TestLocalDetachedReplacementMustReconnectBeforeRepack(t *testing.T) {
+	for _, detach := range []string{"移除来源", "同址另建新书"} {
+		t.Run(detach, func(t *testing.T) {
+			s, src := newLocalSource(t)
+			localPage(t, src.Root, "书", "原版")
+			gid := groupedLocalBook(t, s, src, "书")
+			packed, err := s.Pack(gid)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(s.Settings().Kavita, packed.Path)
+			before := readBytes(t, path)
+			localPage(t, src.Root, "书", "新版")
+			applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "书", Action: "replace", GID: gid})
+			if detach == "移除来源" {
+				plan, err := s.PreviewLocalRemoval(src.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := s.RemoveLocalSource(src.ID, plan.Token); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				localPage(t, src.Root, "书", "另一本")
+				applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "书", Action: "import", GID: gid})
+			}
+			if got := targetScan(t, s); got.Verified != 0 || got.RestoredPacked != 0 || got.Review != 1 {
+				t.Errorf("解除关联后旧包被误认成新版：%+v", got)
+			}
+			if _, err := s.Pack(gid); err == nil {
+				t.Error("用未换版的旧包重建了新版")
+			}
+			d, err := s.Detail(gid)
+			if err != nil || d.SourcePath != "" || d.Status != "organized" || d.PackedPath != packed.Path || !bytes.Equal(before, readBytes(t, path)) {
+				t.Errorf("旧包或登记发生变化：%+v %v", d, err)
+			}
+
+			next, err := s.SaveLocalSource(local.Source{Name: "新盘", Root: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			localPage(t, next.Root, "书", "新版")
+			p := localPreview(t, s, next)
+			if len(p.Items) != 1 || p.Items[0].State != "reconnect" || p.Items[0].GID != gid {
+				t.Fatal(p)
+			}
+			applyLocal(t, s, next, p, library.LocalChoice{Path: "书", Action: "reconnect", GID: gid})
+			id, err := s.StartPackAll()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := awaitPack(t, s, id); got.Success != 1 || got.Failed != 0 {
+				t.Fatalf("接回后全库打包未写入新版：%+v", got)
+			}
+			checkLocalCBZ(t, path, gid, oldEntry{"01.jpg", "新版", zip.Store})
+		})
 	}
 }

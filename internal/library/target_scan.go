@@ -206,7 +206,7 @@ func (file targetCandidate) verify(tx *sql.Tx, lib *cbz.Library, complete bool) 
 		if err != nil {
 			return update, err
 		}
-		if record.SourceID != "" && images != record.Hash {
+		if record.Hash != "" && images != record.Hash {
 			if update.new || root != lib.Root() || previous == "" {
 				return update, errors.New("本地 CBZ 图片与已确认原件不一致")
 			}
