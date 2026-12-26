@@ -13,7 +13,7 @@ var (
 	localVolume   = regexp.MustCompile(`(?i)^(.*?)\s*Vol(?:ume)?\.?\s*([0-9]+)$`)
 	localChapter  = regexp.MustCompile(`(?i)^(.*?)(Ch(?:apter)?\.?|#|SP\.?|特典|第)\s*([0-9]+(?:\.[0-9]+)?(?:\s*[-~]\s*[0-9]+(?:\.[0-9]+)?)?)(?:[章节話话]|\s|$)`)
 	localNumber   = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?(?:\s*[-~]\s*[0-9]+(?:\.[0-9]+)?)?$`)
-	dateOrVersion = regexp.MustCompile(`(?i)(?:^|\s)(?:(?:19|20)\d{2}(?:[./年 -]?\d{1,2}){0,2}(?:\D|$)|(?:v(?:er(?:sion)?)?\.?|版本)\s*\d|\d+\.\d+\.\d+)`)
+	dateOrVersion = regexp.MustCompile(`(?i)(?:^|\s)(?:(?:19|20)\d{2}(?:[./年 -]?\d{1,2}){0,2}(?:\D|$)|(?:v(?:er(?:sion)?)?\.?|版本)\s*\d|\d+\.\d+\.\d+|\d+(?:\.\d+)?\s*版)`)
 )
 
 type localEpisode struct {
