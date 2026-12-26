@@ -95,7 +95,7 @@ async function apply() {
             class="mt-1 w-full rounded-lg border border-slate-300 p-2 text-slate-800">
         </label>
         <p v-for="book in group.members" :key="book.gid" class="text-slate-600">
-          <span v-if="book.chapter" class="mr-2 text-teal-800">Ch.{{ book.chapter }}</span>{{ book.title }}
+          <span v-if="book.chapter" class="mr-2 text-teal-800">{{ book.is_special ? 'SP' : 'Ch.' }}{{ book.chapter }}</span>{{ book.title }}
         </p>
       </div>
       <details v-if="preview.singles.length">

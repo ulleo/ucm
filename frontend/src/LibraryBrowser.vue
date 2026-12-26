@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { onMounted, ref, shallowRef, watch } from 'vue'
 import { recordView } from './bridge'
-import { searchByTag, searchManga, type Page, type Tag, type TagKey } from './library'
+import { searchByTag, searchManga, searchSource, type Page, type Tag, type TagKey } from './library'
+import { localSources, type LocalSource } from './local'
 import { provideLibraryViews, tagHeading, tagLabel } from './editor'
 import { states } from './status'
 import type { TreeFilters } from './tree'
@@ -14,6 +15,9 @@ const props = defineProps<{ initial: Page }>()
 const page = ref(props.initial)
 const status = ref<keyof typeof states | ''>('')
 const appliedStatus = ref(status.value)
+const sources = shallowRef<LocalSource[]>([])
+const source = ref('')
+const appliedSource = ref('')
 const title = ref('')
 const appliedTitle = ref('')
 const tagFilter = ref<{ key: TagKey; label: string }>()
@@ -34,7 +38,26 @@ let request = 0
 let query = { number: page.value.page, keyword: '', keepDetail: true }
 const views = provideLibraryViews(!!props.initial.writable, () => search(query.number, query.keyword, query.keepDetail))
 
-defineExpose({ refresh: views.refresh })
+defineExpose({ refresh: views.refresh, refreshSources })
+
+onMounted(async () => {
+  if (!props.initial.writable && !props.initial.total) return
+  const initial = sources.value
+  try {
+    const loaded = await localSources()
+    if (sources.value === initial) sources.value = loaded
+  } catch {
+    // A legacy read-only library may lack configuration. Type filters still work.
+  }
+})
+
+function refreshSources(next: LocalSource[]) {
+  sources.value = next
+  if (source.value && !['local', 'ehv'].includes(source.value) && !next.some(s => s.id === source.value)) {
+    source.value = appliedSource.value = ''
+  }
+  return views.refresh()
+}
 
 watch(tree, active => recordView(active ? 'TreeView' : 'ListView'))
 watch(treeFilters, (_, __, onCleanup) => {
@@ -48,20 +71,24 @@ async function search(number = 1, keyword = title.value, keepDetail = false) {
   busy.value = true
   error.value = ''
   try {
-    const result = tagFilter.value
-      ? await searchByTag(number, tagFilter.value.key, status.value)
-      : await searchManga(number, keyword, status.value)
+    const result = source.value
+      ? await searchSource(number, keyword, status.value, source.value, tagFilter.value?.key)
+      : tagFilter.value
+        ? await searchByTag(number, tagFilter.value.key, status.value)
+        : await searchManga(number, keyword, status.value)
     if (current !== request) return
     if (!keepDetail) selected.value = ''
     query = { number: result.page, keyword, keepDetail: true }
     page.value = result
     appliedStatus.value = status.value
+    appliedSource.value = source.value
     appliedTitle.value = keyword
     changingTag.value = false
   } catch (cause) {
     if (current !== request) return
     if (!changingTag.value) {
       status.value = appliedStatus.value
+      source.value = appliedSource.value
       if (!keyword && !title.value) title.value = appliedTitle.value
       query = { number: page.value.page, keyword: appliedTitle.value, keepDetail: true }
     }
@@ -81,6 +108,7 @@ function filterByTag(tag?: Tag) {
   // Don't show an earlier result under the new tag if the request is slow or fails.
   changingTag.value = true
   selected.value = ''
+  if (!tag) source.value = ''
   title.value = appliedTitle.value = ''
   tagFilter.value = tag && {
     key: { namespace: tag.namespace, name: tag.name },
@@ -110,13 +138,21 @@ function showTree(gid = '') {
           <strong class="tabular-nums" :class="item.color">{{ page.stats[key] }}</strong>
         </button>
       </nav>
+      <select v-if="!tree" v-model="source" aria-label="漫画来源" @change="search()"
+              class="ml-auto h-9 max-w-36 shrink-0 truncate rounded-lg border border-slate-200 bg-white px-2 text-sm">
+        <option value="">全部来源</option>
+        <option value="ehv">EhViewer</option>
+        <option value="local">全部本地</option>
+        <option v-for="s in sources" :key="s.id" :value="s.id" :title="s.root">{{ s.name }}</option>
+      </select>
       <div v-if="!tree && tagFilter" role="search" aria-label="标签筛选" class="ml-auto flex min-w-0 items-center gap-2">
         <span class="truncate rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-sm font-medium text-teal-900"
               :title="tagFilter.label">{{ tagFilter.label }}</span>
         <button type="button" class="reset" @click="filterByTag()"><UiIcon name="close" />清除筛选</button>
       </div>
       <form v-else-if="!tree" role="search" class="ml-auto flex min-w-0 flex-1 items-center justify-end gap-2" @submit.prevent="search()">
-        <button v-if="title || status || appliedTitle" type="button" class="reset" @click="title = ''; filter('total')">清除筛选</button>
+        <button v-if="title || status || source || appliedTitle" type="button" class="reset"
+                @click="title = source = ''; filter('total')">清除筛选</button>
         <div class="search-box">
           <UiIcon name="search" />
           <input v-model="title" type="search" aria-label="搜索标题" placeholder="GID、标题、作者、社团或标签" :title="searchHint">
@@ -145,7 +181,7 @@ function showTree(gid = '') {
     <p v-if="!tree && changingTag && busy" class="m-auto text-sm text-slate-600" role="status">正在搜索…</p>
     <div v-if="!tree && !changingTag" class="flex min-h-0 flex-1 gap-3">
       <MangaList :key="page.page" :data="page" :busy="busy" :selected="selected"
-                 :filtered="!!(tagFilter || appliedStatus || appliedTitle)"
+                 :filtered="!!(tagFilter || appliedStatus || appliedTitle || appliedSource)"
                  @change-page="search($event, appliedTitle)" @select="selected = $event" />
       <MangaDetail v-if="selected" :key="selected" :gid="selected" class="w-[clamp(350px,42%,640px)]" locate
                    @locate="showTree(selected)" @search-tag="filterByTag" @close="selected = ''" />
@@ -216,7 +252,7 @@ button.reset:hover { text-decoration: underline; }
 }
 .search-box input::placeholder { color: var(--color-slate-500); }
 .search-box button { border-left: 1px solid var(--color-slate-200); border-radius: 0 0.5rem 0.5rem 0; }
-@media (max-width: 1050px) {
+@media (max-width: 1180px) {
   .controls { flex-wrap: wrap; gap: 0.5rem; }
   .counters { order: 1; width: 100%; padding: 0; border: 0; gap: 0.75rem; }
   .counter { padding-block: 0.25rem; }

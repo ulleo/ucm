@@ -38,7 +38,7 @@ function indexTags(roots: TreeNode[]) {
 // Filtering only affects rows. Panels and directory actions use the full nodes.
 function filterTree(roots: TreeNode[], { keyword, status }: TreeFilters, tags?: Map<string, string>) {
   const query = keyword.toLowerCase()
-  const gid = 'ehv:' + query.trim().replace(/^ehv:/, '')
+  const gid = query.trim().replace(/^(?!ehv:|local:)/, 'ehv:')
   const visible = new Set<TreeNode>()
   const gidPath = new Set<TreeNode>()
   function matchesKeyword(node: TreeNode, statusMatch = true) {

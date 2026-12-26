@@ -6,7 +6,7 @@ import { localSources, saveLocalSource, previewLocalRemoval, removeLocalSource, 
 import { selectPath } from './settings'
 import UiIcon from './UiIcon.vue'
 
-const emit = defineEmits<{ close: []; changed: [] }>()
+const emit = defineEmits<{ close: []; changed: [sources: LocalSource[]] }>()
 const dialog = ref<HTMLDialogElement>()
 const sources = ref<LocalSource[]>([])
 const draft = ref<LocalSource & { rules: Rule[]; ignored: NonNullable<LocalSource['ignored']> }>()
@@ -75,7 +75,7 @@ function save(source: LocalSource) {
     if (index === -1) sources.value.push(saved)
     else sources.value[index] = saved
     draft.value = undefined
-    emit('changed')
+    emit('changed', sources.value)
   })
 }
 
@@ -98,7 +98,7 @@ function apply(choices: LocalChoice[]) {
     await applyLocal(source.id, token, choices)
     preview.value = undefined
     message.value = '已处理 ' + choices.length + ' 本'
-    emit('changed')
+    emit('changed', sources.value)
     if (choices.some(c => c.action === 'ignore')) sources.value = await localSources()
   })
 }
@@ -110,7 +110,7 @@ function remove() {
     await removeLocalSource(source.id, token)
     sources.value = sources.value.filter(s => s.id !== source.id)
     removal.value = undefined
-    emit('changed')
+    emit('changed', sources.value)
   })
 }
 </script>

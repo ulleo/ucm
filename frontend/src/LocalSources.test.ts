@@ -234,3 +234,82 @@ it('分页保留选择，批量勾选普通新书排除混放项，并提示筛�
   await click('取消')
   expect(invoke.mock.calls.some(([method]) => method === service + '.ApplyLocal')).toBe(false)
 })
+
+const zip = {
+  gid: 'local:26a8dd4b-83f0-4157-9ad9-9fa90f484749', title: '四季合包', final_title: '', status: 'pending',
+  source_kind: 'zip', source_name: source.name, source_path: '/漫画/春.zip', source_exists: true,
+  has_token: false, suggested_folder: '温室', tags: [{ id: 1, namespace: 'artist', name: '甲', origin: 'local' }], series: [],
+}
+const result = { ...page, total: 1, items: [zip], stats: { ...page.stats, pending: 1, total: 1 } }
+
+it('来源类型和名称可与关键词、状态和精确标签搭配筛选，清除后回到全库', async () => {
+  await open({ Resume: result, SearchSource: result, Detail: zip })
+  const filter = app.get('[aria-label="漫画来源"]')
+  expect(filter.text()).toContain(source.name)
+  await app.get('[aria-label="搜索标题"]').setValue(zip.gid)
+  await filter.setValue('local')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(service + '.SearchSource', 1, zip.gid, '', 'local', null)
+  await filter.setValue('disk')
+  await flushPromises()
+  await app.get('[aria-label="仪表盘"]').findAll('button')[1].trigger('click')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(service + '.SearchSource', 1, zip.gid, 'pending', 'disk', null)
+  await click(zip.title)
+  await click('甲')
+  expect(invoke).toHaveBeenCalledWith(service + '.SearchSource', 1, '', '', 'disk', { namespace: 'artist', name: '甲' })
+  await click('清除筛选')
+  expect(invoke).toHaveBeenCalledWith(service + '.Search', 1, '', '')
+})
+
+it.each([
+  ['zip', '/漫画/春.zip', '/漫画', 'ZIP'],
+  ['zip', 'E:\\秋.zip', 'E:\\', 'ZIP'],
+  ['dir', '/漫画/春', '/漫画/春', '图片目录'],
+  ['merge', '/漫画/冬', '/漫画/冬', '合并目录'],
+])('本地 %s 详情可复制完整编号、查看来源和建议分组，打开 %s 的目录，无 EhViewer 提示',
+  async (source_kind, source_path, root, label) => {
+    const detail = { ...zip, source_kind, source_path }
+    await open({ Resume: { ...result, items: [detail] }, Detail: detail, Reveal: undefined })
+    const list = app.get('[aria-label="漫画列表"]')
+    expect(list.text()).toContain(source.name)
+    expect(list.text()).not.toContain('无EHV')
+    await click(zip.title)
+    const aside = app.get('aside').text()
+    for (const text of [source_path, label, source.name, '建议分组', '温室']) expect(aside).toContain(text)
+    expect(aside).not.toMatch(/EhViewer|刷新标签|导出库|原站/)
+    await click('复制编号')
+    expect(copy).toHaveBeenCalledWith(zip.gid)
+    await app.get('[aria-label="打开源目录"]').trigger('click')
+    expect(invoke).toHaveBeenCalledWith(dialogs + '.Reveal', root)
+  })
+
+const folder = { name: '温室', children: [{ name: zip.title, gid: zip.gid, status: 'organized' }] }
+
+it('按完整本地编号在树中定位，目录刷新跳过本地作品，系列预览区分特典', async () => {
+  const detected = {
+    name: '四季', target_folder: '温室', candidates: [],
+    members: [{ gid: zip.gid, chapter: '2', is_special: true, title: '番外' }],
+  }
+  await open({ Tree: [folder], DetectSeries: { token: 'series', groups: [detected], skipped: [], singles: [] } })
+  await click('目录树')
+  await app.get('[aria-label="搜索目录树"]').setValue(zip.gid)
+  const tree = app.get('[aria-label="漫画目录树"]')
+  expect(tree.text()).toContain(zip.title)
+  await tree.get('[data-folder="温室"]').trigger('click')
+  expect(app.text()).not.toContain('刷新目录标签')
+  await click('识别系列 · 本目录')
+  expect(app.get('[aria-label="系列识别预览"]').text()).toContain('SP2')
+})
+
+it('只读库的本地作品在后续页面时仍可按来源名筛选，禁止管理来源', async () => {
+  const first = { ...result, writable: false, total: 2, page_size: 1,
+    items: [{ gid: 'ehv:1', title: '旧书', status: 'pending', has_token: true }] }
+  await open({ Resume: first, SearchSource: { ...result, writable: false } })
+  const filter = app.get('[aria-label="漫画来源"]')
+  expect(filter.text()).toContain(source.name)
+  await filter.setValue('disk')
+  await flushPromises()
+  expect(app.get('tbody').text()).toContain(zip.title)
+  expect(app.get('header').text()).not.toContain('本地来源')
+})

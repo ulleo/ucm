@@ -63,6 +63,7 @@ interface DetectedMember {
   gid: string
   title: string
   chapter: string
+  is_special?: boolean
 }
 
 export interface SeriesPreview {
