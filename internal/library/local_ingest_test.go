@@ -146,7 +146,8 @@ func TestLocalPreviewMergesImagesAndKeepsRulesScoped(t *testing.T) {
 
 func TestLocalPreviewUsesComicInfoWithPerFieldFallback(t *testing.T) {
 	root := t.TempDir()
-	const description = `<ComicInfo><Gid>ehv:42</Gid><Title>原作</Title><Series>册名</Series><Volume>02</Volume><Number>3-4</Number>
+	const description = "\ufeff" + `<?xml version="1.0" encoding="utf-8"?>
+<ComicInfo><Gid>ehv:42</Gid><Title>原作</Title><Series>册名</Series><Volume>02</Volume><Number>3-4</Number>
 <Writer>甲, 乙</Writer><Penciller>甲, 丙</Penciller><Characters>丁</Characters>
 <Tags>译名(artist:甲), female:标签, 自定义</Tags><Genre>Manga, Fantasy</Genre>
 <LanguageISO>ja</LanguageISO><Notes>备注</Notes><Summary>简介</Summary><Web>https://example.org/</Web></ComicInfo>`
