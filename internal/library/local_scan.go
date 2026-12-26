@@ -56,6 +56,10 @@ func scanLocal(db sqliteReader, database, id string) (localScan, error) {
 	if err != nil {
 		return scan, err
 	}
+	// An offline drive may have hidden aliases when its rules were saved.
+	if err := checkLocalBoundaries(src, books); err != nil {
+		return scan, err
+	}
 	scan.src = src
 	scan.Warnings = inv.Warnings
 	scan.match(inv, books)

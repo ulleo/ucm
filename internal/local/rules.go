@@ -4,6 +4,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -24,13 +25,13 @@ func (src Source) SamePath(a, b string) bool {
 	return err == nil && os.SameFile(left, right)
 }
 
-type rules struct {
+type RuleIndex struct {
 	src    Source
 	byName map[string][]Rule
 }
 
-func indexRules(src Source) rules {
-	index := rules{src: src, byName: make(map[string][]Rule, len(src.Rules))}
+func IndexRules(src Source) RuleIndex {
+	index := RuleIndex{src: src, byName: make(map[string][]Rule, len(src.Rules))}
 	for _, r := range src.Rules {
 		key := strings.ToLower(r.Path)
 		index.byName[key] = append(index.byName[key], r)
@@ -38,19 +39,57 @@ func indexRules(src Source) rules {
 	return index
 }
 
-// A child-name convention applies at one level. Its resulting value can
-// still be inherited by the books beneath that child.
-func (index rules) at(parent Rule, dir string) Rule {
-	var r Rule
+func (index RuleIndex) lookup(dir string) (rule Rule, duplicate bool) {
 	for _, candidate := range index.byName[strings.ToLower(dir)] {
-		if candidate.Path == dir {
-			r = candidate
-			break
-		}
 		if index.src.SamePath(candidate.Path, dir) {
-			r = candidate
+			if rule.Path != "" {
+				return rule, true
+			}
+			rule = candidate
 		}
 	}
+	return rule, false
+}
+
+func (index RuleIndex) DuplicatePath() string {
+	for _, r := range index.src.Rules {
+		if _, duplicate := index.lookup(r.Path); duplicate {
+			return r.Path
+		}
+	}
+	return ""
+}
+
+// A merge owns all image directories below it. Even a temporarily ignored
+// book must retain its boundary when the user resumes scanning it.
+func (index RuleIndex) PreservesBoundary(rec Record) bool {
+	if rec.Kind == "zip" {
+		return true
+	}
+	for dir := rec.Path; ; dir = path.Dir(dir) {
+		r, duplicate := index.lookup(dir)
+		// Once the original moves, the volume can no longer confirm an
+		// old spelling. Recheck that alias if the directory reappears.
+		if dir == rec.Path && rec.Kind == "merge" && r.Path == "" {
+			if _, err := os.Lstat(filepath.Join(index.src.Root, filepath.FromSlash(dir))); os.IsNotExist(err) {
+				r.Merge = slices.ContainsFunc(index.byName[strings.ToLower(dir)], func(candidate Rule) bool {
+					return candidate.Merge && strings.EqualFold(candidate.Path, dir)
+				})
+			}
+		}
+		if duplicate || r.Merge != (dir == rec.Path && rec.Kind == "merge") {
+			return false
+		}
+		if dir == path.Dir(dir) {
+			return true
+		}
+	}
+}
+
+// A child-name convention applies at one level. Its resulting value can
+// still be inherited by the books beneath that child.
+func (index RuleIndex) at(parent Rule, dir string) Rule {
+	r, _ := index.lookup(dir)
 	name := path.Base(dir)
 	switch parent.Children {
 	case "artist":
@@ -80,7 +119,7 @@ func (index rules) at(parent Rule, dir string) Rule {
 	return r
 }
 
-func (index rules) resolve(dir string) Rule {
+func (index RuleIndex) resolve(dir string) Rule {
 	r := index.at(Rule{}, ".")
 	if dir == "." {
 		return r
@@ -102,6 +141,6 @@ func Covers(src Source, rel, kind string) bool {
 	if kind == "zip" {
 		rel = path.Dir(rel)
 	}
-	mode := indexRules(src).resolve(rel).Mode
+	mode := IndexRules(src).resolve(rel).Mode
 	return mode != "ignore" && (kind == "zip" && mode != "images" || kind != "zip" && mode != "zip")
 }
