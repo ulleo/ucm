@@ -85,7 +85,7 @@ func (j *packJob) verifyLocalOutput() error {
 	if digest != j.digest {
 		return errors.New("本地 CBZ 写入结果与预期页序或内容不一致。")
 	}
-	if j.local.record.SourceID != "" && hash != j.local.record.Hash {
+	if j.local.record.Hash != "" && hash != j.local.record.Hash {
 		return errors.New("旧 CBZ 与已确认的新版图片不一致，请接回新版原件后重打。")
 	}
 	prior := j.old
