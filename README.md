@@ -229,7 +229,7 @@ ucm 沿用原名 EHV Organizer 的设置和日志目录。升级后无需移动�
 
 项目使用 Go、Wails 3、Vue 3、TypeScript 和 Tailwind CSS。[应用入口](main.go)注册 Wails 服务，[前端](frontend/src/)通过 [bridge.ts](frontend/src/bridge.ts) 调用 [Go 业务代码](internal/)。依赖在仓库根目录管理。
 
-在仓库根目录运行 `npm ci` 安装依赖。`npm run dev` 会构建前端并启动应用。Go 编译时会嵌入 `frontend/dist/`，因此首次编译或修改界面后，要先构建前端。
+在仓库根目录运行 `npm ci` 安装依赖。`npm run dev` 会构建前端并启动应用。Go 编译时会嵌入 `frontend/dist/`，因此首次编译或修改界面后，要先构建前端。`npm test` 需要 Git 命令行工具，版本测试会在临时目录创建独立仓库。
 
 ```sh
 npm test
