@@ -18,14 +18,12 @@ ucm 可以将本地图片目录、ZIP 和 EhViewer 下载的漫画放在同一�
 
 ## 下载与安装
 
-**[ucm 0.1.0 预览版 2](https://github.com/ulleo/ucm/releases/tag/v0.1.0-preview.2)** · [SHA-256 校验值](https://github.com/ulleo/ucm/releases/download/v0.1.0-preview.2/SHA256SUMS.txt)
-
-预览版 2 尚未包含本地目录导入。要导入图片目录或 ZIP，请从当前源码[本地构建](#本地构建与启动)。
+在 **[GitHub 发布页](https://github.com/ulleo/ucm/releases)** 选择版本，展开 Assets 下载对应平台的安装包。可用同一版本的 `SHA256SUMS.txt` 核对文件。标有 Pre-release 的是预览版。
 
 | 平台 | 下载 | 安装方式 |
 | --- | --- | --- |
-| macOS 13 及以上，Apple 芯片或 Intel | [通用 DMG](https://github.com/ulleo/ucm/releases/download/v0.1.0-preview.2/ucm-v0.1.0-preview.2-macOS-universal.dmg) | 打开镜像，将 `ucm.app` 拖入「应用程序」。 |
-| Windows x64 | [ZIP 压缩包](https://github.com/ulleo/ucm/releases/download/v0.1.0-preview.2/ucm-v0.1.0-preview.2-windows-x64.zip) | 解压后运行 `ucm.exe`，需要 WebView2。 |
+| macOS 13 及以上，Apple 芯片或 Intel | `ucm-v…-macOS-universal.dmg` | 打开镜像，将 `ucm.app` 拖入「应用程序」。 |
+| Windows x64 | `ucm-v…-windows-x64.zip` | 解压后运行 `ucm.exe`，需要 WebView2。 |
 
 macOS 预览版使用临时签名，未经 Apple 公证。Windows 预览版未签名。系统可能提示无法验证开发者或阻止启动。
 
@@ -242,7 +240,15 @@ go vet ./...
 
 [双平台工作流](.github/workflows/desktop.yml)在 macOS 和 Windows 上分别构建应用，验证两次启动、恢复工作库和正常退出。常规测试只使用隔离的合成数据，不启动应用。
 
-手动运行 Desktop 工作流时，macOS 会先合并 Apple 芯片和 Intel 两种架构，再执行启动验收。验收通过后，工作流上传通用 DMG 和 Windows x64 ZIP，产物名称包含构建提交号。
+### 版本与发布
+
+在「设置」底部或启动日志的 `app_start.data.version` 查看完整版本。本地开发、分支和 PR 构建显示 `dev-<7 位提交号>`，有未提交改动时追加 `-dirty`，缺少 Git 信息时显示 `dev`。npm 项目版本固定为 `0.0.0-dev`。
+
+手动运行 Desktop 工作流可以获取开发版安装包。macOS 会先合并 Apple 芯片和 Intel 两种架构，再执行启动验收。验收通过后，工作流上传通用 DMG 和 Windows x64 ZIP，产物名称包含构建提交号。
+
+发布时，给已合入 `main` 且通过检查的提交打上新标签并推送。使用 `vX.Y.Z-preview.N` 发布预览版，使用 `vX.Y.Z` 发布正式版。应用显示去掉开头 `v` 的版本号。三个版本段均为 0 至 65535 的整数，预览序号为 1 至 9998，各段都不带前导零。
+
+只有推送新版本标签才会自动发布。两个平台都通过构建和验收后，Desktop 会核对标签仍指向本次构建的提交，并确认该提交已合入 `main`，再将两个安装包及 `SHA256SUMS.txt` 上传到 GitHub 发布页。
 
 <details>
 <summary>在本地验证应用启动和工作库恢复</summary>
@@ -251,7 +257,7 @@ go vet ./...
 
 先退出正在运行的应用，执行 `npm run package`。在 macOS 上运行 `EHV_TEST_LAUNCH=1 go test -count=1 ./acceptance`。在 Windows PowerShell 中可运行 `cmd.exe /c "set EHV_TEST_LAUNCH=1&& go test -count=1 ./acceptance"`，变量只对这次命令生效。
 
-[启动测试](acceptance/launch_test.go)在导入后及整理后各启动一次构建好的应用，检查每次至少运行 10 秒、界面成功调用 `Resume` 并正常退出。macOS 还会核对签名和最低系统版本，Windows 会核对本进程的可见主窗口。
+[启动测试](acceptance/launch_test.go)在导入后及整理后各启动一次构建好的应用，检查每次至少运行 10 秒、界面成功调用 `Resume` 并正常退出，同时核对启动日志和系统版本字段。macOS 还会核对签名和最低系统版本，Windows 会核对本进程的可见主窗口。
 
 </details>
 

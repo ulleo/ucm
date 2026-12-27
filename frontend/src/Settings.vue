@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { configure, currentNetwork, currentPaths, preview, reveal, revealLogs, selectPath, syncTags, type NetworkSettings, type Paths, type Setup, type TagSyncResult } from './settings'
+import { appVersion, configure, currentNetwork, currentPaths, preview, reveal, revealLogs, selectPath, syncTags, type NetworkSettings, type Paths, type Setup, type TagSyncResult } from './settings'
 import UiIcon from './UiIcon.vue'
 import type { Page } from './library'
 
@@ -83,10 +83,13 @@ function change(mode: Setup['mode']) {
 }
 
 const dialog = ref<HTMLDialogElement>()
+const version = ref('…')
 onBeforeUnmount(() => dialog.value?.close())
-onMounted(() => {
+onMounted(async () => {
   dialog.value?.showModal()
   if (current.value) loadPaths()
+  try { version.value = await appVersion() }
+  catch { version.value = '未知' }
 })
 
 function loadPaths() {
@@ -263,8 +266,9 @@ function submit() {
           <input v-model="discardDrafts" type="checkbox" class="accent-teal-700" :disabled="busy" required>
           有 {{ draftCount }} 本漫画的编辑尚未保存，切换工作库后会丢失。我确认放弃这些编辑。
         </label>
+        <span class="self-center text-xs text-slate-600">版本 {{ version }}</span>
         <button type="button" class="mr-auto text-slate-600 hover:text-teal-700" :disabled="busy"
-                title="日志仅保存在本机，记录操作名称、结果和耗时，不记录搜索词、路径、标题或凭据。" @click="run(revealLogs)">打开日志目录</button>
+                title="日志仅保存在本机，记录版本、操作名称、结果和耗时，不记录搜索词、路径、标题或凭据。" @click="run(revealLogs)">打开日志目录</button>
         <button v-if="writable && !current" type="button" class="secondary" :disabled="busy" @click="change('save')">返回设置</button>
         <button v-else type="button" class="secondary" :disabled="busy" @click="emit('cancel')">取消</button>
         <button type="submit" class="primary" :disabled="busy || !canSubmit">{{ busy && !syncing ? '处理中…' : submitLabel }}</button>

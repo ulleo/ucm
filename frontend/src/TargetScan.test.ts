@@ -1,7 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 import App from './App.vue'
-import { service } from './bridge'
+import { dialogs, service } from './bridge'
 import './test/dialog'
 
 const { invoke, subscribe } = vi.hoisted(() => ({ invoke: vi.fn(), subscribe: vi.fn() }))
@@ -65,6 +65,7 @@ it.each(['关闭', '从 CBZ 恢复'])('仅在保存成功且书库变更后提�
       case service + '.Resume':
       case service + '.Search': return page
       case service + '.Settings': return { database: '/sample/work.db', kavita_library: '/sample/library' }
+      case dialogs + '.AppVersion': return 'dev'
       case service + '.Configure': return configure()
       case service + '.StartTargetScan': return 'T'
       case service + '.TaskProgress': return id ? runningScan : { task_id: '' }
@@ -228,6 +229,7 @@ it('连续更改再清空目标目录会移除旧提醒，等待路径期间也�
       case service + '.Resume':
       case service + '.Search': return page
       case service + '.Settings': await wait; return { ...saved }
+      case dialogs + '.AppVersion': return 'dev'
       case service + '.Configure':
         saved = { ...req.paths }
         return { ...page, library_changed: !!saved.kavita_library }

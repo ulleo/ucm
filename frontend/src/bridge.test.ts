@@ -2,7 +2,7 @@ import { shallowMount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { dialogs, enableActionLogging, service } from './bridge'
 import { openLibrary, saveManga, searchByTag, searchManga } from './library'
-import { configure, selectPath, syncTags, type Setup } from './settings'
+import { appVersion, configure, selectPath, syncTags, type Setup } from './settings'
 import { startDeepScan, startScan, taskProgress } from './taskApi'
 import { updateSeries } from './series'
 import LibraryBrowser from './LibraryBrowser.vue'
@@ -51,6 +51,12 @@ it('点标签仅发送分类和原名作为匹配条件，操作记录不含标�
   await searchByTag(2, tag, 'packed')
   expect(invoke.mock.calls).toEqual([[service + '.SearchByTag', 2, { namespace: 'artist', name: 'alpha' }, 'packed']])
   expect(log.mock.calls).toEqual([['SearchByTag', 'ok', expect.any(Number)]])
+})
+
+it('通过桌面接口直接获取版本，无需提供工作库信息', async () => {
+  invoke.mockResolvedValueOnce('0.2.0-preview.3')
+  expect(await appVersion()).toBe('0.2.0-preview.3')
+  expect(invoke.mock.calls).toEqual([[dialogs + '.AppVersion']])
 })
 
 it('离线扫描和深度校验分别调用对应的无参数任务入口', async () => {

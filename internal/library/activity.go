@@ -19,15 +19,47 @@ func EnableDiagnostics(s *Service) {
 	s.activity = &activityLog{session: rand.Text(), limit: 4 << 20}
 }
 
-func buildID() string {
+// Desktop packaging injects the display version with -ldflags -X.
+var appVersion string
+
+func appBuild() (build, version string) {
 	if info, ok := debug.ReadBuildInfo(); ok {
-		for _, setting := range info.Settings {
-			if setting.Key == "vcs.revision" && len(setting.Value) >= 12 {
-				return setting.Value[:12]
-			}
+		return buildVersions(appVersion, info.Settings)
+	}
+	return buildVersions(appVersion, nil)
+}
+
+func buildVersions(injected string, settings []debug.BuildSetting) (build, version string) {
+	var revision string
+	var modified bool
+	for _, setting := range settings {
+		switch setting.Key {
+		case "vcs.revision":
+			revision = setting.Value
+		case "vcs.modified":
+			modified = setting.Value == "true"
 		}
 	}
-	return "dev"
+	build = "dev"
+	if len(revision) >= 12 {
+		build = revision[:12]
+	}
+	if injected != "" {
+		return build, injected
+	}
+	if len(revision) < 7 {
+		return build, "dev"
+	}
+	version = "dev-" + revision[:7]
+	if modified {
+		version += "-dirty"
+	}
+	return build, version
+}
+
+func (*Dialogs) AppVersion() string {
+	_, version := appBuild()
+	return version
 }
 
 // Do not pass call arguments, return values, arbitrary error strings or the
@@ -74,7 +106,8 @@ func (s *Service) logPackMetrics(metrics packMetrics) {
 }
 
 func (l *activityLog) launch() {
-	l.write("app_start", map[string]any{"os": runtime.GOOS, "arch": runtime.GOARCH, "build": buildID()})
+	build, version := appBuild()
+	l.write("app_start", map[string]any{"os": runtime.GOOS, "arch": runtime.GOARCH, "build": build, "version": version})
 }
 
 // Capture milestones, never Progress.Message or Result.Errors/Warnings. All

@@ -9,7 +9,7 @@ const api = vi.hoisted(() => ({
   startScan: vi.fn(), startDeepScan: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
   getSeries: vi.fn(), saveManga: vi.fn(), packManga: vi.fn(), setTagManual: vi.fn(), setChapter: vi.fn(),
 }))
-vi.mock('./settings', () => api)
+vi.mock('./settings', () => ({ ...api, appVersion: async () => 'dev' }))
 vi.mock('./library', () => api)
 vi.mock('./local', () => ({ localSources: async () => [], pendingLocalPreview: async () => null }))
 vi.mock('./taskApi', () => api)

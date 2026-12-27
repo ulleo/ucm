@@ -15,9 +15,9 @@ import (
 
 func launchDesktop(t *testing.T, home string) {
 	t.Helper()
-	build, err := filepath.Abs("../build")
+	binary, err := filepath.Abs(desktopExecutable(t))
 	check(t, err)
-	app := exec.Command(desktopExecutable(t, build))
+	app := exec.Command(binary)
 	app.Dir = home
 	app.Env = append(app.Environ(), "CFFIXED_USER_HOME="+home, "TMPDIR="+home,
 		"WEBVIEW2_USER_DATA_FOLDER="+filepath.Join(home, "webview"))
@@ -72,14 +72,22 @@ func checkLaunches(t *testing.T, home string) {
 	check(t, err)
 	defer log.Close()
 	starts, resumes := map[string]bool{}, map[string]bool{}
+	version := os.Getenv("UCM_EXPECT_VERSION")
 	lines := bufio.NewScanner(log)
 	for lines.Scan() {
 		var entry struct {
 			Session, Event string
-			Data           struct{ Name, Outcome string }
+			Data           struct{ Name, Outcome, Version string }
 		}
 		check(t, json.Unmarshal(lines.Bytes(), &entry))
 		if entry.Event == "app_start" {
+			if entry.Data.Version == "" {
+				t.Fatal("app_start 缺少版本")
+			}
+			if version != "" && entry.Data.Version != version {
+				t.Fatalf("app_start 版本为 %q，应为 %q", entry.Data.Version, version)
+			}
+			version = entry.Data.Version
 			starts[entry.Session] = true
 		}
 		if entry.Event == "action" && entry.Data.Name == "Resume" && entry.Data.Outcome == "ok" {
@@ -90,4 +98,17 @@ func checkLaunches(t *testing.T, home string) {
 	if len(starts) != 2 || starts[""] || !maps.Equal(starts, resumes) {
 		t.Fatalf("两次启动都应由 WebView 成功调用 Resume，启动 %d 个会话，恢复 %d 个会话", len(starts), len(resumes))
 	}
+	if regexp.MustCompile(`^dev(-[0-9a-f]{7}(-dirty)?)?$`).MatchString(version) {
+		checkPackageVersion(t, version, "0.0.0", "1")
+		return
+	}
+	release := regexp.MustCompile(`^(\d+\.\d+\.\d+)(?:-preview\.([1-9]\d*))?$`).FindStringSubmatch(version)
+	if release == nil {
+		t.Fatalf("app_start 版本格式错误 %q", version)
+	}
+	build := release[2]
+	if build == "" {
+		build = "9999"
+	}
+	checkPackageVersion(t, version, release[1], build)
 }
