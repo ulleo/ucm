@@ -32,18 +32,20 @@ type localScanInput struct {
 	books    []localBook
 }
 
+type localInventoryReader func(local.Source, func(int, int, string)) (local.Inventory, error)
+
 func (s *Service) PreviewLocal(id string) (LocalPreview, error) {
-	return s.previewLocal(id, func(int, int, string) {})
+	return s.previewLocal(id, func(int, int, string) {}, local.ScanWithProgress)
 }
 
-func (s *Service) previewLocal(id string, report tasks.Report) (LocalPreview, error) {
+func (s *Service) previewLocal(id string, report tasks.Report, read localInventoryReader) (LocalPreview, error) {
 	input, err := readSnapshot(s, func(db sqliteReader) (localScanInput, error) {
 		return readLocalScanInput(db, s.path, id, report)
 	})
 	if err != nil {
 		return LocalPreview{}, err
 	}
-	return scanLocal(input, "扫描", report)
+	return scanLocal(input, "扫描", report, read)
 }
 
 func readLocalScanInput(db sqliteReader, database, id string, report tasks.Report) (localScanInput, error) {
@@ -59,7 +61,7 @@ func readLocalScanInput(db sqliteReader, database, id string, report tasks.Repor
 	return localScanInput{database: database, src: src, books: books}, err
 }
 
-func scanLocal(input localScanInput, stage string, report tasks.Report) (LocalPreview, error) {
+func scanLocal(input localScanInput, stage string, report tasks.Report, read localInventoryReader) (LocalPreview, error) {
 	var scan LocalPreview
 	src, books := input.src, input.books
 	root, err := os.Stat(src.Root)
@@ -67,7 +69,7 @@ func scanLocal(input localScanInput, stage string, report tasks.Report) (LocalPr
 		return scan, err
 	}
 	prefix := src.Name + " · " + stage + " · "
-	inv, err := local.ScanWithProgress(src, func(current, total int, message string) {
+	inv, err := read(src, func(current, total int, message string) {
 		report(current, total, prefix+message)
 	})
 	if err != nil {

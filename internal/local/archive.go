@@ -2,8 +2,8 @@ package local
 
 import (
 	"archive/zip"
+	"crypto/sha256"
 	"errors"
-	"io"
 	"strings"
 
 	"github.com/ulleo/ucm/internal/cbz"
@@ -36,13 +36,19 @@ func CheckArchive(z *zip.Reader) error {
 // book may reconnect to the same pages under different filenames.
 func Fingerprints(z *zip.Reader) (hash, payload string, err error) {
 	var content, files cbz.Payload
+	page := sha256.New()
+	var digest [sha256.Size]byte
 	for _, entry := range z.File {
 		if entry.Name == "ComicInfo.xml" {
 			continue
 		}
-		if err = cbz.CopyVerifiedEntry(io.MultiWriter(content.Entry(""), files.Entry(entry.Name)), entry); err != nil {
+		page.Reset()
+		if err = cbz.CopyVerifiedEntry(page, entry); err != nil {
 			return "", "", err
 		}
+		page.Sum(digest[:0])
+		content.AddDigest("", digest)
+		files.AddDigest(entry.Name, digest)
 	}
 	return content.Fingerprint(), files.Fingerprint(), nil
 }

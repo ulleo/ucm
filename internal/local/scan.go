@@ -13,11 +13,12 @@ import (
 )
 
 type scanner struct {
-	root     *os.Root
-	selected bool
-	out      *zip.Writer
-	rules    RuleIndex
-	progress scanProgress
+	root        *os.Root
+	selected    bool
+	out         *zip.Writer
+	rules       RuleIndex
+	progress    scanProgress
+	save, reuse *PreviewCache
 	Inventory
 }
 
@@ -28,12 +29,18 @@ func Scan(src Source) (Inventory, error) {
 // ScanWithProgress reports completed root-level units, not a percentage of
 // books or bytes. The total comes from the root listing already used by walk.
 func ScanWithProgress(src Source, report func(current, total int, message string)) (Inventory, error) {
+	var s scanner
+	return s.scan(src, report)
+}
+
+func (s *scanner) scan(src Source, report func(int, int, string)) (Inventory, error) {
 	root, err := os.OpenRoot(src.Root)
 	if err != nil {
 		return Inventory{}, err
 	}
 	defer root.Close()
-	s := scanner{root: root, rules: IndexRules(src)}
+	s.root, s.rules = root, IndexRules(src)
+	s.bindCache(src)
 	s.progress.report = report
 	_, err = s.walk(".", s.rules.at(Rule{}, "."), nil)
 	slices.SortFunc(s.Items, func(a, b Item) int { return strings.Compare(a.Path, b.Path) })
@@ -148,8 +155,8 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 		if r.Merge {
 			kind = "merge"
 		}
-		item, err := s.book(dir, kind, book.pages, metadata, r)
-		if err != nil {
+		item := s.describe(dir, kind, book.pages, metadata, r)
+		if err := s.fingerprint(&item, book.pages); err != nil {
 			s.gap(Gap{Path: dir}, err)
 		} else {
 			item.Mixed = book.mixed || (!r.Merge && childImages)

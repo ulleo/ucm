@@ -26,24 +26,40 @@ type Payload struct {
 	entries, current hash.Hash
 }
 
-func (p *Payload) Entry(name string) io.Writer {
+func (p *Payload) begin(name string) {
 	if p.entries == nil {
 		p.entries = sha256.New()
-		p.current = sha256.New()
-	} else {
+	} else if p.current != nil {
 		p.entries.Write(p.current.Sum(nil))
 		p.current.Reset()
 	}
 	key := sha256.Sum256([]byte(name))
 	p.entries.Write(key[:])
+}
+
+// Entry accepts content until the next Entry, AddDigest or Fingerprint.
+func (p *Payload) Entry(name string) io.Writer {
+	p.begin(name)
+	if p.current == nil {
+		p.current = sha256.New()
+	}
 	return p.current
 }
 
+// AddDigest appends a file whose SHA-256 content digest is already known.
+func (p *Payload) AddDigest(name string, digest [sha256.Size]byte) {
+	p.begin(name)
+	p.entries.Write(digest[:])
+	p.current = nil
+}
+
 func (p *Payload) Fingerprint() string {
-	if p.current == nil {
+	if p.entries == nil {
 		return ""
 	}
-	p.entries.Write(p.current.Sum(nil))
+	if p.current != nil {
+		p.entries.Write(p.current.Sum(nil))
+	}
 	result := hex.EncodeToString(p.entries.Sum(nil))
 	*p = Payload{}
 	return result

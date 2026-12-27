@@ -22,19 +22,20 @@ type LocalChoice struct {
 
 func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 	return WithWritable(s, func(db *sql.DB, p Paths) error {
-		_, err := s.applyLocal(db, p, id, token, choices, func(int, int, string) {})
+		_, err := s.applyLocal(db, p, id, token, choices, nil, func(int, int, string) {})
 		return err
 	})
 }
 
-func (s *Service) applyLocal(db *sql.DB, p Paths, id, token string, choices []LocalChoice, report tasks.Report) (tasks.Result, error) {
+func (s *Service) applyLocal(db *sql.DB, p Paths, id, token string, choices []LocalChoice, saved *localPreviewTask, report tasks.Report) (tasks.Result, error) {
 	var result tasks.Result
 	err := inTransaction(db, func(tx *sql.Tx) error {
 		input, err := readLocalScanInput(tx, p.Database, id, report)
 		if err != nil {
 			return err
 		}
-		scan, err := scanLocal(input, "复核", report)
+		cache := saved.cacheFor(input, token, choices)
+		scan, err := scanLocal(input, "复核", report, cache.Recheck)
 		if err != nil {
 			return err
 		}
