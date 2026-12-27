@@ -1,16 +1,17 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import App from './App.vue'
 import './test/dialog'
 
 const api = vi.hoisted(() => ({
   resume: vi.fn(), currentPaths: vi.fn(), configure: vi.fn(), getDetail: vi.fn(), searchManga: vi.fn(),
-  loadTree: vi.fn(), startBatchPack: vi.fn(), startPackAll: vi.fn(),
+  openLibrary: vi.fn(), loadTree: vi.fn(), startBatchPack: vi.fn(), startPackAll: vi.fn(),
   startScan: vi.fn(), startDeepScan: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
   getSeries: vi.fn(), saveManga: vi.fn(), packManga: vi.fn(), setTagManual: vi.fn(), setChapter: vi.fn(),
 }))
 vi.mock('./settings', () => api)
 vi.mock('./library', () => api)
+vi.mock('./local', () => ({ localSources: async () => [], pendingLocalPreview: async () => null }))
 vi.mock('./taskApi', () => api)
 vi.mock('./series', () => api)
 
@@ -40,14 +41,26 @@ const completed = {
   task_id: 'A', phase: 'scanning', status: 'completed',
   result: { total: 2, new: 1, updated: 1, stale_packed: 0, restored_packed: 0, removed: 0, warnings: ['一条扫描提示'] },
 }
-function button(app: VueWrapper, label: string) {
-  const button = app.findAll('button').find(b => b.text().includes(label))
+function button(app: Pick<VueWrapper, 'findAll'>, label: string) {
+  const buttons = app.findAll('button')
+  const button = buttons.find(b => b.text() === label) ?? buttons.find(b => b.text().includes(label))
   expect(button, label).toBeDefined()
   return button!
 }
-async function click(app: VueWrapper, label: string) {
+async function click(app: Pick<VueWrapper, 'findAll'>, label: string) {
   await button(app, label).trigger('click')
   await flushPromises()
+}
+
+async function scanEhViewer(app: VueWrapper) {
+  const attempts = api.startScan.mock.calls.length
+  await click(app.get('header'), '漫画来源')
+  const source = app.get('dialog[open] [aria-label="EhViewer"]')
+  expect(source.text()).toContain('/sample/downloads')
+  expect(api.startScan).toHaveBeenCalledTimes(attempts)
+  await click(source, '扫描 EhViewer')
+  expect(api.startScan).toHaveBeenCalledTimes(attempts + 1)
+  expect(app.find('dialog[open]').exists()).toBe(false)
 }
 
 async function expectEditPaused(app: VueWrapper) {
@@ -55,6 +68,10 @@ async function expectEditPaused(app: VueWrapper) {
   await click(app, '编辑')
   expect(app.find('aside textarea').exists()).toBe(false)
 }
+
+beforeEach(() => {
+  api.currentPaths.mockResolvedValue({ database: '/sample/work.db', ehviewer_download: '/sample/downloads', kavita_library: '/sample/library' })
+})
 
 afterEach(() => { listeners.clear(); vi.resetAllMocks(); vi.useRealTimers() })
 
@@ -119,16 +136,16 @@ it('扫描中可筛选、搜索并打开详情，禁止写入和切库，完成�
   await click(app, '编辑')
   await app.get('[aria-label="备注"]').setValue('保留草稿')
   await app.get('[aria-label="四季章节"]').setValue('2-3')
-  await click(app, '离线扫描')
+  await scanEhViewer(app)
   expect(app.get('header').text()).toContain('暂停写入')
-  expect(app.get('[aria-label="后台任务"]').text()).toContain('离线扫描')
+  expect(app.get('[aria-label="后台任务"]').text()).toContain('扫描 EhViewer')
   await click(app, '待整理')
   await app.get('[aria-label="搜索标题"]').setValue('建档')
   await app.get('form[role=search]').trigger('submit')
   await flushPromises()
   expect(api.searchManga).toHaveBeenLastCalledWith(1, '建档', 'pending')
   await click(app, manga.title)
-  for (const label of ['离线扫描', '深度校验', '补全标签', '全库打包', '设置', '只读打开', '自动整理', '打包入库', '刷新标签', '保存修改', '手动', '更新章节', '退出系列']) {
+  for (const label of ['漫画来源', '更多工具', '从 CBZ 恢复', '深度校验', '补全标签', '全库打包', '设置', '只读打开', '自动整理', '打包入库', '刷新标签', '保存修改', '手动', '更新章节', '退出系列']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
   await app.get('[aria-label="四季章节"]').trigger('keydown', { key: 'Enter' })
@@ -142,13 +159,13 @@ it('扫描中可筛选、搜索并打开详情，禁止写入和切库，完成�
   expect(app.get('aside h2').text()).toBe('扫描后的标题')
   expect(app.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('保留草稿')
   expect(app.get<HTMLInputElement>('[aria-label="四季章节"]').element.value).toBe('2-3')
-  for (const label of ['设置', '打包入库', '保存修改', '手动', '更新章节']) {
+  for (const label of ['漫画来源', '更多工具', '设置', '打包入库', '保存修改', '手动', '更新章节']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(false)
   }
   app.unmount()
 })
 
-it('深度校验需单独确认，校验中可浏览，结果区分扫描和待重打数，下次离线扫描仍直接启动', async () => {
+it('深度校验需单独确认，校验中可浏览，结果区分扫描和待重打数，下次扫描 EhViewer 仍直接启动', async () => {
   const deep = { task_id: 'D', phase: 'deep_scanning' }
   api.resume.mockResolvedValue(page)
   api.getDetail.mockResolvedValue(manga)
@@ -166,7 +183,7 @@ it('深度校验需单独确认，校验中可浏览，结果区分扫描和待�
   await click(app, '深度校验')
   expect(button(app, '更多工具').attributes('aria-expanded')).toBe('false')
   const dialog = app.get('dialog[open]')
-  for (const text of ['离线扫描', '逐页校验', 'CRC', '耗时较长', '待重打', '不会修改']) {
+  for (const text of ['EhViewer', '未登记 CBZ', '逐页校验', 'CRC', '耗时较长', '待重打', '不会修改']) {
     expect(dialog.text()).toContain(text)
   }
   await click(app, '取消')
@@ -185,22 +202,22 @@ it('深度校验需单独确认，校验中可浏览，结果区分扫描和待�
   await click(app, manga.title)
   expect(app.get('aside h2').text()).toBe(manga.title)
   await expectEditPaused(app)
-  for (const label of ['离线扫描', '深度校验', '只读打开']) {
+  for (const label of ['漫画来源', '更多工具', '深度校验', '只读打开']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
   push({ ...deep, status: 'completed', result: {
     ...completed.result, total: 0, new: 0, updated: 0, verified: 2, stale_packed: 1, warnings: ['ehv:1 图片损坏'],
   } })
   await flushPromises()
-  expect(bar.text()).toContain('深度校验完成 · CBZ 校验通过 2 本 · 扫描 0 本')
+  expect(bar.text()).toContain('深度校验完成 · CBZ 校验通过 2 本 · 扫描 EhViewer 0 本')
   expect(bar.text()).toContain('待重打 1')
   expect(button(app, '编辑').element.matches(':disabled')).toBe(false)
   expect(bar.get('details').text()).toContain('ehv:1 图片损坏')
-  await click(app, '离线扫描')
+  await scanEhViewer(app)
   expect(api.startScan).toHaveBeenCalledTimes(1)
   expect(api.startDeepScan).toHaveBeenCalledTimes(1)
   const summary = app.get('[aria-label="后台任务"]').text()
-  expect(summary).toContain('扫描 2 本')
+  expect(summary).toContain('扫描 EhViewer 2 本')
   expect(summary).not.toContain('CBZ 校验通过')
   app.unmount()
 })
@@ -225,7 +242,7 @@ it('重开后等待任务进度时可浏览，确认没有运行中任务后恢�
   await flushPromises()
   await click(app, manga.title)
   await expectEditPaused(app)
-  for (const label of ['打包入库', '离线扫描', '深度校验', '只读打开', '设置']) {
+  for (const label of ['打包入库', '漫画来源', '更多工具', '深度校验', '只读打开', '设置']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
   finish({ task_id: '' })
@@ -238,19 +255,21 @@ it('重开后等待任务进度时可浏览，确认没有运行中任务后恢�
 it('启动时合并提前到达的推送，忽略过期进度，持续有新进度时不补查', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const running = { task_id: 'A', phase: 'scanning', status: 'running', current: 1, total: 5, seq: 1 }
+  let started!: (id: string) => void
   api.resume.mockResolvedValue(page)
-  api.startScan.mockImplementationOnce(async () => {
-    push({ ...running, seq: 3, current: 3 })
-    push({ ...running, seq: 2, current: 2 })
-    return 'A'
-  })
+  api.startScan.mockReturnValueOnce(new Promise(resolve => { started = resolve }))
   api.taskProgress.mockResolvedValueOnce({ task_id: '' }).mockResolvedValueOnce(running)
     .mockResolvedValueOnce({ ...completed, seq: 6 })
   api.taskSeen.mockResolvedValue(true)
   api.searchManga.mockResolvedValue(page)
   const app = mount(App)
   await flushPromises()
-  await click(app, '离线扫描')
+  await scanEhViewer(app)
+  expect(button(app, '漫画来源').element.matches(':disabled')).toBe(true)
+  push({ ...running, seq: 3, current: 3 })
+  push({ ...running, seq: 2, current: 2 })
+  started('A')
+  await flushPromises()
   expect(app.text()).toContain('3 / 5')
   await vi.advanceTimersByTimeAsync(4000)
   push({ ...running, seq: 4, current: 4 })
@@ -302,14 +321,14 @@ it('启动接口返回前已经完成，拿到编号就显示结果，无需等�
   api.searchManga.mockResolvedValue(page)
   const app = mount(App)
   await flushPromises()
-  await click(app, '离线扫描')
+  await scanEhViewer(app)
   expect(api.taskProgress.mock.calls).toEqual([[''], ['A']])
   expect(app.text()).toContain('一条扫描提示')
   finish({ ...completed, seq: 2, status: 'running' })
   await flushPromises()
   expect(api.taskSeen.mock.calls).toEqual([['A']])
   expect(api.searchManga).toHaveBeenCalledTimes(1)
-  expect(button(app, '离线扫描').attributes('disabled')).toBeUndefined()
+  expect(button(app, '漫画来源').attributes('disabled')).toBeUndefined()
   app.unmount()
 })
 
@@ -365,7 +384,7 @@ it.each([true, false])('单本打包中搜索并查看另一本，保持禁写�
   await flushPromises()
   await click(app, second.title)
   expect(app.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('第二本草稿')
-  for (const label of ['打包入库', '保存修改', '离线扫描', '深度校验', '全库打包', '设置', '只读打开']) {
+  for (const label of ['打包入库', '保存修改', '漫画来源', '更多工具', '深度校验', '全库打包', '设置', '只读打开']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
   await click(app, '打包入库')
@@ -439,7 +458,7 @@ it('首条进度即完成时只提示一次，刷新名单与打开的详情并�
   await click(app, '按目录建档')
   await click(app, '编辑')
   await app.get('textarea[aria-label="备注"]').setValue('编辑中')
-  await click(app, '离线扫描')
+  await scanEhViewer(app)
   expect(app.text()).toContain('一条扫描提示')
   expect(app.text()).toContain('新增 1')
   expect(app.text()).not.toContain('来源冲突')
@@ -495,14 +514,14 @@ it('重开窗口后追踪原任务，忽略其他 ID 并显示实际失败原因
   const app = mount(App)
   await flushPromises()
   expect(app.text()).toContain('核对 CBZ')
-  const button = app.findAll('button').find(b => b.text().includes('离线扫描'))!
-  expect(button.attributes('disabled')).toBeDefined()
+  const sources = button(app, '漫画来源')
+  expect(sources.attributes('disabled')).toBeDefined()
   push({ ...completed, task_id: 'B' })
   push({ ...completed, status: 'failed', result: null, message: '提交失败' })
   await flushPromises()
-  expect(app.text()).toContain('提交失败')
+  expect(app.get('[aria-label="后台任务"] [role=alert]').text()).toContain('扫描 EhViewer 失败 · 提交失败')
   expect(app.text()).not.toContain('一条扫描提示')
-  expect(button.attributes('disabled')).toBeUndefined()
+  expect(sources.attributes('disabled')).toBeUndefined()
   app.unmount()
 })
 
@@ -518,11 +537,11 @@ it('拒绝启动与任务过期后都能再次扫描，迟到的旧结果不覆�
   api.startScan.mockRejectedValueOnce(new Error('工作库正忙')).mockResolvedValueOnce('B').mockResolvedValueOnce('C')
   const app = mount(App)
   await flushPromises()
-  await click(app, '离线扫描')
+  await scanEhViewer(app)
   expect(app.text()).toContain('工作库正忙')
-  await click(app, '离线扫描')
+  await scanEhViewer(app)
   expect(app.text()).toContain('任务已过期')
-  await click(app, '离线扫描')
+  await scanEhViewer(app)
   resolve(true)
   await flushPromises()
   expect(app.text()).toContain('导出库损坏')
@@ -678,6 +697,39 @@ it('工作库恢复完成后再读取该库的未读任务', async () => {
   app.unmount()
 })
 
+it('只读打开前先确认其他作品的未保存草稿，取消后保留编辑，确认才切换工作库', async () => {
+  const second = { ...manga, gid: 'ehv:2', title: '第二本' }
+  api.resume.mockResolvedValue({ ...page, items: [manga, second], total: 2 })
+  api.taskProgress.mockResolvedValue({ task_id: '' })
+  api.getDetail.mockImplementation(async gid => gid === manga.gid ? manga : second)
+  api.openLibrary.mockResolvedValue({ ...page, name: '旧版.db', writable: false })
+  const app = mount(App)
+  await flushPromises()
+  await click(app, manga.title)
+  await click(app, '编辑')
+  await app.get('[aria-label="备注"]').setValue('未保存的草稿')
+  await click(app, second.title)
+  await click(app, '更多工具')
+  await click(app, '只读打开')
+  const dialog = app.get('dialog[open]')
+  expect(dialog.text()).toContain('1 本漫画的编辑尚未保存')
+  expect(api.openLibrary).not.toHaveBeenCalled()
+  await click(dialog, '取消')
+  expect(app.find('dialog[open]').exists()).toBe(false)
+  expect(api.openLibrary).not.toHaveBeenCalled()
+  await click(app, manga.title)
+  expect(app.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('未保存的草稿')
+  await click(app, '更多工具')
+  await click(app, '只读打开')
+  await click(app.get('dialog[open]'), '仍然打开')
+  expect(api.openLibrary).toHaveBeenCalledOnce()
+  expect(api.saveManga).not.toHaveBeenCalled()
+  expect(app.find('dialog[open]').exists()).toBe(false)
+  expect(app.get('header').text()).toContain('旧版.db')
+  expect(app.get('header').text()).toContain('只读模式')
+  app.unmount()
+})
+
 it('保存当前工作库设置后保留未提交的备注和正在查看的详情', async () => {
   api.resume.mockResolvedValue(page)
   api.taskProgress.mockResolvedValue({ task_id: '' })
@@ -691,10 +743,15 @@ it('保存当前工作库设置后保留未提交的备注和正在查看的详�
   await click(app, '编辑')
   await app.get('textarea[aria-label="备注"]').setValue('未保存的草稿')
   await click(app, '设置')
-  await app.get('input[aria-label="导出库"]').setValue('/sample/export.db')
+  const translations = app.findAll('dialog details').find(d => d.get('summary').text() === '标签翻译')!
+  await translations.get('summary').trigger('click')
+  await translations.get('input[aria-label="标签翻译"]').setValue('/sample/tags.json')
   await app.get('[role="dialog"] form').trigger('submit')
   await flushPromises()
   expect(app.find('[role="dialog"]').exists()).toBe(false)
+  expect(api.configure).toHaveBeenCalledWith(expect.objectContaining({
+    mode: 'save', paths: expect.objectContaining({ translations: '/sample/tags.json' }),
+  }))
   expect(app.get<HTMLTextAreaElement>('textarea[aria-label="备注"]').element.value).toBe('未保存的草稿')
   app.unmount()
 })

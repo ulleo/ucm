@@ -437,3 +437,28 @@ func TestOnlyScanRestoresOrganizedBookAfterLibrarySwitch(t *testing.T) {
 		t.Fatal(d, err)
 	}
 }
+
+func TestFirstDestinationWithoutRegistrationsDoesNotPromptRecovery(t *testing.T) {
+	s, p := packSetup(t)
+	p.Kavita = ""
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	p.Kavita = t.TempDir()
+	page, err := s.Configure(library.Setup{Mode: "save", Paths: p})
+	if err != nil || page.LibraryChanged || s.Settings().Kavita != p.Kavita {
+		t.Fatalf("无入库登记的工作库首次设置目标无需迁移：%+v %v", page, err)
+	}
+	if _, err := s.Pack("ehv:42"); err != nil {
+		t.Fatal(err)
+	}
+	p.Kavita = ""
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	p.Kavita = t.TempDir()
+	page, err = s.Configure(library.Setup{Mode: "save", Paths: p})
+	if err != nil || !page.LibraryChanged || page.Stats.Organized != 1 {
+		t.Fatalf("有入库登记的工作库重新指定目标仍需核对旧件：%+v %v", page, err)
+	}
+}

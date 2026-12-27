@@ -17,20 +17,32 @@ type scanner struct {
 	selected bool
 	out      *zip.Writer
 	rules    RuleIndex
+	progress scanProgress
 	Inventory
 }
 
 func Scan(src Source) (Inventory, error) {
+	return ScanWithProgress(src, nil)
+}
+
+// ScanWithProgress reports completed root-level units, not a percentage of
+// books or bytes. The total comes from the root listing already used by walk.
+func ScanWithProgress(src Source, report func(current, total int, message string)) (Inventory, error) {
 	root, err := os.OpenRoot(src.Root)
 	if err != nil {
 		return Inventory{}, err
 	}
 	defer root.Close()
 	s := scanner{root: root, rules: IndexRules(src)}
+	s.progress.report = report
 	_, err = s.walk(".", s.rules.at(Rule{}, "."), nil)
 	slices.SortFunc(s.Items, func(a, b Item) int { return strings.Compare(a.Path, b.Path) })
 	slices.SortFunc(s.Gaps, func(a, b Gap) int { return strings.Compare(a.Path, b.Path) })
 	slices.Sort(s.Warnings)
+	if err == nil && report != nil {
+		s.progress.current = s.progress.total
+		s.progress.emit(true)
+	}
 	return s.Inventory, err
 }
 
@@ -64,6 +76,15 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	if s.progress.report != nil {
+		s.progress.directories++
+		if dir == "." {
+			s.progress.total = rootUnits(entries, r, s.rules)
+		}
+		if s.progress.total > 0 {
+			s.progress.emit(false)
+		}
+	}
 	owner := merged == nil
 	book := merged
 	if owner {
@@ -86,7 +107,8 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 			if s.selected && merged == nil {
 				continue
 			}
-			child, err := s.walk(rel, s.rules.at(r, rel), merged)
+			childRule := s.rules.at(r, rel)
+			child, err := s.walk(rel, childRule, merged)
 			if err != nil {
 				s.gap(Gap{Path: rel}, err)
 				if merged != nil {
@@ -94,6 +116,9 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 				}
 			}
 			childImages = childImages || child
+			if childRule.Mode != "ignore" {
+				s.progress.finishEntry(dir, r)
+			}
 		case !entry.Type().IsRegular():
 			s.gap(Gap{Path: rel}, nil)
 		case strings.EqualFold(name, "ComicInfo.xml") && owner:
@@ -108,6 +133,7 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 			} else if item.Pages > 0 {
 				archives = append(archives, item)
 			}
+			s.progress.finishEntry(dir, r)
 		}
 	}
 	for _, archive := range archives {

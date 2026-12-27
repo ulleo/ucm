@@ -16,6 +16,9 @@ type SourceCandidate struct {
 }
 
 type Result struct {
+	SourceID         string            `json:"source_id,omitempty"`
+	SourceName       string            `json:"source_name,omitempty"`
+	PreviewWarnings  int               `json:"preview_warnings,omitempty"`
 	Missing          int               `json:"missing,omitempty"`
 	Unverified       int               `json:"unverified,omitempty"`
 	Moved            int               `json:"moved,omitempty"`

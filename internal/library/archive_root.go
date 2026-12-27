@@ -118,7 +118,14 @@ func (s *Service) saveLibrarySwitch(p Paths) (*Page, error) {
 	}
 	// The old alias may now point somewhere else. Trust registrations first.
 	changed := len(gids) != 0
-	if !changed {
+	if !changed && s.current.Kavita == "" {
+		// A first destination is ready for packing. Only offer migration if
+		// the workspace already has archives, including stale registrations.
+		err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM manga WHERE packed_path <> '')").Scan(&changed)
+		if err != nil {
+			return nil, err
+		}
+	} else if !changed {
 		old, err := safepath.Physical(s.current.Kavita)
 		changed = err != nil || old != root
 	}

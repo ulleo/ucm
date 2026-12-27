@@ -138,8 +138,11 @@ func (s *scanner) book(rel, kind string, pages, metadata []file, r Rule) (Item, 
 		if err := p.copy(s.root, dest); err != nil {
 			return Item{}, err
 		}
+		s.progress.pages++
+		s.progress.emit(s.progress.pages == 1)
 	}
 	item.Hash = content.Fingerprint()
 	item.Payload = payload.Fingerprint()
+	s.progress.books++
 	return item, nil
 }

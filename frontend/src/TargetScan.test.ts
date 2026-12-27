@@ -37,12 +37,25 @@ async function click(app: Pick<VueWrapper, 'findAll'>, name: string) {
   await flushPromises()
 }
 
+async function restoreFromCBZ(app: VueWrapper) {
+  const menu = app.get('#library-tools')
+  expect(menu.isVisible()).toBe(false)
+  await click(app, '更多工具')
+  const restore = menu.findAll('button').find(b => b.text().startsWith('从 CBZ 恢复'))!
+  expect(restore.text()).toContain('扫描目标书库')
+  expect(restore.isVisible()).toBe(true)
+  await restore.trigger('click')
+  await flushPromises()
+  expect(menu.isVisible()).toBe(false)
+  return restore
+}
+
 beforeEach(() => {
   vi.resetAllMocks()
   subscribe.mockReturnValue(() => {})
 })
 
-it.each(['关闭', '扫描目标书库'])('仅在保存成功且书库变更后提醒，由用户选择「%s」', async action => {
+it.each(['关闭', '从 CBZ 恢复'])('仅在保存成功且书库变更后提醒，由用户选择「%s」', async action => {
   const configure = vi.fn()
     .mockRejectedValueOnce(new Error('书库不可用'))
     .mockResolvedValueOnce(page)
@@ -91,6 +104,7 @@ it.each(['关闭', '扫描目标书库'])('仅在保存成功且书库变更后�
 it('只有书库时手动发现 CBZ，浏览不受影响，按扫描结果刷新列表并区分发现与完整校验', async () => {
   invoke.mockImplementation(async (method: string, id?: string) => {
     switch (method) {
+      case service + '.Settings': return { database: '/sample/work.db', kavita_library: '/sample/library' }
       case service + '.Resume': return { ...page, total: 0, items: [], stats: { ...page.stats, total: 0, packed: 0 } }
       case service + '.TaskProgress': return id ? runningScan : { task_id: '' }
       case service + '.StartTargetScan': return 'T'
@@ -100,13 +114,15 @@ it('只有书库时手动发现 CBZ，浏览不受影响，按扫描结果刷新
       default: throw new Error(method)
     }
   })
-  const app = mount(App)
+  const app = mount(App, { attachTo: document.body })
   await flushPromises()
-  expect(app.text()).toContain('整理库中还没有漫画')
+  expect(app.text()).toContain('工作库中还没有漫画')
+  expect(app.text()).toContain('在「更多工具」中选择「从 CBZ 恢复」')
   expect(invoke).not.toHaveBeenCalledWith(service + '.StartTargetScan')
-  await click(app, '扫描目标书库')
+  const restore = await restoreFromCBZ(app)
   const bar = expectTargetScan(app)
-  for (const name of ['扫描目标书库', '离线扫描', '深度校验', '全库打包', '设置', '只读打开…']) {
+  expect(restore.element.matches(':disabled')).toBe(true)
+  for (const name of ['漫画来源', '添加漫画来源', '更多工具', 'EhViewer 深度校验先在漫画来源设置下载目录', '全库打包', '设置', '只读打开…']) {
     expect(button(app, name).element.matches(':disabled'), name).toBe(true)
   }
   expect(button(app, '搜索').element.matches(':disabled')).toBe(false)
@@ -120,7 +136,8 @@ it('只有书库时手动发现 CBZ，浏览不受影响，按扫描结果刷新
   }
   expect(bar.text()).not.toContain('清理')
   expect(bar.get('details').text()).toContain('社团/春.cbz 缺少 ComicInfo.xml')
-  expect(button(app, '扫描目标书库').element.matches(':disabled')).toBe(false)
+  expect(button(app, '更多工具').element.matches(':disabled')).toBe(false)
+  expect(restore.element.matches(':disabled')).toBe(false)
   await click(app, book.final_title)
   expect(app.get('aside').text()).toContain('已入库')
   expect(app.get('aside').text()).toContain(book.packed_path)
@@ -134,6 +151,7 @@ it.each(['scanning', 'deep_scanning'])('%s 发现内容不同的同号原件，�
   let linked = false
   invoke.mockImplementation(async (method: string, arg?: unknown) => {
     switch (method) {
+      case service + '.Settings': return { database: '/sample/work.db', kavita_library: '/sample/library' }
       case service + '.Resume':
       case service + '.Search': return page
       case service + '.TaskProgress': return { task_id: 'S', phase, status: 'completed', result: {
@@ -174,6 +192,7 @@ it.each(['scanning', 'deep_scanning'])('%s 发现内容不同的同号原件，�
 it('复扫期间可继续输入草稿，提交失败后仍能修改，不显示成功汇总', async () => {
   invoke.mockImplementation(async (method: string, id?: string) => {
     switch (method) {
+      case service + '.Settings': return { database: '/sample/work.db', kavita_library: '/sample/library' }
       case service + '.Resume':
       case service + '.Search': return page
       case service + '.Detail': return book
@@ -183,11 +202,11 @@ it('复扫期间可继续输入草稿，提交失败后仍能修改，不显示�
       default: throw new Error(method)
     }
   })
-  const app = mount(App)
+  const app = mount(App, { attachTo: document.body })
   await flushPromises()
   await click(app, book.final_title)
   await click(app, '编辑')
-  await click(app, '扫描目标书库')
+  await restoreFromCBZ(app)
   await app.get('[aria-label="备注"]').setValue('复扫中的草稿')
   expect(button(app, '保存修改').element.matches(':disabled')).toBe(true)
   subscribe.mock.calls[0][1]({ data: { ...scan, status: 'failed', message: '提交失败' } })
@@ -197,5 +216,45 @@ it('复扫期间可继续输入草稿，提交失败后仍能修改，不显示�
   expect(bar.text()).not.toContain('校验通过')
   expect(app.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('复扫中的草稿')
   expect(button(app, '保存修改').element.matches(':disabled')).toBe(false)
+  app.unmount()
+})
+
+it('连续更改再清空目标目录会移除旧提醒，等待路径期间也不能打包或扫描书库', async () => {
+  let release!: () => void
+  const wait = new Promise<void>(resolve => { release = resolve })
+  let saved = { database: '/sample/work.db', kavita_library: '/old', ehviewer_download: '' }
+  invoke.mockImplementation(async (method: string, req: { paths: typeof saved }) => {
+    switch (method) {
+      case service + '.Resume':
+      case service + '.Search': return page
+      case service + '.Settings': await wait; return { ...saved }
+      case service + '.Configure':
+        saved = { ...req.paths }
+        return { ...page, library_changed: !!saved.kavita_library }
+      case service + '.TaskProgress': return { task_id: '' }
+      case service + '.LocalSources': return []
+      default: throw new Error(method)
+    }
+  })
+  const app = mount(App, { attachTo: document.body })
+  await flushPromises()
+  expect(button(app, '全库打包').element.matches(':disabled')).toBe(true)
+  expect(app.get('#library-tools button').element.matches(':disabled')).toBe(true)
+  release()
+  await flushPromises()
+  expect(button(app, '全库打包').element.matches(':disabled')).toBe(false)
+  const saveTarget = async (value: string) => {
+    await click(app, '设置')
+    await app.get('[aria-label="书库"]').setValue(value)
+    await click(app, '保存设置')
+  }
+  await saveTarget('/new')
+  expect(app.get('header').text()).toContain('目标目录 · /new')
+  expect(button(app, '从 CBZ 恢复')).toBeDefined()
+  await saveTarget('')
+  expect(app.find('[aria-label="书库变更提醒"]').exists()).toBe(false)
+  expect(button(app, '全库打包').element.matches(':disabled')).toBe(true)
+  expect(app.get('#library-tools button').element.matches(':disabled')).toBe(true)
+  expect(invoke).not.toHaveBeenCalledWith(service + '.StartTargetScan')
   app.unmount()
 })

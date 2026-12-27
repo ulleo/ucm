@@ -6,10 +6,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/ulleo/ucm/internal/local"
 	"github.com/ulleo/ucm/internal/tasks"
 )
 
@@ -169,6 +171,8 @@ func checkPausedTask(s *Service, id, phase string, other Setup) error {
 	_, scan := s.StartScan()
 	_, deep := s.StartDeepScan()
 	_, target := s.StartTargetScan()
+	_, localPreview := s.StartLocalPreview("busy")
+	_, localApply := s.StartLocalApply("busy", "", nil)
 	confirm := s.ConfirmSource(tasks.SourceCandidate{})
 	_, configure := s.Configure(other)
 	_, open := s.Open()
@@ -176,7 +180,7 @@ func checkPausedTask(s *Service, id, phase string, other Setup) error {
 	if err != nil || resumed == nil || !resumed.Writable || resumed.Stats != page.Stats {
 		return fmt.Errorf("重新打开窗口未恢复运行中的工作库 %+v %v", resumed, err)
 	}
-	for action, err := range map[string]error{"save": save, "pack": pack, "scan": scan, "deep scan": deep, "target scan": target, "confirm source": confirm, "configure": configure, "open": open} {
+	for action, err := range map[string]error{"save": save, "pack": pack, "scan": scan, "deep scan": deep, "target scan": target, "local preview": localPreview, "local apply": localApply, "confirm source": confirm, "configure": configure, "open": open} {
 		if !errors.Is(err, errRunning) {
 			return fmt.Errorf("任务期间未拒绝 %s %v", action, err)
 		}
@@ -185,6 +189,71 @@ func checkPausedTask(s *Service, id, phase string, other Setup) error {
 		return errors.New("运行中的任务被标为已读")
 	}
 	return nil
+}
+
+func TestLocalApplyProgressAllowsBrowsingUncommittedBatch(t *testing.T) {
+	root := t.TempDir()
+	s := withDiagnostics(t, root)
+	if _, err := s.Configure(Setup{Mode: "create", Paths: Paths{Database: filepath.Join(root, "work.db")}}); err != nil {
+		t.Fatal(err)
+	}
+	src, err := s.SaveLocalSource(local.Source{Name: "private-source", Root: sampleBooks(t, 2)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.StartLocalPreview(src.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.tasks.Wait()
+	preview, err := s.LocalPreviewResult(id)
+	if err != nil || len(preview.Items) != 2 {
+		t.Fatal(preview, err)
+	}
+	choices := []LocalChoice{{Path: "1-Book1", Action: "import"}, {Path: "2-Book2", Action: "import"}}
+	var rechecked, writing bool
+	id, err = s.startTask("local_apply", func(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) {
+		return s.applyLocal(db, p, src.ID, preview.Token, choices, func(current, total int, message string) {
+			report(current, total, message)
+			if !strings.Contains(message, src.Name) {
+				t.Errorf("进度缺少来源名称 %q", message)
+			}
+			if strings.Contains(message, "复核") && current > 0 && total == 2 {
+				rechecked = true
+			}
+			if strings.Contains(message, "写入") && current == 1 && total == 2 {
+				writing = true
+				if page, err := s.List(1); err != nil || page.Total != 0 {
+					t.Errorf("确认过程中读到了未提交的作品 %+v %v", page, err)
+				}
+				if _, err := s.StartScan(); !errors.Is(err, errRunning) {
+					t.Errorf("允许启动其他任务 %v", err)
+				}
+				if _, err := s.Configure(Setup{}); !errors.Is(err, errRunning) {
+					t.Errorf("允许更改工作库 %v", err)
+				}
+			}
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.tasks.Wait()
+	if got, err := s.TaskProgress(id); err != nil || got.Status != "completed" || !rechecked || !writing {
+		t.Fatal(got, err, rechecked, writing)
+	}
+	if page, err := s.List(1); err != nil || page.Total != 2 {
+		t.Fatal(page, err)
+	}
+	log := string(readActivity(t, filepath.Join(s.activity.directory(), activeLog)))
+	for _, private := range []string{src.Name, src.ID, src.Root, "Book1", preview.Token} {
+		if strings.Contains(log, private) {
+			t.Fatalf("日志泄露预览内容 %q", private)
+		}
+	}
+	if !strings.Contains(log, "local_preview") || !strings.Contains(log, "local_apply") {
+		t.Fatal("诊断日志缺少本地任务阶段")
+	}
 }
 
 // Keep a live reader across the last commit. Its view must stay on the first

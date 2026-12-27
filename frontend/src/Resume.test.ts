@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest'
 import App from './App.vue'
 
 vi.mock('./settings', () => ({
+  currentPaths: async () => ({ kavita_library: '/sample/library' }),
   resume: async () => ({ writable: true, name: '工作库.db', total: 0, page: 1, page_size: 20, items: [] }),
 }))
 
@@ -11,10 +12,12 @@ vi.mock('./library', () => ({
 }))
 
 it('初始化打开上次的工作库，仍可切换到只读浏览', async () => {
-  const app = mount(App, { global: { stubs: { LibraryBrowser: true, MangaList: true } } })
+  const app = mount(App, { attachTo: document.body, global: { stubs: { LibraryBrowser: true, MangaList: true } } })
   await flushPromises()
   expect(app.get('header').text()).toContain('工作库.db')
   expect(app.get('header').text()).toContain('可写')
+  const toolbar = app.get('header').findAll('button').filter(b => b.isVisible())
+  expect(toolbar.map(b => b.text())).toEqual(['漫画来源', '更多工具', '全库打包', '设置'])
   const toggle = app.get('[aria-controls="library-tools"]')
   expect(toggle.attributes('aria-expanded')).toBe('false')
   await toggle.trigger('click')
@@ -23,7 +26,7 @@ it('初始化打开上次的工作库，仍可切换到只读浏览', async () =
   await flushPromises()
   expect(app.get('header').text()).toContain('旧版.db')
   expect(app.get('header').text()).toContain('只读模式')
-  expect(app.get('header').text()).not.toMatch(/离线扫描|深度校验|扫描目标书库/)
+  expect(app.get('header').text()).not.toMatch(/漫画来源|扫描 EhViewer|深度校验|从 CBZ 恢复|更多工具/)
   expect(app.find('#library-tools').exists()).toBe(false)
   app.unmount()
 })

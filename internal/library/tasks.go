@@ -98,6 +98,7 @@ func (s *Service) ServiceShutdown() error {
 		return nil
 	}
 	s.tasks.Wait()
+	s.preview.Store(nil)
 	err := s.saveTask()
 	s.stopping = true
 	s.activity.record("app_stop", map[string]bool{"saved": err == nil})
@@ -111,6 +112,11 @@ const unreadTask = "desktop.unread_task"
 
 func (s *Service) saveTask() error {
 	p, _ := s.tasks.Progress("")
+	// The candidates and confirmation token exist only in this process.
+	// Discard an older restored result as for any other acknowledged task.
+	if p.Phase == localPreviewPhase && p.Status == "completed" {
+		p.Seen = true
+	}
 	if p.ID == "" || (p.Seen && s.restoredTask == "") || (!p.Seen && p.ID == s.restoredTask) {
 		return nil
 	}
@@ -139,11 +145,13 @@ func (s *Service) restoreTask(path string) {
 		defer db.Close()
 		var data string
 		if db.QueryRow("SELECT value FROM config WHERE key=?", unreadTask).Scan(&data) == nil {
-			if json.Unmarshal([]byte(data), &p) != nil || (p.Status != "completed" && p.Status != "failed") || p.Seen {
+			if json.Unmarshal([]byte(data), &p) != nil || (p.Status != "completed" && p.Status != "failed") || p.Seen ||
+				p.Phase == localPreviewPhase && p.Status == "completed" {
 				p = tasks.Progress{}
 			}
 		}
 	}
 	s.tasks.Restore(p)
+	s.preview.Store(nil)
 	s.restoredTask = p.ID
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { recordView } from './bridge'
 import { searchByTag, searchManga, searchSource, type Page, type Tag, type TagKey } from './library'
 import { localSources, type LocalSource } from './local'
@@ -11,11 +11,19 @@ import MangaDetail from './MangaDetail.vue'
 import MangaList from './MangaList.vue'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ initial: Page }>()
+defineEmits<{ sources: [] }>()
+const props = defineProps<{ initial: Page; noTarget?: boolean; canAddSource?: boolean }>()
 const page = ref(props.initial)
 const status = ref<keyof typeof states | ''>('')
 const appliedStatus = ref(status.value)
 const sources = shallowRef<LocalSource[]>([])
+const sourceChoices = computed(() => {
+  const counts = new Map<string, number>()
+  for (const { name } of sources.value) counts.set(name, (counts.get(name) ?? 0) + 1)
+  return sources.value.map(({ id, name, root }) => ({
+    id, root, label: '本地 · ' + name + (counts.get(name)! > 1 ? ' · ' + root : ''),
+  }))
+})
 const source = ref('')
 const appliedSource = ref('')
 const title = ref('')
@@ -36,9 +44,9 @@ const searchHint = '完整 GID、原标题、日文标题、整理后标题，�
 let request = 0
 
 let query = { number: page.value.page, keyword: '', keepDetail: true }
-const views = provideLibraryViews(!!props.initial.writable, () => search(query.number, query.keyword, query.keepDetail))
+const views = provideLibraryViews(!!props.initial.writable, () => search(query.number, query.keyword, query.keepDetail), () => !props.noTarget)
 
-defineExpose({ refresh: views.refresh, refreshSources })
+defineExpose({ refresh: views.refresh, refreshSources, draftCount: views.draftCount })
 
 onMounted(async () => {
   if (!props.initial.writable && !props.initial.total) return
@@ -108,7 +116,7 @@ function filterByTag(tag?: Tag) {
   // Don't show an earlier result under the new tag if the request is slow or fails.
   changingTag.value = true
   selected.value = ''
-  if (!tag) source.value = ''
+  if (!tag || tree.value) source.value = ''
   title.value = appliedTitle.value = ''
   tagFilter.value = tag && {
     key: { namespace: tag.namespace, name: tag.name },
@@ -143,7 +151,7 @@ function showTree(gid = '') {
         <option value="">全部来源</option>
         <option value="ehv">EhViewer</option>
         <option value="local">全部本地</option>
-        <option v-for="s in sources" :key="s.id" :value="s.id" :title="s.root">{{ s.name }}</option>
+        <option v-for="s in sourceChoices" :key="s.id" :value="s.id" :title="s.root">{{ s.label }}</option>
       </select>
       <div v-if="!tree && tagFilter" role="search" aria-label="标签筛选" class="ml-auto flex min-w-0 items-center gap-2">
         <span class="truncate rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-sm font-medium text-teal-900"
@@ -182,7 +190,7 @@ function showTree(gid = '') {
     <div v-if="!tree && !changingTag" class="flex min-h-0 flex-1 gap-3">
       <MangaList :key="page.page" :data="page" :busy="busy" :selected="selected"
                  :filtered="!!(tagFilter || appliedStatus || appliedTitle || appliedSource)"
-                 @change-page="search($event, appliedTitle)" @select="selected = $event" />
+                 :can-add="views.canWrite.value && canAddSource" @sources="$emit('sources')" @change-page="search($event, appliedTitle)" @select="selected = $event" />
       <MangaDetail v-if="selected" :key="selected" :gid="selected" class="w-[clamp(350px,42%,640px)]" locate
                    @locate="showTree(selected)" @search-tag="filterByTag" @close="selected = ''" />
     </div>

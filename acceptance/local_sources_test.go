@@ -82,7 +82,13 @@ func TestFourSeasonsAcrossSources(t *testing.T) {
 	bonus := add("特典", extra)
 	confirm := func(src local.Source, before int, paths ...string) {
 		t.Helper()
-		p, err := s.PreviewLocal(src.ID)
+		previewID, err := s.StartLocalPreview(src.ID)
+		check(t, err)
+		summary := complete(t, s, func() (string, error) { return previewID, nil })
+		if summary.Total != len(paths) || summary.SourceID != src.ID || !s.TaskSeen(previewID) {
+			t.Fatalf("本地扫描摘要不符 %+v", summary)
+		}
+		p, err := s.LocalPreviewResult(previewID)
 		check(t, err)
 		page, err := s.List(1)
 		check(t, err)
@@ -98,7 +104,10 @@ func TestFourSeasonsAcrossSources(t *testing.T) {
 		for _, path := range paths {
 			choices = append(choices, library.LocalChoice{Path: path, Action: "import"})
 		}
-		check(t, s.ApplyLocal(src.ID, p.Token, choices))
+		result := complete(t, s, func() (string, error) { return s.StartLocalApply(src.ID, p.Token, choices) })
+		if result.Success != len(paths) || result.New != len(paths) {
+			t.Fatalf("本地确认结果不符 %+v", result)
+		}
 	}
 	confirm(regular, 1, bundle, fourth)
 	confirm(bonus, 3, special)

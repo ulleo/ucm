@@ -8,6 +8,7 @@ import (
 
 	"github.com/ulleo/ucm/internal/local"
 	"github.com/ulleo/ucm/internal/safepath"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 type LocalCandidate struct {
@@ -19,14 +20,10 @@ type LocalCandidate struct {
 }
 
 type LocalPreview struct {
+	Source   local.Source     `json:"source"`
 	Token    string           `json:"token"`
 	Items    []LocalCandidate `json:"items"`
 	Warnings []string         `json:"warnings"`
-}
-
-type localScan struct {
-	src local.Source
-	LocalPreview
 }
 
 type localScanInput struct {
@@ -36,17 +33,20 @@ type localScanInput struct {
 }
 
 func (s *Service) PreviewLocal(id string) (LocalPreview, error) {
+	return s.previewLocal(id, func(int, int, string) {})
+}
+
+func (s *Service) previewLocal(id string, report tasks.Report) (LocalPreview, error) {
 	input, err := readSnapshot(s, func(db sqliteReader) (localScanInput, error) {
-		return readLocalScanInput(db, s.path, id)
+		return readLocalScanInput(db, s.path, id, report)
 	})
 	if err != nil {
 		return LocalPreview{}, err
 	}
-	scan, err := scanLocal(input)
-	return scan.LocalPreview, err
+	return scanLocal(input, "扫描", report)
 }
 
-func readLocalScanInput(db sqliteReader, database, id string) (localScanInput, error) {
+func readLocalScanInput(db sqliteReader, database, id string, report tasks.Report) (localScanInput, error) {
 	src, err := readLocalSource(db, id)
 	if err != nil {
 		return localScanInput{}, err
@@ -54,26 +54,31 @@ func readLocalScanInput(db sqliteReader, database, id string) (localScanInput, e
 	if src.Disabled {
 		return localScanInput{}, errors.New("该本地来源已停用，请先启用。")
 	}
+	report(0, 0, src.Name+" · 正在读取工作库")
 	books, err := readLocalBooks(db)
 	return localScanInput{database: database, src: src, books: books}, err
 }
 
-func scanLocal(input localScanInput) (localScan, error) {
-	var scan localScan
+func scanLocal(input localScanInput, stage string, report tasks.Report) (LocalPreview, error) {
+	var scan LocalPreview
 	src, books := input.src, input.books
 	root, err := os.Stat(src.Root)
 	if err != nil {
 		return scan, err
 	}
-	inv, err := local.Scan(src)
+	prefix := src.Name + " · " + stage + " · "
+	inv, err := local.ScanWithProgress(src, func(current, total int, message string) {
+		report(current, total, prefix+message)
+	})
 	if err != nil {
 		return scan, err
 	}
+	report(0, 0, prefix+"正在比对工作库记录")
 	// An offline drive may have hidden aliases when its rules were saved.
 	if err := checkLocalBoundaries(src, books); err != nil {
 		return scan, err
 	}
-	scan.src = src
+	scan.Source = src
 	scan.Warnings = inv.Warnings
 	scan.match(inv, books)
 	if after, err := os.Stat(src.Root); err != nil || !os.SameFile(root, after) {
@@ -89,11 +94,11 @@ func scanLocal(input localScanInput) (localScan, error) {
 			scan.Items[i].Item.Metadata = *current[c.GID]
 		}
 	}
-	scan.Token, err = localToken(input.database, src, books, inv.Gaps, scan.LocalPreview)
+	scan.Token, err = localToken(input.database, books, inv.Gaps, scan)
 	return scan, err
 }
 
-func (scan *localScan) match(inv local.Inventory, books []localBook) {
+func (scan *LocalPreview) match(inv local.Inventory, books []localBook) {
 	present := make(map[string][]string)
 	for _, item := range inv.Items {
 		key := safepath.Key(item.Path)
@@ -108,18 +113,18 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 	for _, b := range books {
 		r := b.Record
 		byHash[r.Hash] = append(byHash[r.Hash], b.GID)
-		if r.SourceID == scan.src.ID {
+		if r.SourceID == scan.Source.ID {
 			originals[r.Path] = b
 			// Gaps prevent inferring absence, not recognizing an observed book.
-			if rel := scannedLocalPath(scan.src, r.Path, present); rel != "" {
+			if rel := scannedLocalPath(scan.Source, r.Path, present); rel != "" {
 				if originals[rel].GID == "" {
 					originals[rel] = b
 				}
-			} else if local.Covers(scan.src, r.Path, r.Kind) && !slices.ContainsFunc(inv.Gaps, func(gap local.Gap) bool {
-				return underLocalPath(scan.src, gap.Path, r.Path) || r.Kind == "merge" && !gap.ZIP && underLocalPath(scan.src, r.Path, gap.Path)
+			} else if local.Covers(scan.Source, r.Path, r.Kind) && !slices.ContainsFunc(inv.Gaps, func(gap local.Gap) bool {
+				return underLocalPath(scan.Source, gap.Path, r.Path) || r.Kind == "merge" && !gap.ZIP && underLocalPath(scan.Source, r.Path, gap.Path)
 			}) {
 				// An empty or unreadable original cannot move or be cleaned up.
-				if _, err := os.Lstat(filepath.Join(scan.src.Root, filepath.FromSlash(r.Path))); os.IsNotExist(err) {
+				if _, err := os.Lstat(filepath.Join(scan.Source.Root, filepath.FromSlash(r.Path))); os.IsNotExist(err) {
 					missing[b.GID] = true
 				} else {
 					scan.Warnings = append(scan.Warnings, r.Path+" 未找到可用图片，已保留记录："+b.GID)
@@ -139,12 +144,12 @@ func (scan *localScan) match(inv local.Inventory, books []localBook) {
 	}
 	scan.Items = []LocalCandidate{}
 	ignoredPaths := make(map[string][]string)
-	for _, skip := range scan.src.Ignored {
+	for _, skip := range scan.Source.Ignored {
 		ignoredPaths[skip.Hash] = append(ignoredPaths[skip.Hash], skip.Path)
 	}
 	ignored := func(item local.Item) bool {
 		return slices.ContainsFunc(ignoredPaths[item.Hash], func(rel string) bool {
-			return scan.src.SamePath(rel, item.Path)
+			return scan.Source.SamePath(rel, item.Path)
 		})
 	}
 	if len(merges) > 0 {

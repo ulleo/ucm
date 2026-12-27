@@ -43,7 +43,7 @@ type scanFolder struct{ gid, title, path string }
 func (s *Service) scanFolders(p Paths, result *tasks.Result) ([]scanFolder, error) {
 	entries, err := os.ReadDir(p.Download)
 	if err != nil {
-		return nil, errors.New("下载目录不存在或无法读取，请检查设置。")
+		return nil, errors.New("下载目录不存在或无法读取，请在「漫画来源」中检查 EhViewer 下载目录。")
 	}
 	var folders []scanFolder
 	var aliases []string
