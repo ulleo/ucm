@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -32,6 +32,12 @@ test('显式指定的非法标签必须报错，不回退为开发版', () => {
 test('开发版按当前提交和工作区状态生成，忽略 HEAD 上的发布标签', t => {
   const cwd = mkdtempSync(join(tmpdir(), 'ucm-version-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  // node --test 为此文件单独启动进程。避免继承外部仓库、索引、签名或钩子设置。
+  for (const key of Object.keys(process.env)) {
+    if (/^GIT_/i.test(key)) delete process.env[key]
+  }
+  process.env.GIT_CONFIG_NOSYSTEM = '1'
+  process.env.GIT_CONFIG_GLOBAL = join(cwd, 'no-global-config')
   const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
   const dev = () => resolveVersion(undefined, cwd)
 
@@ -43,6 +49,9 @@ test('开发版按当前提交和工作区状态生成，忽略 HEAD 上的发�
   git('tag', '--no-sign', 'v1.2.3')
   const clean = 'dev-' + git('rev-parse', 'HEAD').slice(0, 7)
   assert.deepEqual(dev(), { version: clean, shortVersion: '0.0.0', buildNumber: '1' })
+  const unpacked = join(cwd, 'unpacked')
+  mkdirSync(unpacked)
+  assert.equal(resolveVersion(undefined, unpacked).version, 'dev')
 
   git('config', 'status.showUntrackedFiles', 'no')
   writeFileSync(join(cwd, 'untracked'), 'new')

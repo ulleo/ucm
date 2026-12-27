@@ -7,7 +7,16 @@ import { resolveVersion } from './version.mjs'
 
 process.chdir(import.meta.dirname)
 const name = 'ucm'
-const { version, shortVersion, buildNumber } = resolveVersion(process.env.UCM_RELEASE_TAG)
+const dev = process.argv[2] === '--dev'
+const { version, shortVersion, buildNumber } = resolveVersion(dev ? undefined : process.env.UCM_RELEASE_TAG)
+const versionFlag = `-X github.com/ulleo/ucm/internal/library.appVersion=${version}`
+// 源码包没有 Git 信息时，不让 Go 借用上层仓库的提交号。
+const vcs = version === 'dev' ? '-buildvcs=false' : dev ? '-buildvcs=true' : '-buildvcs=auto'
+if (dev) {
+  execFileSync('go', ['run', vcs, '-ldflags', versionFlag, '.', ...process.argv.slice(3)], { stdio: 'inherit' })
+  process.exit(0)
+}
+
 const svg = readFileSync('frontend/dist/ucm.svg')
 const png = size => new Resvg(svg, {
   font: { loadSystemFonts: false },
@@ -15,8 +24,7 @@ const png = size => new Resvg(svg, {
 }).render().asPng()
 const platform = execFileSync('go', ['env', 'GOOS'], { encoding: 'utf8' }).trim()
 const build = (output, flags) => {
-  const ldflags = `${flags} -X github.com/ulleo/ucm/internal/library.appVersion=${version}`
-  execFileSync('go', ['build', '-tags', 'production', '-ldflags', ldflags, '-o', output, '.'], { stdio: 'inherit' })
+  execFileSync('go', ['build', vcs, '-tags', 'production', '-ldflags', `${flags} ${versionFlag}`, '-o', output, '.'], { stdio: 'inherit' })
 }
 
 if (platform === 'windows') {

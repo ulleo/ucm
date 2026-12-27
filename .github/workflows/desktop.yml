@@ -72,11 +72,17 @@ jobs:
           cp LICENSE build/image/LICENSE.txt
           hdiutil create -volname ucm -srcfolder build/image -fs HFS+ -format UDZO build/ucm.dmg
           hdiutil verify build/ucm.dmg
-      - name: 制作 Windows x64 压缩包
+      - name: 制作并核验 Windows x64 压缩包
         if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'Windows'
         run: |
           Copy-Item LICENSE build/LICENSE.txt
           Compress-Archive -Path build/ucm.exe, build/LICENSE.txt -DestinationPath build/ucm.zip
+          Expand-Archive -Path build/ucm.zip -DestinationPath build/unpacked
+          foreach ($file in 'ucm.exe', 'LICENSE.txt') {
+            if ((Get-FileHash "build/$file").Hash -ne (Get-FileHash "build/unpacked/$file").Hash) {
+              throw "ZIP 内容与验收文件不一致 $file"
+            }
+          }
       - uses: actions/upload-artifact@v7
         if: env.EXPORT_INSTALLERS == 'true'
         with:

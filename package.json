@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "npm run build && go run -buildvcs=true .",
+    "dev": "npm run build && node package.mjs --dev",
     "build": "vue-tsc --noEmit -p frontend && vite build frontend",
     "test": "node --test version.test.mjs && vitest run --root frontend --environment jsdom",
     "package": "npm run build && node package.mjs",
