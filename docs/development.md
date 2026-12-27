@@ -101,6 +101,8 @@
 
 **保存时点**　[详情编辑器](../frontend/src/editor.ts) 把资料和标签增删放入草稿。保存时以 `original_tags` 为基准合并修改，避免覆盖后台新加的标签。省略 `tags` 时不改关联。已保存标签切换手动或自动时立即调用 `SetTagManual`，取消手动时本地漫画写入 `local`，其余写入 `NULL`，放弃草稿不会撤销这次切换。
 
+**批量设置**　[目录树](../frontend/src/DirectoryPanel.vue)把勾选的 GID 交给 [`BatchSetTags`](../internal/library/batch_tags.go) 去重后整批写入。[扫描预览](../frontend/src/LocalScan.vue)只为筛选内已勾选的导入和重用项暂存操作，确认时在同一事务内先应用单本修正，再按顺序执行批量设置。两处均按命名空间追加或替换，语言和分类分别补空或覆盖，未填的字段不动。验证见[目录批量设置](../internal/library/batch_tags_test.go)和[本地扫描批量设置](../internal/library/local_batch_tags_test.go)。
+
 **查找**　[列表搜索](../internal/library/list.go) 支持标题、GID、标签原名和译名。点击标签调用 `SearchByTag`，精确匹配命名空间和原名。选定来源类型或具体本地来源时调用 `SearchSource`，可叠加状态和精确标签。导出库的 `FEMALE`、`MALE`、`MISC`、`MIXED`、`OTHER` 列统一[映射](../internal/library/export.go)到 `tag`，网页刷新则保留[网页分类](../internal/library/website.go)。同名但命名空间不同的标签不会互相命中。
 
 **联网刷新**　全库补全调用 `StartFetchTags(nil)`，只选没有任何标签的 EhViewer 作品。传入 GID 列表会刷新指定的 EhViewer 作品，跳过本地漫画，空列表不处理任何作品。联网需要导出记录、令牌和网络凭据。[`saveGallery`](../internal/library/fetch.go) 同时用网页非空标题更新原标题和日文标题，保留整理后标题，按打包输出变化判断是否待重打。

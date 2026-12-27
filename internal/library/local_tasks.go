@@ -107,6 +107,10 @@ func (s *Service) StartLocalApply(id, token string, choices []LocalChoice) (stri
 	// The worker must see the exact selection and edits submitted at launch.
 	choices = slices.Clone(choices)
 	for i, c := range choices {
+		choices[i].Batch = slices.Clone(c.Batch)
+		for j, edit := range c.Batch {
+			choices[i].Batch[j].Tags = slices.Clone(edit.Tags)
+		}
 		if c.Metadata != nil {
 			m := *c.Metadata
 			m.Tags = slices.Clone(m.Tags)

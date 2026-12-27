@@ -177,6 +177,74 @@ it('修正识别资料与标签后仅提交本书修正值，重用规则要先�
   ])
 })
 
+it('批量设置仅暂存筛选内已选的可编辑项，保留单本修正，并可按作品撤销', async () => {
+  await scan(candidate('卷/春'), candidate('卷/夏', 'same', 'local:2'), candidate('卷/秋'), candidate('卷/冬'),
+    candidate('卷/别册', 'moved', 'local:3'), candidate('合集'))
+  await app.get('[aria-label="选择 卷/夏"]').setValue(true)
+  await app.get('[aria-label="选择 卷/秋"]').setValue(false)
+  await app.get('[aria-label="筛选候选"]').setValue('卷/')
+  await click('修正资料')
+  await app.get('[aria-label="原标题"]').setValue('春日')
+  const modal = () => app.get('dialog[aria-label="批量设置标签"]')
+  await click('批量设置标签')
+  expect(button('应用到 3 本').attributes('disabled')).toBeDefined()
+  await modal().get('[aria-label="标签名称"]').setValue(' 甲 ')
+  await click('添加')
+  await modal().get('[aria-label="标签类型"]').setValue('group')
+  await modal().get('[aria-label="标签名称"]').setValue('春光社')
+  await modal().get('[aria-label="语言"]').setValue('zh')
+  await modal().get('[aria-label="分类"]').setValue('Manga')
+  await modal().get('input[value="replace"]').setValue()
+  await click('应用到 3 本')
+  expect(app.findAll('[aria-label^="撤销 "]')).toHaveLength(3)
+  expect(app.get('article').text()).toContain('社团 · 春光社')
+  await app.get('[aria-label="撤销 卷/冬 的第 1 次批量设置"]').trigger('click')
+  await app.get('[aria-label="处理 卷/春"]').setValue('ignore')
+  expect(app.findAll('[aria-label^="撤销 "]')).toHaveLength(1)
+  await app.get('[aria-label="处理 卷/春"]').setValue('import')
+  await app.get('[aria-label="筛选候选"]').setValue('卷/夏')
+  await click('批量设置标签')
+  await modal().get('[aria-label="标签类型"]').setValue('')
+  await modal().get('[aria-label="命名空间"]').setValue('语言')
+  await modal().get('[aria-label="标签名称"]').setValue('中文')
+  await click('应用到 1 本')
+  expect(app.get('article').text()).toContain('语言 · zh')
+  expect(app.get('article').text()).toContain('自定义「语言」 · 中文')
+  expect(invoke.mock.calls.some(([name]) => /\.(StartLocalApply|BatchSetTags)$/.test(name))).toBe(false)
+  await click('确认处理')
+  const first = { tags: [{ namespace: 'artist', name: '甲' }, { namespace: 'group', name: '春光社' }],
+    replace: true, language: 'zh', category: 'Manga' }
+  const extra = { tags: [{ namespace: '语言', name: '中文' }], replace: false, language: '', category: '' }
+  expect(invoke).toHaveBeenCalledWith(service + '.StartLocalApply', 'disk', 'review', [
+    { path: '卷/春', action: 'import', gid: '', metadata: { ...metadata, title: '春日' }, batch: [first] },
+    { path: '卷/夏', action: 'reapply', gid: 'local:2', batch: [first, extra] },
+    { path: '卷/冬', action: 'import', gid: '' },
+    { path: '卷/别册', action: 'move', gid: 'local:3' },
+    { path: '合集', action: 'import', gid: '' },
+  ])
+})
+
+it('预览批量标签跨页应用，改为忽略或取消勾选的作品不写入标签', async () => {
+  await scan(...Array.from({ length: 27 }, (_, i) => candidate('卷/' + i)))
+  await click('批量设置标签')
+  await app.get('[aria-label="标签类型"]').setValue('language')
+  await app.get('[aria-label="标签名称"]').setValue('chinese')
+  await click('应用到 27 本')
+  await app.get('[aria-label="预览翻页"]').findAll('button')[1].trigger('click')
+  expect(app.get('article').text()).toContain('语言标签 · chinese')
+  await app.get('[aria-label="处理 卷/25"]').setValue('ignore')
+  await app.get('[aria-label="选择 卷/26"]').setValue(false)
+  expect(button('批量设置标签').attributes('disabled')).toBeUndefined()
+  await app.get('[aria-label="筛选候选"]').setValue('卷/25')
+  expect(button('批量设置标签').attributes('disabled')).toBeDefined()
+  await click('确认处理')
+  const choices = invoke.mock.calls.find(([name]) => name === service + '.StartLocalApply')![3]
+  expect(choices).toHaveLength(26)
+  expect(choices[24].batch).toEqual([{ tags: [{ namespace: 'language', name: 'chinese' }],
+    replace: false, language: '', category: '' }])
+  expect(choices[25]).toEqual({ path: '卷/25', action: 'ignore', gid: '' })
+})
+
 it('换图默认跳过，只批量接受筛选范围内的替换，可改为另建新书', async () => {
   await scan(candidate('四季/春', 'changed', 'local:1'), candidate('四季/夏', 'changed', 'local:2'),
     candidate('别册', 'changed', 'local:3'), candidate('特典', 'changed', 'local:4'))

@@ -18,6 +18,7 @@ type LocalChoice struct {
 	Action   string          `json:"action"`
 	GID      string          `json:"gid"`
 	Metadata *local.Metadata `json:"metadata"`
+	Batch    []BatchTagEdit  `json:"batch,omitempty"`
 }
 
 func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
@@ -69,7 +70,7 @@ func (s *Service) applyLocal(db *sql.DB, p Paths, id, token string, choices []Lo
 			delete(candidates, choice.Path)
 			switch {
 			case choice.Action == "reapply" && c.State == "same":
-				if err := reapplyLocal(tx, c, choice.Metadata); err != nil {
+				if err := reapplyLocal(tx, c, choice); err != nil {
 					return err
 				}
 			case choice.Action == "move" && c.State == "moved",
@@ -104,7 +105,7 @@ func (s *Service) applyLocal(db *sql.DB, p Paths, id, token string, choices []Lo
 						return err
 					}
 				}
-				if err := importLocal(tx, scan.Source, c.Item, choice.Metadata); err != nil {
+				if err := importLocal(tx, scan.Source, c.Item, choice); err != nil {
 					return err
 				}
 				result.New++
@@ -169,11 +170,11 @@ func linkLocalBook(tx *sql.Tx, src local.Source, c LocalCandidate) error {
 	return saveLocalRecord(tx, c.GID, r)
 }
 
-func importLocal(tx *sql.Tx, src local.Source, item local.Item, edit *local.Metadata) error {
+func importLocal(tx *sql.Tx, src local.Source, item local.Item, choice LocalChoice) error {
 	gid := "local:" + uuid.NewString()
 	var r local.Record
 	path := setLocalOriginal(&r, src, item)
-	m := acceptedMetadata(&r, item.Metadata, local.Metadata{}, edit)
+	m := acceptedMetadata(&r, item.Metadata, local.Metadata{}, choice.Metadata)
 	if strings.TrimSpace(m.Title) == "" {
 		return errors.New("请填写原标题。")
 	}
@@ -187,7 +188,7 @@ func importLocal(tx *sql.Tx, src local.Source, item local.Item, edit *local.Meta
 		return err
 	}
 	r.Metadata = m
-	return saveLocalRecord(tx, gid, r)
+	return choice.saveMetadata(tx, gid, r)
 }
 
 func addLocalTag(tx *sql.Tx, gid string, tag local.Tag, origin string) error {

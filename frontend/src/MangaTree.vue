@@ -10,9 +10,9 @@ try {
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
-import { loadTree, moveToFolder, type Tag } from './library'
-import { useTreeNavigation, type TreeFilters } from './tree'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { batchSetTags, loadTree, moveToFolder, type BatchTagEdit, type Tag } from './library'
+import { directorySize, useTreeNavigation, type TreeFilters } from './tree'
 import { addMembers } from './series'
 import SeriesPanel from './SeriesPanel.vue'
 import DirectoryPanel from './DirectoryPanel.vue'
@@ -66,6 +66,20 @@ async function load() {
 }
 
 const { writable, canWrite, registerTree, refresh } = useLibraryViews()
+const tagNotice = ref('')
+watch(selected, () => { tagNotice.value = '' }, { flush: 'sync' })
+
+async function applyTags(gids: string[], edit: BatchTagEdit) {
+  const count = await batchSetTags(gids, edit)
+  await refresh()
+  // A folder inferred from tags may disappear with its last book.
+  tagNotice.value = `已更新 ${count} 本漫画的资料`
+  if (error.value) return
+  const moved = new Set(gids)
+  if (selected.value) directorySize(selected.value, gid => moved.delete(gid))
+  if (moved.size) tagNotice.value += `。${moved.size} 本已显示在其他目录，请核对勾选范围。`
+}
+
 const moving = ref(false)
 const moveError = ref('')
 const moveNotice = ref('')
@@ -202,12 +216,13 @@ onUnmounted(endDrag)
                :roots="roots ?? []" @select="showManga" />
   <section v-else :key="selected?.name"
            class="min-w-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-white p-4 wrap-anywhere">
+    <p v-if="tagNotice" role="status" class="mb-2 text-sm text-teal-800">{{ tagNotice }}</p>
     <template v-if="selected">
       <h2 class="flex items-start gap-2 text-lg font-semibold">
         <span class="mt-1 shrink-0 rounded-md bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800">目录</span>
         <span class="wrap-anywhere">{{ selected.name === '_unknown' ? '未分组' : selected.name }}</span>
       </h2>
-      <DirectoryPanel :node="selected" />
+      <DirectoryPanel :node="selected" :apply-tags="applyTags" @open-tags="tagNotice = ''" />
     </template>
     <div v-else class="flex min-h-full flex-col items-center justify-center gap-2 text-center text-sm text-slate-600">
       <UiIcon name="folder" class="mb-1 size-12 rounded-xl bg-teal-50 p-2.5 text-teal-700" />

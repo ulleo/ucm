@@ -1,4 +1,5 @@
 import { Call, service } from './bridge'
+import type { BatchTagEdit } from './library'
 
 export interface LocalSource {
   id: string
@@ -71,6 +72,7 @@ export interface LocalChoice {
   action: 'import' | 'ignore' | 'replace' | 'move' | 'reconnect' | 'cleanup' | 'reapply'
   gid: string
   metadata?: Metadata
+  batch?: BatchTagEdit[]
 }
 
 export const startLocalPreview = (id: string): Promise<string> => Call.ByName(service + '.StartLocalPreview', id)

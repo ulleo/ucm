@@ -41,12 +41,12 @@ func acceptedMetadata(r *local.Record, proposed, current local.Metadata, edit *l
 	return m
 }
 
-func reapplyLocal(tx *sql.Tx, c LocalCandidate, edit *local.Metadata) error {
+func reapplyLocal(tx *sql.Tx, c LocalCandidate, choice LocalChoice) error {
 	r, err := loadLocalRecord(tx, c.GID)
 	if err != nil {
 		return err
 	}
-	m := acceptedMetadata(&r, c.Item.Metadata, *c.Current, edit)
+	m := acceptedMetadata(&r, c.Item.Metadata, *c.Current, choice.Metadata)
 	if strings.TrimSpace(m.Title) == "" && c.Current.Title != "" {
 		return errors.New("请填写原标题。")
 	}
@@ -66,10 +66,28 @@ func reapplyLocal(tx *sql.Tx, c LocalCandidate, edit *local.Metadata) error {
 		return err
 	}
 	r.Metadata = m
-	if err := saveLocalRecord(tx, c.GID, r); err != nil {
+	if err := choice.saveMetadata(tx, c.GID, r); err != nil {
 		return err
 	}
 	return MarkChanged(tx, before)
+}
+
+// Apply staged edits to the result of the normal import or rule reapplication.
+// This includes manual tags and exclusions that aren't in the detected metadata.
+func (choice LocalChoice) saveMetadata(tx *sql.Tx, gid string, r local.Record) error {
+	if err := saveLocalRecord(tx, gid, r); err != nil || len(choice.Batch) == 0 {
+		return err
+	}
+	d, err := readDetail(tx, gid)
+	if err != nil {
+		return err
+	}
+	for _, edit := range choice.Batch {
+		if _, err := applyBatchTags(tx, d, edit); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func applyLocalTags(tx *sql.Tx, gid string, current []Tag, r *local.Record, proposed, accepted local.Metadata) error {

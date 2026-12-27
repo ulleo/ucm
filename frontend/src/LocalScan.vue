@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowReactive, watch } from 'vue'
+import BatchTags from './BatchTags.vue'
+import type { BatchTagEdit } from './library'
+import { batchTagHeading } from './editor'
 import LocalMetadata from './LocalMetadata.vue'
 import { kinds, type LocalCandidate, type LocalChoice, type LocalPreview } from './local'
 
@@ -59,9 +62,29 @@ function editable(action: Action) {
   return action === 'import' || action === 'reapply'
 }
 
+const targets = computed(() => results.value.filter(row => row.selected && editable(row.choice.action)))
+
+function stageTags(edit: BatchTagEdit) {
+  for (const { choice } of targets.value) {
+    (choice.batch ??= []).push(edit)
+  }
+}
+
+function describeBatch(edit: BatchTagEdit) {
+  const values = edit.tags.map(tag => batchTagHeading(tag.namespace) + ' · ' + tag.name)
+  if (edit.language) values.push('语言 · ' + edit.language)
+  if (edit.category) values.push('分类 · ' + edit.category)
+  return (edit.replace ? '替换' : '追加') + '　' + values.join('、')
+}
+
 const selected = computed(() => rows.filter(r => r.selected).map(({ choice }) => {
-  const { path, action, gid } = choice
-  return editable(action) && choice.metadata ? { path, action, gid, metadata: choice.metadata } : { path, action, gid }
+  const { path, action, gid, metadata, batch } = choice
+  const item: LocalChoice = { path, action, gid }
+  if (editable(action)) {
+    if (metadata) item.metadata = metadata
+    if (batch?.length) item.batch = batch
+  }
+  return item
 }))
 const summary = computed(() => {
   const counts = new Map<Action, number>()
@@ -113,6 +136,7 @@ function submit() {
                 @click="ordinary.forEach(row => row.selected = true)">勾选普通新书</button>
         <button v-if="changed.length" class="secondary" @click="replace">接受筛选中的替换</button>
         <button class="secondary" @click="results.forEach(row => row.selected = false)">取消筛选内勾选</button>
+        <BatchTags preview :count="targets.length" :disabled="!!busy" :apply="stageTags" />
       </fieldset>
     </header>
     <fieldset ref="list" :disabled="!!busy" class="min-h-0 min-w-0 overflow-auto px-6">
@@ -149,6 +173,14 @@ function submit() {
           </p>
           <LocalMetadata v-model="row.choice.metadata" :detected="row.item.metadata" :current="row.current"
                          :editable="editable(row.choice.action)" />
+          <div v-if="editable(row.choice.action) && row.choice.batch?.length" class="rounded-lg bg-teal-50 px-3 py-1.5 text-teal-900">
+            <p class="font-medium">批量设置 · 修正资料后依次应用</p>
+            <div v-for="(edit, i) in row.choice.batch" :key="i" class="flex items-center justify-between gap-2">
+              <span>{{ describeBatch(edit) }}</span>
+              <button class="shrink-0 px-1! py-0.5! text-xs! text-teal-800" :aria-label="'撤销 ' + row.item.path + ' 的第 ' + (i + 1) + ' 次批量设置'"
+                      @click="row.choice.batch.splice(i, 1)">撤销</button>
+            </div>
+          </div>
         </div>
         <select v-if="row.options.length > 1" v-model="row.choice.action" :aria-label="'处理 ' + row.item.path"
                 class="shrink-0 rounded-lg border border-slate-300 px-2 py-1.5" @change="row.selected = true">

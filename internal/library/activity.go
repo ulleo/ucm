@@ -65,7 +65,7 @@ func (*Dialogs) AppVersion() string {
 // Do not pass call arguments, return values, arbitrary error strings or the
 // contents of WebView events to the file writer.
 var actions = strings.Fields(`
-	Open Search SearchByTag Detail VisitGallery Tree TagNamespaces SearchTags SetTagManual SaveManga
+	Open Search SearchByTag Detail VisitGallery Tree TagNamespaces SearchTags SetTagManual SaveManga BatchSetTags
 	SearchSource LocalSources SaveLocalSource PreviewLocal ApplyLocal PreviewLocalRemoval RemoveLocalSource
 	StartLocalPreview PendingLocalPreview LocalPreviewResult StartLocalApply
 	Pack Organize MoveToTag MoveManga StartOrganize StartFetchTags StartBatchPack

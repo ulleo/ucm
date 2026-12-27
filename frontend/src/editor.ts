@@ -11,6 +11,14 @@ export function tagHeading(namespace: string) {
   return Object.hasOwn(tagHeadings, namespace) ? tagHeadings[namespace] : namespace
 }
 
+export const batchTagHeadings: Record<string, string> = {
+  ...tagHeadings, character: '角色', parody: '原作', male: '男性', female: '女性', other: '其他', tag: '通用标签',
+}
+
+export function batchTagHeading(namespace: string) {
+  return Object.hasOwn(batchTagHeadings, namespace) ? batchTagHeadings[namespace] : `自定义「${namespace}」`
+}
+
 export function tagLabel(tag: Pick<TagSuggestion, 'display_name' | 'name'>) {
   // Use translation text without requesting remote Markdown icons.
   const label = tag.display_name?.replace(/!\[[^\]]*\]\([^)]*\)/g, '').trim()
