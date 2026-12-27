@@ -150,7 +150,9 @@ func (s *Service) PreviewLocalRemoval(id string) (LocalRemoval, error) {
 }
 
 func (s *Service) RemoveLocalSource(id, token string) error {
-	return Write(s, func(tx *sql.Tx, p Paths) error {
+	var cached *localPreviewTask
+	err := Write(s, func(tx *sql.Tx, p Paths) error {
+		cached = s.preview.Load()
 		plan, books, err := localRemoval(tx, p.Database, id)
 		if err != nil {
 			return err
@@ -170,6 +172,11 @@ func (s *Service) RemoveLocalSource(id, token string) error {
 		_, err = tx.Exec("DELETE FROM config WHERE key=?", localSourceKey+id)
 		return err
 	})
+	if err == nil && cached != nil && cached.preview.Source.ID == id {
+		// Write released the library lock. Do not discard a newer preview.
+		s.preview.CompareAndSwap(cached, nil)
+	}
+	return err
 }
 
 func detachLocalBook(tx *sql.Tx, gid string, r local.Record) error {

@@ -53,6 +53,7 @@ async function showManga(gid: string) {
 async function load() {
   const current = ++revision
   error.value = ''
+  moveNotice.value = ''
   try {
     const nodes = await loadTree()
     if (current !== revision) return
@@ -130,16 +131,25 @@ async function drop(event: DragEvent) {
   moving.value = true
   moveError.value = ''
   try {
+    const source = folderOf(gid)
+    let notice = ''
     if (series) {
-      const source = folderOf(gid)
       if (!source || source.name === '待整理' || source.name === '_unknown') {
         moveError.value = '请先把漫画整理到作者或社团目录，再加入系列。'
         return
       }
       await addMembers(Number(series), [gid])
-      moveNotice.value = '已加入系列「' + target.title + '」，原分组保留'
-    } else if (folder) await moveToFolder(gid, folder)
+      notice = '已加入系列「' + target.title + '」，原分组保留'
+    } else if (folder) {
+      await moveToFolder(gid, folder)
+      const pending = source?.name === '待整理'
+      notice = folder === '_unknown' ? '已设为未分组。' : '目标分组已设为「' + folder + '」。'
+      if (pending) notice += '作品仍在「待整理」，'
+      if (folder === '_unknown') notice += '不参与全库打包。'
+      else if (pending) notice += '会参与全库打包。'
+    }
     await refresh()
+    moveNotice.value = notice
   } catch (cause) {
     moveError.value = cause instanceof Error ? cause.message : (series ? '加入系列失败，请重试。' : '移动失败，请重试。')
   } finally {

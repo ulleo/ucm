@@ -19,6 +19,8 @@ go vet ./...
 
 ## 代码入口
 
+查已实现的扫描、标签、整理、系列、打包与恢复行为时，先看[开发速查](docs/development.md)。各节列出写入条件、例外和对应测试。
+
 - `main.go` 注册 Wails 服务和任务事件。服务包路径与 `frontend/src/bridge.ts` 的绑定名称必须一致。Vue 入口是 `frontend/src/App.vue`。
 - `internal/library/` 负责工作库、扫描、编辑、分组、标签、系列和打包流程。`internal/cbz/` 生成目标路径和 ComicInfo，核验已有包。`internal/safepath/` 保护路径边界。
 - `internal/tasks/` 管理后台任务，`frontend/src/tasks.ts` 接收事件和快照。

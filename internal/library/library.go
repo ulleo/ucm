@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	"github.com/ulleo/ucm/internal/tasks"
 	_ "modernc.org/sqlite"
@@ -45,6 +46,7 @@ type Service struct {
 	sourceHistory
 	activity     *activityLog
 	restoredTask string
+	preview      atomic.Pointer[localPreviewTask]
 	tasks        tasks.Manager
 	stopping     bool
 	identity     os.FileInfo
@@ -84,6 +86,7 @@ func (s *Service) Open() (*Page, error) {
 			return nil, err
 		}
 		s.tasks.Restore(tasks.Progress{})
+		s.preview.Store(nil)
 		s.restoredTask = ""
 		s.path = path
 		if s.activity.directory() != "" {

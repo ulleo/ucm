@@ -1,4 +1,4 @@
-import { computed, inject, onUnmounted, provide, reactive, ref, type ComputedRef, type InjectionKey } from 'vue'
+import { computed, inject, onUnmounted, provide, reactive, ref, shallowReactive, type ComputedRef, type InjectionKey } from 'vue'
 import { getDetail, saveManga, setTagManual, type Detail, type Editable, type MangaEdit, type Tag, type TagKey, type TagSuggestion } from './library'
 import * as series from './series'
 import { createSinglePack, useTasks } from './tasks'
@@ -254,6 +254,7 @@ export type Editor = ReturnType<typeof createEditor>
 const viewsKey: InjectionKey<{
   writable: boolean
   canWrite: ComputedRef<boolean>
+  hasTarget: () => boolean
   singlePack: ReturnType<typeof createSinglePack>
   editor: (gid: string) => Editor
   saveChapter: (id: number, gid: string) => Promise<void>
@@ -263,13 +264,14 @@ const viewsKey: InjectionKey<{
   registerTree: (load: () => Promise<void>) => void
 }> = Symbol('library')
 
-export function provideLibraryViews(writable: boolean, reloadPage: () => Promise<void>) {
+export function provideLibraryViews(writable: boolean, reloadPage: () => Promise<void>, hasTarget: () => boolean) {
   // Keep the working-copy views and local drafts mounted while writes are paused.
   const tasks = useTasks()
   const singlePack = tasks?.singlePack ?? createSinglePack()
   const canWrite = computed(() => writable && !(tasks?.running.value ?? singlePack.busy))
   // App remounts LibraryBrowser when switching databases.
-  const drafts = new Map<string, Editor>()
+  const drafts = shallowReactive(new Map<string, Editor>())
+  const draftCount = computed(() => Array.from(drafts.values()).filter(s => s.hasDraft.value || s.saving.value).length)
   let active: { session: Editor } | undefined
   let reloadTree: (() => Promise<void>) | undefined
 
@@ -329,7 +331,7 @@ export function provideLibraryViews(writable: boolean, reloadPage: () => Promise
     return session
   }
 
-  const views = { writable, canWrite, singlePack, editor, saveChapter, removeMember, deleteSeries, registerTree, refresh: () => refresh() }
+  const views = { writable, canWrite, hasTarget, singlePack, editor, draftCount, saveChapter, removeMember, deleteSeries, registerTree, refresh: () => refresh() }
   provide(viewsKey, views)
   return views
 }

@@ -9,6 +9,9 @@ export interface SourceCandidate {
 }
 
 export interface TaskResult {
+  source_id?: string
+  source_name?: string
+  preview_warnings?: number
   total: number
   success: number
   failed: number

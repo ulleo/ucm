@@ -80,7 +80,7 @@ export function provideTasks(refresh: () => void) {
         const show = snapshot.task_id && !snapshot.seen && await taskSeen(snapshot.task_id)
         if (generation !== terminal) return
         progress.value = show ? snapshot : undefined
-        if (id || show) refresh()
+        if ((id || show) && snapshot.phase !== 'local_preview') refresh()
         tracking.value = false
       } catch (cause) {
         if (generation === terminal) fail(cause)

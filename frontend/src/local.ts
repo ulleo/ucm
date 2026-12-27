@@ -54,7 +54,13 @@ export interface LocalCandidate {
   current: Metadata | null
 }
 
+export interface LocalPreviewRef {
+  task: string
+  source: string
+}
+
 export interface LocalPreview {
+  source: LocalSource
   token: string
   items: LocalCandidate[]
   warnings: string[] | null
@@ -67,6 +73,8 @@ export interface LocalChoice {
   metadata?: Metadata
 }
 
-export const previewLocal = (id: string): Promise<LocalPreview> => Call.ByName(service + '.PreviewLocal', id)
-export const applyLocal = (id: string, token: string, choices: LocalChoice[]): Promise<void> =>
-  Call.ByName(service + '.ApplyLocal', id, token, choices)
+export const startLocalPreview = (id: string): Promise<string> => Call.ByName(service + '.StartLocalPreview', id)
+export const pendingLocalPreview = (): Promise<LocalPreviewRef | null> => Call.ByName(service + '.PendingLocalPreview')
+export const localPreviewResult = (task: string): Promise<LocalPreview> => Call.ByName(service + '.LocalPreviewResult', task)
+export const startLocalApply = (id: string, token: string, choices: LocalChoice[]): Promise<string> =>
+  Call.ByName(service + '.StartLocalApply', id, token, choices)

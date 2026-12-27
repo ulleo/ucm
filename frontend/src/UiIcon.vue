@@ -1,5 +1,6 @@
 <script setup lang="ts">
 const paths = {
+  plus: 'M12 5v14M5 12h14',
   scan: 'M3 8V5a2 2 0 0 1 2-2h3m8 0h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3M3 12h18M8 8h8M8 16h5',
   library: 'M3 4h4v16H3zm4 1h5v15H7zm6 1 4-1 4 14-4 1zM3 8h4M3 16h4',
   box: 'M3 7l9-5 9 5v10l-9 5-9-5zm0 0 9 5 9-5m-9 5v10M7.5 4.5l9 5',

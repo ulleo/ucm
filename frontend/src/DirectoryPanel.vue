@@ -11,7 +11,7 @@ import { states } from './status'
 import { directorySize } from './tree'
 
 const tasks = useTasks()
-const { writable } = useLibraryViews()
+const { writable, hasTarget } = useLibraryViews()
 const props = defineProps<{ node: TreeNode }>()
 const grouped = computed(() => props.node.name !== '待整理' && props.node.name !== '_unknown')
 const selected = ref<string[]>([])
@@ -19,10 +19,16 @@ const selected = ref<string[]>([])
 const summary = computed(() => {
   const counts = { pending: 0, organized: 0, packed: 0, error: 0 }
   const titles = new Map<string, string>()
+  const titleCounts = new Map<string, number>()
   directorySize(props.node, (gid, book, parent) => {
     if (book.status) counts[book.status]++
-    titles.set(gid, parent === props.node ? book.name : parent.name + ' · ' + book.name)
+    const title = parent === props.node ? book.name : parent.name + ' · ' + book.name
+    titles.set(gid, title)
+    titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1)
   })
+  for (const [gid, title] of titles) {
+    if (titleCounts.get(title)! > 1) titles.set(gid, title + ' · ' + gid)
+  }
   return { counts, titles }
 })
 const works = computed(() => summary.value.titles)
@@ -55,8 +61,8 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
       </p>
       <div class="mt-2 flex flex-wrap gap-2">
         <FetchTagsButton v-if="downloads.length" :gids="downloads">刷新目录标签</FetchTagsButton>
-        <button v-if="works.size && grouped" class="secondary" :disabled="tasks.running.value"
-                title="按已保存的信息打包目录内全部漫画" @click="tasks.start(() => startBatchPack([...works.keys()]))">
+        <button v-if="works.size && grouped" class="secondary" :disabled="tasks.running.value || !hasTarget()"
+                :title="hasTarget() ? '按已保存的信息打包目录内全部漫画' : '请先在设置中选择目标目录'" @click="tasks.start(() => startBatchPack([...works.keys()]))">
           打包整个目录
         </button>
       </div>

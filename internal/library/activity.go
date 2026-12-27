@@ -35,6 +35,7 @@ func buildID() string {
 var actions = strings.Fields(`
 	Open Search SearchByTag Detail VisitGallery Tree TagNamespaces SearchTags SetTagManual SaveManga
 	SearchSource LocalSources SaveLocalSource PreviewLocal ApplyLocal PreviewLocalRemoval RemoveLocalSource
+	StartLocalPreview PendingLocalPreview LocalPreviewResult StartLocalApply
 	Pack Organize MoveToTag MoveManga StartOrganize StartFetchTags StartBatchPack
 	StartPackAll StartScan StartDeepScan StartTargetScan ConfirmSource TaskProgress TaskSeen CreateSeries ListSeries AddSeriesMembers
 	Series UpdateSeries RemoveSeriesMember DeleteSeries ReorderSeries DetectSeries
@@ -111,7 +112,7 @@ func (s *Service) observeTask(phase string, report tasks.Report, run func(tasks.
 		"total": r.Total, "success": r.Success, "failed": r.Failed, "skipped": r.Skipped,
 		"new": r.New, "updated": r.Updated, "removed": r.Removed, "fetched": r.Fetched,
 		"stale": r.StalePacked, "restored": r.RestoredPacked, "conflicts": r.SourceConflicts,
-		"errors": len(r.Errors), "warnings": len(r.Warnings),
+		"errors": len(r.Errors), "warnings": len(r.Warnings) + r.PreviewWarnings,
 	}
 	if phase == targetScanPhase || phase == string(quickScan) || phase == string(deepScan) {
 		end["verified"] = r.Verified

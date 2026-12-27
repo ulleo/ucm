@@ -1,0 +1,172 @@
+# ucm 开发速查
+
+本文记录桌面版已实现的行为，以 [`281a870`](https://github.com/ulleo/ucm/tree/281a8700a98142ebcac6b98c5689c06de0931326) 为基准，补充了[本地来源 #33](https://github.com/ulleo/ucm/issues/33) 的实现。操作步骤和构建命令见 [README](../README.md)，数据保护约定见 [AGENTS.md](../AGENTS.md)。
+
+| 要查的问题 | 阅读入口 |
+| --- | --- |
+| 为什么待整理的书会参与全库打包，已整理的书却可能无法打包？ | [状态和分组](#状态和分组) |
+| 首扫写什么，复扫覆盖什么，什么时候会清理记录？ | [扫描和建档](#扫描和建档) |
+| 标签从哪里来，哪些会被刷新，译名改动影响哪些书？ | [标签和编辑](#标签和编辑) |
+| 自动整理如何选目录，批量操作影响哪些书，多系列作品按哪个系列打包？ | [整理和系列](#整理和系列) |
+| CBZ 如何命名、校验、重建、移除，如何接回下载源？ | [打包和恢复](#打包和恢复) |
+| 切换书库会发生什么，后台任务如何提交，如何验证改动？ | [工作库和后台任务](#工作库和后台任务) |
+
+## 状态和分组
+
+**判断是否进入全库打包，先看 `manga.target_folder`。** [`allPackGIDs`](../internal/library/pack_batch.go) 选取目标分组非 `NULL` 且非 `_unknown` 的记录，不按 `status` 筛选。实际写包还需要有效的候选路径、可用内容和明确的文件归属。
+
+| 操作 | 整理状态 | 目标分组及入库路径 |
+| --- | --- | --- |
+| 首次从 EhViewer 下载目录建档或确认导入本地新书 | 待整理 `pending` | 无分组、无入库路径。即使已有作者标签或建议分组也一样 |
+| 待整理时按标签或目录移动 | 仍为 `pending` | 写入目标分组，已可进入全库打包 |
+| 自动整理但找不到分组 | 已整理 `organized` | 写入 `_unknown`，不能打包 |
+| 打包提交成功或扫描核验通过并登记 | 已入库 `packed` | `packed_path` 记录相对所属书库的路径 |
+| 已入库作品的目标路径或包内描述需要更新 | 退回 `organized` | 保留原 `packed_path`，界面提示待重打 |
+| 成功移除当前 CBZ | `packed` 退回 `organized`，其他状态不变 | 释放入库路径，保留分组和整理资料。仍有来源时，全库打包可能重新生成该包 |
+
+编辑可设置 `pending`、`organized`、`error`（有错误）。[`SaveManga`](../internal/library/edit.go) 忽略表单传回的 `packed`。对原先已入库的作品，`MarkChanged` 比较修改前后的候选路径和 ComicInfo 字节，输出有变化时调用 `MarkStale`。系列变更还有[单独的回退规则](#整理和系列)。
+
+**目录树与数据库的差别**　[`readTree`](../internal/library/tree.go) 把 `pending` 放在「待整理」节点下。其他状态缺少分组时，树可以按标签推算显示目录，计算结果不会写回 `target_folder`。
+
+验证见 [TestPackAllGroupedRegardlessOfStatus](../internal/library/pack_batch_test.go)、[TestMoveToFolderOnlyChangesPlacement](../internal/library/organize_test.go) 和 [TestEditStatusCannotGrantPackedOrWriteToReadOnly](../internal/library/edit_test.go)。
+
+## 扫描和建档
+
+通过[漫画来源](../frontend/src/MangaSources.vue)添加待整理的原件。本地目录按工作库保存，可添加多个。EhViewer 下载目录和可选的导出库通过 `Configure(save)` 保存到桌面设置，沿用当前工作库、书库、翻译路径及网络设置，只支持一个下载目录。
+
+[主界面](../frontend/src/App.vue)在打开可写工作库或保存设置后读取路径。工作库保存整理进度，目标目录（`kavita_library`）存放打包后的 CBZ。未设置目标时可扫描、编辑和分组，单本、目录和全库打包及从 CBZ 恢复均不可用。已有 CBZ 可通过目标书库扫描恢复，条件见[打包和恢复](#打包和恢复)。
+
+| 界面入口 | Go 方法 | 读取范围和工作库变化 |
+| --- | --- | --- |
+| 漫画来源 → 本地目录 → 扫描预览 | [`StartLocalPreview`、`LocalPreviewResult`、`StartLocalApply`](../internal/library/local_tasks.go) | 后台预览图片目录和 ZIP，按任务编号读取候选。确认时后台重扫并[复核预览、整批提交勾选项](../internal/library/local_apply.go) |
+| 漫画来源 → 扫描 EhViewer | [`StartScan`](../internal/library/scan.go) | 同步下载源和可选的导出库。维持同一书库的已入库状态时只查路径、ZIP 结构和根级 `ComicInfo.xml`。恢复已入库状态仍需完整核验 |
+| 更多工具 → EhViewer 深度校验 | [`StartDeepScan`](../internal/library/scan.go) | 同样同步下载源。对路径和 XML 匹配的包逐项校验 CRC，计算内容指纹并与已有记录比较 |
+| 更多工具 → 从 CBZ 恢复 | [`StartTargetScan`](../internal/library/target_scan.go) | 独立递归盘点 CBZ，复扫也完整核验。可重建或补录工作库，保留已有整理资料，不同步下载记录、不清理作品、不改写 CBZ |
+
+入口验证见[首次添加与复扫](../frontend/src/LocalSources.test.ts)、[工作库设置](../frontend/src/Settings.test.ts)、[恢复与目标切换](../frontend/src/TargetScan.test.ts)和[任务与切库草稿](../frontend/src/tasks.test.ts)。
+
+### 本地来源首扫和复扫
+
+1. [来源设置](../internal/library/local_sources.go)按来源 ID 保存根目录和规则。[扫描](../internal/local/scan.go)默认每层图片一本、每个含图 ZIP 一本。导入前可合并目录图片，ZIP 仍单列。已导入作品不能改为合并或拆分。单本忽略按相对路径和图片内容生效，目录忽略跳过整棵子树。
+2. [预览](../frontend/src/LocalScan.vue)可修正资料。自动识别优先取[原件 XML](../internal/local/metadata.go)，缺项参考规则和原件名称。确认导入新书时生成 `local:<UUID>`，不沿用外来编号，不分组或加入系列。已有作品仅在勾选「重用资料规则」时重新应用，保留手改字段和单本标签排除记录。
+3. 按来源 ID 和相对路径定位原件，按页序比较图片内容。换图默认跳过。接受替换保留编号和整理结果，已入库的退回待重打。另建新书会解除旧记录的来源关联，保留旧记录与旧包。
+4. 仅在可靠扫描范围内确认原件缺失且无入库登记时可勾选清理。停用保留全部记录。[移除来源](../internal/library/local_books.go)按 `packed_path` 统计去留，确认后仅删除无登记的关联作品，有登记的解除来源关联。两种操作都保留原件和 CBZ。
+
+**进度和预览的有效期**　`local_preview` 和 `local_apply` 共用[任务栏](../frontend/src/TaskBar.vue)。[扫描进度](../internal/local/progress.go)以根层可扫描的子目录和 ZIP 各一项、根层散图合计一项计数。根层整树合并时按一项计算。无需为统计再遍历原件。工作库比对阶段总量未知，确认写入时按所选项计数。
+
+进度事件只携带摘要。最近成功的预览留在当前服务内存中，标记任务已读不消费候选。重载窗口后「漫画来源」用 `PendingLocalPreview` 取回任务和来源编号，切库或退出后不会恢复。点「查看预览」才由[预览弹窗](../frontend/src/LocalPreviewDialog.vue)按任务编号取回候选。后台确认失败时，原窗口保留勾选和资料修改，重载窗口后只能恢复原始候选。同步的 `PreviewLocal` 和 `ApplyLocal` 仍可直接调用。
+
+验证见 [扫描进度](../internal/local/progress_test.go)、[后台预览与确认](../internal/library/local_tasks_test.go)、[候选与规则](../internal/library/local_ingest_test.go)、[复扫与确认](../internal/library/local_scan_test.go) 和 [来源管理界面](../frontend/src/LocalSources.test.ts)。
+
+### EhViewer 首扫和复扫
+
+1. [`scanFolders` 和 `skipConflicts`](../internal/library/scan.go) 只看形如 `数字-标题` 的直接子目录。例如 `123-山间的风/` 对应 `gid=ehv:123`。同一 GID 出现多个目录时整组跳过，连该本的状态核对和清理也跳过。
+2. [`loadExport`](../internal/library/export.go) 只读查询 `DOWNLOADS` 和 `Gallery_Tags`。导出库未配置或不存在时可继续。文件存在但无法正常读取时扫描失败，避免错误清理。
+3. [`importGallery`](../internal/library/scan.go) 按 GID 建档。新书写入原始标题、`source_path`、待整理状态与时间戳。优先取导出库的非空标题，缺少时用目录名去掉编号前缀。扫描不会分组、创建系列或填写章节。
+4. 已有记录缺少导出资料时只更新变化的来源路径。有下载记录时可同步令牌、分类、非空原始标题、日文标题和语言，并补齐缺少的标签。保留整理后标题、子标题、备注、目标分组和系列关系。空 `source_path` 的记录单独走[接回原件](#接回原件)，当次跳过导出资料同步。
+
+**哪些记录会消失？** 离线扫描和深度校验的 [`reconcile`](../internal/library/reconcile.go) 跳过本地漫画。原先登记了来源路径、现确认该路径不存在，且当前没有登记包或同一书库中的登记包也确认缺失，才清理作品及其标签、系列关联。空来源路径不算丢源。书库不可访问或登记书库不同都不能证明旧包已丢失。
+
+**哪些书会核验 CBZ？** 清理判断之后，`reconcile` 只核验 `packed` 和 `organized`。即使留有路径，`pending` 和 `error` 也会跳过这一步。接回原件另行比对内容，离线扫描也可能读完整个包。
+
+验证见 [下载源扫描与清理](../internal/library/scan_test.go)、[目标书库复扫和冲突保护](../internal/library/target_scan_test.go) 和 [目标扫描界面](../frontend/src/TargetScan.test.ts)。
+
+## 标签和编辑
+
+同一个 `artist:示例作者` 可以在甲书上手动添加，在乙书上由扫描补入。两本书共享词条和译名，各自保留关联来源。[表结构](../internal/library/schema.go) 中有两个不同的字段。
+
+- **`tag_definitions.source`** 记录词条的创建来源。全库按 `(namespace, name)` 唯一，`display_name` 是共享译名。复用已有词条时保留原来源。
+- **`tags.origin`** 记录这本漫画与词条的关联来源。网络刷新按此字段保护 `manual`。作者 `artist`、社团 `group`、角色扮演者 `cosplayer` 都能参与分组。社团标签与目标分组是两个字段。
+
+| 写入入口 | 新词条 `source` | 新关联 `origin` | 已有关联如何处理 |
+| --- | --- | --- | --- |
+| [EhViewer 扫描](../internal/library/scan.go) | `ehtagtranslation` | `ehviewer` | 只补缺，保留同键关联。手动删掉的导出标签可能在复扫时补回 |
+| [本地导入与重用规则](../internal/library/local_metadata.go) | 自动为 `local`，手动新增为 `user` | `local` 或 `manual` | 只更新本地自动关联。手动删除的标签按作品排除，主动加回后解除排除 |
+| [详情手动添加](../internal/library/edit.go) | `user` | `manual` | 按命名空间和原名去重，保留未修改的关联 |
+| [ExHentai 网络刷新](../internal/library/fetch.go) | `ehtagtranslation` | `exhentai` | 保留手动标签。其余按网页结果增删，同键自动标签改为 `exhentai` |
+| [从 CBZ 新建记录](../internal/library/target_description.go) | `cbz` | `NULL` | 从 XML 的 `Tags` 恢复词条，无法恢复原来的手动标记 |
+| [同步标签翻译](../internal/library/translations.go) | `ehtagtranslation` | 无 | 按 `namespace:name` 更新共享译名，不给漫画新增标签 |
+
+**保存时点**　[详情编辑器](../frontend/src/editor.ts) 把资料和标签增删放入草稿。保存时以 `original_tags` 为基准合并修改，避免覆盖后台新加的标签。省略 `tags` 时不改关联。已保存标签切换手动或自动时立即调用 `SetTagManual`，取消手动时本地漫画写入 `local`，其余写入 `NULL`，放弃草稿不会撤销这次切换。
+
+**查找**　[列表搜索](../internal/library/list.go) 支持标题、GID、标签原名和译名。点击标签调用 `SearchByTag`，精确匹配命名空间和原名。选定来源类型或具体本地来源时调用 `SearchSource`，可叠加状态和精确标签。导出库的 `FEMALE`、`MALE`、`MISC`、`MIXED`、`OTHER` 列统一[映射](../internal/library/export.go)到 `tag`，网页刷新则保留[网页分类](../internal/library/website.go)。同名但命名空间不同的标签不会互相命中。
+
+**联网刷新**　全库补全调用 `StartFetchTags(nil)`，只选没有任何标签的 EhViewer 作品。传入 GID 列表会刷新指定的 EhViewer 作品，跳过本地漫画，空列表不处理任何作品。联网需要导出记录、令牌和网络凭据。[`saveGallery`](../internal/library/fetch.go) 同时用网页非空标题更新原标题和日文标题，保留整理后标题，按打包输出变化判断是否待重打。
+
+**译名与入库状态**　[`FormatTag`](../internal/cbz/book.go) 生成 `namespace:name` 或 `译名(namespace:name)`。译名同步只让实际输出变化的关联作品退回待重打。仅切换关联来源不改变包内描述。
+
+验证见 [草稿与标签合并](../internal/library/edit_test.go)、[翻译同步](../internal/library/tags_test.go)、[网络刷新](../internal/library/fetch_test.go) 和 [前端编辑](../frontend/src/edit.test.ts)。
+
+## 整理和系列
+
+### 分组和批量范围
+
+[`Organize` 和 `StartOrganize`](../internal/library/organize.go) 使用已保存的资料。仅当 `final_title` 为空时才生成整理后标题，优先采用日文标题，回退到原标题，清理首尾的标记和多余空白。分组由 `suggestedFolder` 按以下顺序确定。
+
+1. 本地漫画有建议分组时，优先沿用已有有效分组，未分组才采用建议值。
+2. 多个候选标签且已有有效分组时，沿用原分组。
+3. 否则，任一候选类别下有多个标签时，使用「多作者」。
+4. 其余按作者、社团、角色扮演者依次选取。有译名时目录名采用 `译名 (原名)`，没有候选时为 `_unknown`。
+
+在[详情整理面板](../frontend/src/OrganizeManga.vue)中，`MoveToTag` 只接受本书已有的分组候选标签。按目录移动调用 `MoveManga` 指定目标分组。两者都不搬动下载源，也不代替自动整理生成标题。
+
+在[目录面板](../frontend/src/DirectoryPanel.vue)中，作品按 GID 去重。整理和识别系列优先处理勾选项，无勾选时处理整目录。刷新目录标签处理整个目录中的 EhViewer 漫画，打包整个目录处理所有作品。目录树搜索和状态筛选只改变显示范围。
+
+### 系列归属与章序
+
+- [本地系列识别](../internal/library/local_detect.go)优先采用原始系列和卷章，缺项再参考标题和路径。整卷可按章处理，卷内分章时将卷号并入系列名。合包可识别为范围，特典保留编号。见[卷章与特典测试](../internal/library/local_detect_test.go)。
+- [系列识别](../internal/library/detect.go) 按目标分组生成预览，跳过已在系列中的作品。跨目录系列不参与自动匹配。[系列名](../internal/library/detect_title.go) 忽略大小写和空白后，只要一方是另一方的前缀即可成为候选。多个候选时需指定具体系列或改名新建。`ApplyDetectedSeries` 会复核预览，预览失效时整批拒绝。
+- [系列目录](../internal/library/series.go) 由成员实际分组决定，只有空系列使用 `series.target_folder`。一本漫画可加入多个系列，打包按 `manga_series.sort_order, series_id` 取第一条。界面按章序展示不改变该选择。
+- [成员关系](../internal/library/series_members.go) 按作品和系列保存。单章 `1`、范围 `2-3` 均存为 `chapter` 字符串。特典标志 `manga.is_special` 属于作品，编号 `4` 输出为 `SP04`。退出最后一个系列才自动清除此标志。
+- [界面改章](../frontend/src/series.ts) 只提交作品编号和章节，不改变排序。章节实际变化、增删成员关系、系列改名会让相关的已入库作品待重打。仅改排序时，打包选中的系列发生变化才回退。移出成员或删除系列会保留作品和原 CBZ。
+
+验证见 [自动整理与移动](../internal/library/organize_test.go)、[预览失效与同名候选](../internal/library/detect_test.go)、[系列成员变更](../internal/library/series_test.go) 和 [界面章序与草稿](../frontend/src/series.test.ts)。
+
+## 打包和恢复
+
+### 从整理记录到 CBZ
+
+| 阶段 | 规则 | 实现入口 |
+| --- | --- | --- |
+| 生成路径和描述 | 单本通常为 `分组/标题.cbz`，系列有章号时如 `作者/四季/2-3.cbz`。同名可追加 GID，已登记的带编号路径仍符合规则时优先沿用 | [`cbz.Load`](../internal/cbz/book.go)、[`chooseArchive`](../internal/library/pack_target.go) |
+| EhViewer 内容 | 按自然顺序读取作品目录顶层非隐藏普通文件，含附件。跳过子目录、文件符号链接和任意大小写的根级 `ComicInfo.xml`，在根目录生成一份新描述 | [`sourceFiles` 和 `writePayload`](../internal/library/pack_archive.go) |
+| 本地来源内容 | 只收录图片并生成一份根级描述。跨目录时根层在前，按目录和文件名自然排序后统一编号。按页序核对已确认的图片内容，另行核对旧包登记的内容指纹，拒绝写入未确认的新图 | [页序](../internal/local/pages.go)、[本地打包](../internal/library/local_pack.go) |
+| 缺源重建 | 来源不存在或没有可用图片时，可从当前书库能核实归属的旧包重建。按原序复制内容并校验，避免用残留附件替换唯一存本 | [旧件归属](../internal/library/pack_target.go)、[重建测试](../internal/library/pack_rebuild_test.go) |
+| 写入与提交 | 同步临时包后复查整理记录、目录、旧件和占用。发布新包，提交路径、书库归属、内容指纹和状态，复核通过后才清理旧件。失败时保留或恢复可用副本 | [`finish`](../internal/library/pack.go)、[提交](../internal/library/pack_catalog.go)、[失败恢复](../internal/library/pack_publish.go) |
+| 移除当前包 | `PrepareRemoval` 展示上次登记的文件及风险，`RemoveArchive` 再次核对确认信息。优先使用系统回收，明确不支持时才单独确认永久删除 | [移除流程](../internal/library/remove.go)、[换版测试](../internal/library/remove_version_test.go) |
+
+### 校验能证明什么
+
+- [`VerifyMetadata`](../internal/cbz/verify.go) 检查登记路径、ZIP 结构、唯一的根级 `ComicInfo.xml` 和至少一个其他普通文件。描述与工作库生成结果逐字节比较。批量打包跳过已入库作品前调用 `Verify`，额外读取包内普通文件并检查 CRC。
+- [内容指纹](../internal/cbz/payload.go) 依据普通文件名、内容和顺序计算，忽略目录条目、根级 `ComicInfo.xml`、压缩方式和时间戳。其他 XML 按附件处理。[完整扫描核验](../internal/library/archive_check.go) 发现指纹与上次记录不同时，保护存疑路径。已入库状态、CRC 和包内指纹都不能单独证明原件已收齐或图片可解码。
+- [目标书库盘点](../internal/library/target_inventory.go) 先查路径和 GID 冲突，再逐包核验。[新建记录](../internal/library/target_description.go) 要求规范的目录层级、`ComicInfo.xml` 中唯一的 `ehv:数字` 或 `local:UUID` 编号，以及可还原的路径和描述。EhViewer 包调用 `PayloadFingerprint`，额外要求至少一个文件具有受支持的图片扩展名。[本地包](../internal/local/archive.go)除描述外只允许根级图片，检查重名和页序。核验通过才登记为已入库。
+- [目标复扫](../internal/library/target_scan.go) 确认缺包时保留路径并让已入库作品待重打。目录不可访问时单列未核验。自动跟随分组移动要求同库完整盘点、旧位置已空、内容指纹一致、分组以下的相对路径不变，且没有多系列或待重打的分组冲突。
+
+### 接回原件
+
+从目标 CBZ 恢复的新记录以空 `source_path` 表示尚未关联原件。[本地来源预览](../internal/library/local_scan.go)按图片内容和顺序匹配无源记录或本次确认缺失的原件。双向唯一时预选接回或更新位置，有歧义时需手选。见[本地打包和恢复测试](../internal/library/local_pack_test.go)。
+
+扫描 EhViewer 下载源时，[`reconnectSource`](../internal/library/source_match.go) 只在同 GID 来源唯一、登记包归属明确、待打包的图片和附件名称、内容及顺序一致时自动接回。
+
+有差异的候选通过[核对原件对话框](../frontend/src/SourceCandidates.vue)确认。`ConfirmSource` 要求候选仍在最近的任务结果中，重新检查来源唯一性、路径和指纹。确认只补来源，不改整理状态或现有包。若要用新来源更新已入库的包，可单本重打。[批量打包](../internal/library/pack_catalog.go)仍会跳过核验通过的已入库作品。
+
+验证见 [路径与 XML](../internal/cbz/book_test.go)、[写入回滚](../internal/library/pack_faults_test.go)、[接回原件](../internal/library/source_match_test.go) 和 [整库恢复验收](../acceptance/target_scan_test.go)。
+
+## 工作库和后台任务
+
+**工作库与书库**　SQLite 工作库以 `manga.gid` 关联来源、标签、系列和入库记录。目标书库存放 CBZ。[`archiveRoot`](../internal/library/archive_root.go) 优先取单本登记的书库根目录，再回退到工作库的初始书库。解析 `packed_path` 时要使用所属书库。
+
+| 操作 | 读写边界 |
+| --- | --- |
+| [只读打开](../internal/library/library.go) | `Open` 只浏览整理库，不升级或替换已保存的工作库设置。拒绝存在未合并日志的数据库 |
+| [从旧库导入](../internal/library/import.go) | 先制作并核验备份，再从备份恢复到新文件。只在副本上[升级](../internal/library/upgrade.go)，按 GID 核对升级前后的 `source_path` 与 `packed_path` |
+| [在当前工作库保存新书库目录](../internal/library/archive_root.go) | `saveLibrarySwitch` 不打开新目录的 CBZ。登记在其他书库的已入库作品转为待重打，旧归属和路径保留。用户之后可扫描目标书库，或逐本打包重新登记 |
+| [打开或导入另一工作库](../internal/library/setup.go) | 工作库或目标路径变化、存在已入库记录且书库可访问时，`activate` 可调用 `verifyLibrarySwitch` 核验异库登记。单独导入没有旧配置的数据库时保留原状态 |
+
+写入、回滚和清理都要保护[当前与历史来源](../internal/library/sources.go)，包括 EhViewer 下载源和本地来源。通过[路径检查](../internal/safepath/)解析物理路径和别名，防止目标与来源相同或互相包含。测试仅用隔离的合成数据。
+
+**服务调用**　[桌面入口](../main.go) 注册 `library.Service` 和 `library.Dialogs`，名称与 [Wails 绑定](../frontend/src/bridge.ts) 一致。前端从[作品操作](../frontend/src/library.ts)和[后台任务](../frontend/src/taskApi.ts)调用对应方法。
+
+**事务与进度**　[前台写入](../internal/library/write.go)与[后台任务](../internal/library/tasks.go)共用写锁。任务期间其他写入和切库请求会被拒绝，浏览通过 `readSnapshot` 读取已提交数据。扫描整批提交，批量整理、网络刷新和打包逐本提交。前端[接收任务事件](../frontend/src/tasks.ts)，按任务编号和序号过滤过期消息，静默 5 秒后补查快照。正常退出等待写入完成，重开可恢复最近一次未读结果。
+
+验证见 [切换书库](../internal/library/archive_root_test.go)、[来源保护](../internal/library/protection_test.go)、[任务中浏览](../internal/library/concurrent_test.go)、[进度与结果](../frontend/src/tasks.test.ts) 和 [工作库验收](../acceptance/workflow_test.go)。运行方式见 [README 的测试与验证](../README.md#测试与验证)。

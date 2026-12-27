@@ -6,7 +6,7 @@ const api = vi.hoisted(() => ({
   resume: vi.fn(), getDetail: vi.fn(), searchManga: vi.fn(), loadTree: vi.fn(),
   startFetchTags: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
 }))
-vi.mock('./settings', () => api)
+vi.mock('./settings', () => ({ ...api, currentPaths: async () => ({ kavita_library: '/sample/library' }) }))
 vi.mock('./library', () => api)
 vi.mock('./taskApi', () => api)
 

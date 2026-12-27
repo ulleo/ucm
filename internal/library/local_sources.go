@@ -129,6 +129,9 @@ func (s *Service) SaveLocalSource(src local.Source) (local.Source, error) {
 		s.prepareLog(p)
 		return setLocalConfig(tx, localSourceKey+src.ID, src)
 	})
+	if cached := s.preview.Load(); err == nil && cached != nil && cached.preview.Source.ID == src.ID {
+		s.preview.Store(nil)
+	}
 	return src, err
 }
 

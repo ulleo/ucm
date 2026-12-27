@@ -4,12 +4,15 @@ import { useTasks } from './tasks'
 import PackProgressBar from './PackProgressBar.vue'
 import SourceCandidates from './SourceCandidates.vue'
 
-defineEmits<{ connected: [] }>()
+defineProps<{ canReview?: boolean }>()
+defineEmits<{ connected: []; review: [] }>()
 const { progress, error, running } = useTasks()!
 const scanLabel = computed(() => {
-  if (progress.value?.phase === 'scanning') return '离线扫描'
+  if (progress.value?.phase === 'scanning') return '扫描 EhViewer'
   if (progress.value?.phase === 'deep_scanning') return '深度校验'
   if (progress.value?.phase === 'target_scanning') return '扫描目标书库'
+  if (progress.value?.phase === 'local_preview') return '扫描本地目录'
+  if (progress.value?.phase === 'local_apply') return '处理本地漫画'
 })
 </script>
 
@@ -19,6 +22,19 @@ const scanLabel = computed(() => {
       <p v-if="error" role="alert" class="text-rose-800">{{ error }}</p>
       <PackProgressBar v-if="progress?.status === 'running' && progress.packing"
                        :pack="progress.packing" :total="progress.total" />
+      <div v-else-if="progress?.status === 'running' && (progress.phase === 'local_preview' || progress.phase === 'local_apply')"
+           role="status" class="space-y-1.5 text-teal-800">
+        <div class="flex items-center gap-3">
+          <strong class="shrink-0">{{ scanLabel }}</strong>
+          <span class="min-w-0 truncate" :title="progress.message">{{ progress.message || '正在准备…' }}</span>
+          <span class="ml-auto shrink-0 text-xs text-slate-500">可继续浏览 · 退出前会等待任务完成</span>
+        </div>
+        <div class="flex items-center gap-3">
+          <progress aria-label="任务进度" class="h-2 min-w-0 flex-1 accent-teal-700"
+                    :value="progress.total ? progress.current : undefined" :max="progress.total || 1" />
+          <span v-if="progress.total" class="shrink-0 text-xs tabular-nums">{{ progress.current }} / {{ progress.total }}</span>
+        </div>
+      </div>
       <div v-else-if="progress?.status === 'running'" role="status" class="flex items-center gap-3 text-teal-800">
         <span v-if="scanLabel" class="shrink-0 font-semibold">{{ scanLabel }}</span>
         <progress class="h-2 w-32 shrink-0 accent-teal-700" :value="progress.total && progress.phase !== 'packing' ? progress.current : undefined"
@@ -28,10 +44,18 @@ const scanLabel = computed(() => {
         <span class="ml-auto shrink-0 text-xs text-slate-500">退出前会等待任务完成</span>
       </div>
       <p v-else-if="progress?.status === 'failed'" role="alert" class="text-rose-800">
-        <template v-if="scanLabel">{{ scanLabel }}失败 · </template>{{ progress.message }}
+        <template v-if="scanLabel">{{ scanLabel }}{{ progress.phase === 'scanning' ? ' ' : '' }}失败 · </template>{{ progress.message }}
       </p>
-      <div v-else-if="progress?.result" role="status">
-        <p v-if="progress.phase === 'packing'" :class="progress.result.failed ? 'text-rose-800' : 'text-teal-800'">
+      <div v-else-if="progress?.result" role="status" :class="{ 'py-1.5': progress.phase === 'local_preview' }">
+        <p v-if="progress.phase === 'local_preview'" class="text-teal-800">
+          「{{ progress.result.source_name }}」扫描完成 · 候选 {{ progress.result.total }} 本 · 新书 {{ progress.result.new }} 本
+          <span v-if="progress.result.preview_warnings" class="text-amber-800"> · {{ progress.result.preview_warnings }} 条提示</span>
+          · 尚未导入
+        </p>
+        <p v-else-if="progress.phase === 'local_apply'" class="text-teal-800">
+          「{{ progress.result.source_name }}」已处理 {{ progress.result.total }} 本<template v-if="progress.result.new">，其中 {{ progress.result.new }} 本新书已加入「待整理」</template>。
+        </p>
+        <p v-else-if="progress.phase === 'packing'" :class="progress.result.failed ? 'text-rose-800' : 'text-teal-800'">
           打包 {{ progress.result.total }} 本 · 成功 {{ progress.result.success }} · 未变化跳过 {{ progress.result.skipped }} · 失败 {{ progress.result.failed }}
         </p>
         <p v-else-if="progress.phase === 'fetching_tags'" class="text-teal-800">
@@ -47,7 +71,7 @@ const scanLabel = computed(() => {
         </p>
         <p v-else class="text-teal-800">
           <template v-if="progress.phase === 'deep_scanning'">深度校验完成 · CBZ 校验通过 {{ progress.result.verified ?? 0 }} 本 ·</template>
-          扫描 {{ progress.result.total }} 本 · 新增 {{ progress.result.new }} · 更新 {{ progress.result.updated }}
+          扫描 EhViewer {{ progress.result.total }} 本 · 新增 {{ progress.result.new }} · 更新 {{ progress.result.updated }}
           · 清理 {{ progress.result.removed }} · 待重打 {{ progress.result.stale_packed }} · 恢复已入库 {{ progress.result.restored_packed }}
           <strong v-if="progress.result.source_conflicts" class="text-amber-900">
             · 因来源冲突跳过 {{ progress.result.source_conflicts }} 本，展开提示查看目录
@@ -70,6 +94,10 @@ const scanLabel = computed(() => {
         </details>
       </div>
     </div>
+    <button v-if="canReview && !running && progress?.phase === 'local_preview' && progress.status === 'completed'"
+            class="primary shrink-0" aria-haspopup="dialog" @click="$emit('review')">查看预览</button>
+    <button v-if="canReview && !running && progress?.phase === 'local_apply' && progress.status === 'failed'"
+            class="secondary shrink-0" aria-haspopup="dialog" @click="$emit('review')">返回预览</button>
     <button v-if="!running" class="shrink-0 text-slate-600 hover:bg-slate-100" @click="progress = undefined; error = ''">关闭提示</button>
   </section>
 </template>

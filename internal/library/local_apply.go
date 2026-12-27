@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/ulleo/ucm/internal/local"
+	"github.com/ulleo/ucm/internal/tasks"
 )
 
 type LocalChoice struct {
@@ -20,26 +21,37 @@ type LocalChoice struct {
 }
 
 func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
-	return Write(s, func(tx *sql.Tx, p Paths) error {
-		input, err := readLocalScanInput(tx, p.Database, id)
+	return WithWritable(s, func(db *sql.DB, p Paths) error {
+		_, err := s.applyLocal(db, p, id, token, choices, func(int, int, string) {})
+		return err
+	})
+}
+
+func (s *Service) applyLocal(db *sql.DB, p Paths, id, token string, choices []LocalChoice, report tasks.Report) (tasks.Result, error) {
+	var result tasks.Result
+	err := inTransaction(db, func(tx *sql.Tx) error {
+		input, err := readLocalScanInput(tx, p.Database, id, report)
 		if err != nil {
 			return err
 		}
-		scan, err := scanLocal(input)
+		scan, err := scanLocal(input, "复核", report)
 		if err != nil {
 			return err
 		}
 		if scan.Token != token {
 			return errLocalExpired
 		}
+		result = tasks.Result{SourceID: id, SourceName: scan.Source.Name, Total: len(choices)}
+		writing := scan.Source.Name + " · 正在写入工作库"
+		report(0, result.Total, writing)
 		candidates := make(map[string]LocalCandidate, len(scan.Items))
 		for _, c := range scan.Items {
 			candidates[c.Item.Path] = c
 		}
-		ignored := len(scan.src.Ignored)
+		ignored := len(scan.Source.Ignored)
 		merged := false
 		used := make(map[string]bool)
-		for _, choice := range choices {
+		for i, choice := range choices {
 			c, ok := candidates[choice.Path]
 			if c.State == "reconnect" && c.GID == "" && slices.Contains(c.Matches, choice.GID) {
 				c.GID = choice.GID
@@ -63,24 +75,24 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 				choice.Action == "reconnect" && c.State == "reconnect" && c.GID != "",
 				choice.Action == "replace" && c.State == "changed":
 				if c.Item.Kind == "merge" {
-					keepLocalMerge(&scan.src, c.Item.Path)
+					keepLocalMerge(&scan.Source, c.Item.Path)
 					merged = true
 				}
-				if err := linkLocalBook(tx, scan.src, c); err != nil {
+				if err := linkLocalBook(tx, scan.Source, c); err != nil {
 					return err
 				}
 			case choice.Action == "cleanup" && c.State == "missing":
-				if info, err := os.Stat(scan.src.Root); err != nil || !info.IsDir() {
+				if info, err := os.Stat(scan.Source.Root); err != nil || !info.IsDir() {
 					return errLocalExpired
 				}
-				if _, err := os.Lstat(filepath.Join(scan.src.Root, filepath.FromSlash(c.Item.Path))); !os.IsNotExist(err) {
+				if _, err := os.Lstat(filepath.Join(scan.Source.Root, filepath.FromSlash(c.Item.Path))); !os.IsNotExist(err) {
 					return errLocalExpired
 				}
 				if err := removeLocalBook(tx, c.GID); err != nil {
 					return err
 				}
 			case choice.Action == "ignore" && (c.State == "new" || c.State == "duplicate"):
-				scan.src.Ignored = append(scan.src.Ignored, local.Ignored{Path: c.Item.Path, Hash: c.Item.Hash})
+				scan.Source.Ignored = append(scan.Source.Ignored, local.Ignored{Path: c.Item.Path, Hash: c.Item.Hash})
 			case choice.Action == "import" && (c.State == "new" || c.State == "changed" || c.State == "duplicate"):
 				if c.State == "changed" {
 					r, err := loadLocalRecord(tx, c.GID)
@@ -91,27 +103,35 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 						return err
 					}
 				}
-				if err := importLocal(tx, scan.src, c.Item, choice.Metadata); err != nil {
+				if err := importLocal(tx, scan.Source, c.Item, choice.Metadata); err != nil {
 					return err
 				}
+				result.New++
 			default:
 				return errLocalExpired
 			}
+			report(i+1, result.Total, writing)
 		}
 		if merged {
 			books, err := readLocalBooks(tx)
 			if err != nil {
 				return err
 			}
-			if err := checkLocalBoundaries(scan.src, books); err != nil {
+			if err := checkLocalBoundaries(scan.Source, books); err != nil {
 				return err
 			}
 		}
-		if merged || len(scan.src.Ignored) > ignored {
-			return setLocalConfig(tx, localSourceKey+id, scan.src)
+		if merged || len(scan.Source.Ignored) > ignored {
+			return setLocalConfig(tx, localSourceKey+id, scan.Source)
 		}
 		return nil
 	})
+	if err != nil {
+		return tasks.Result{}, err
+	}
+	s.preview.Store(nil)
+	result.Success = result.Total
+	return result, nil
 }
 
 func setLocalOriginal(r *local.Record, src local.Source, item local.Item) string {

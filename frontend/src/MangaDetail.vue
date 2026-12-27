@@ -84,10 +84,10 @@ onMounted(load)
                   :disabled="!item.source_path || !item.source_exists" @click="open('source')">
             <UiIcon name="folder" />{{ item.source_kind === 'zip' ? 'ZIP 所在目录' : '源目录' }}
           </button>
-          <button class="secondary" aria-label="打开目标目录" :disabled="!item.packed_path"
+          <button class="secondary" aria-label="打开上次打包目录" :disabled="!item.packed_path"
                   :title="item.packed_path ? '打开上次打包所在目录 · ' + item.packed_path : '尚未打包，暂无目标目录'"
                   @click="open('target')">
-            <UiIcon name="folder" />目标目录
+            <UiIcon name="folder" />打包目录
           </button>
           <button v-if="locate" class="link ml-auto" @click="$emit('locate')"><UiIcon name="tree" />在树中定位</button>
         </div>
@@ -115,7 +115,7 @@ onMounted(load)
         </p>
         <p v-else-if="!item.source_path && item.packed_path">未关联下载源。请保留原 CBZ，核实归属后可用它重新打包。</p>
         <p v-else-if="!item.source_exists">源目录不存在或无法访问。<template v-if="item.packed_path">请保留上次打包的 CBZ。</template></p>
-        <p v-if="!local && !item.has_token && item.source_path">缺少 EhViewer 元数据。请在设置中选择含本书下载记录的导出库，再离线扫描。</p>
+        <p v-if="!local && !item.has_token && item.source_path">缺少 EhViewer 元数据。<template v-if="writable">可在「漫画来源」中编辑 EhViewer，选择导出库后重新扫描。</template></p>
       </div>
       <div v-if="editing" class="mt-3 grid grid-cols-3 gap-2 text-xs text-slate-600">
         <label v-for="(label, key) in fields" :key="key" :class="{ 'col-span-3': key !== 'category' && key !== 'language' }">
@@ -131,7 +131,7 @@ onMounted(load)
           <textarea v-model="form.notes" aria-label="备注" rows="2" class="field"></textarea>
         </label>
       </div>
-      <OrganizeManga v-if="writable" :item="item" :saving="saving" />
+      <OrganizeManga v-if="writable" :item="item" :saving="saving" :load-error="error" />
       <dl v-else class="metadata">
         <dt>目标分组</dt>
         <dd>{{ item.target_folder && item.target_folder !== '_unknown' ? item.target_folder : '未分组' }}</dd>

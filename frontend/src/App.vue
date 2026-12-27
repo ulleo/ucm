@@ -1,37 +1,57 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
 import { openLibrary, type Page } from './library'
 import LibraryBrowser from './LibraryBrowser.vue'
 import TaskBar from './TaskBar.vue'
 import LibraryTools from './LibraryTools.vue'
+import { scanCleanup } from './status'
 import UiIcon from './UiIcon.vue'
 import { provideTasks } from './tasks'
 import { startDeepScan, startPackAll, startScan, startTargetScan } from './taskApi'
 import Settings from './Settings.vue'
-import LocalSources from './LocalSources.vue'
-import { resume } from './settings'
+import MangaSources from './MangaSources.vue'
+import LocalPreviewDialog from './LocalPreviewDialog.vue'
+import { startLocalPreview, type LocalPreviewRef, type LocalSource } from './local'
+import { currentPaths, resume, type Paths } from './settings'
 
 const browser = ref<InstanceType<typeof LibraryBrowser>>()
-const { start, running, restoreTasks } = provideTasks(() => browser.value?.refresh())
+const { start, progress, running, restoreTasks } = provideTasks(() => browser.value?.refresh())
 const generation = ref(0)
 const settings = ref(false)
-const local = ref(false)
+const sources = ref(false)
+const review = ref<InstanceType<typeof LocalPreviewDialog>>()
+const ready = ref<LocalPreviewRef>()
+const paths = shallowRef<Paths>()
+const target = computed(() => paths.value?.kavita_library)
+const pathError = ref(false)
 const libraryChanged = ref(false)
 const confirmations = {
   pack: {
     title: '全库打包',
     label: '开始打包',
-    details: ['按已保存的整理信息打包全部已分组漫画，不受当前筛选影响。已入库且路径和元数据核验通过的作品会自动跳过。'],
-    launch: () => startPackAll(),
+    get details() {
+      return [
+        ...(target.value ? ['目标目录 · ' + target.value] : []),
+        '按已保存的整理信息打包全部已分组漫画，不受当前筛选影响。包括已分组的待整理作品。已入库且路径和元数据核验通过的作品会自动跳过。',
+      ]
+    },
+    launch: () => start(startPackAll),
   },
   verify: {
     title: '深度校验',
     label: '开始校验',
     details: [
-      '本次会执行离线扫描，同步下载记录并核对 CBZ，还会逐页校验图片的 CRC。耗时较长，期间可继续浏览。',
+      '将同步 EhViewer 下载记录，并逐页校验对应 CBZ 的 CRC。不会扫描本地目录。耗时较长，期间可继续浏览。',
+      scanCleanup,
       '发现损坏的 CBZ 时，会在工作库中将对应作品标记为待重打，不会修改下载源或 CBZ 文件。',
     ],
-    launch: () => startDeepScan(),
+    launch: () => start(startDeepScan),
+  },
+  readOnly: {
+    title: '只读打开其他工作库？',
+    label: '仍然打开',
+    get details() { return [`有 ${browser.value?.draftCount} 本漫画的编辑尚未保存。打开其他工作库后，这些修改会丢失。`] },
+    launch: () => load(),
   },
 }
 const confirmTask = shallowRef<typeof confirmations[keyof typeof confirmations]>()
@@ -40,10 +60,56 @@ const page = ref<Page>()
 const busy = ref(false)
 const error = ref('')
 
+// Closing the task notice shouldn't require another scan of a large source.
+watch(progress, task => {
+  if (task?.status !== 'completed') return
+  if (task.phase === 'local_preview' && task.result?.source_id) {
+    ready.value = { task: task.task_id, source: task.result.source_id }
+  }
+  if (task.phase === 'local_apply') ready.value = undefined
+})
+
+function changeSources(list: LocalSource[], id: string) {
+  if (ready.value?.source === id) {
+    if (progress.value?.task_id === ready.value.task) progress.value = undefined
+    ready.value = undefined
+  }
+  browser.value?.refreshSources(list)
+}
+
+function preview(id: string) {
+  sources.value = false
+  start(() => startLocalPreview(id))
+}
+
+async function openReview() {
+  sources.value = false
+  await nextTick()
+  review.value?.open()
+}
+
+let pathRequest = 0
+async function readPaths() {
+  const id = ++pathRequest
+  paths.value = undefined
+  pathError.value = false
+  if (!page.value?.writable) return
+  try {
+    const saved = await currentPaths()
+    if (id !== pathRequest) return
+    paths.value = saved
+    if (!saved.kavita_library) libraryChanged.value = false
+  } catch {
+    if (id === pathRequest) pathError.value = true
+  }
+}
+
 function opened(result: Page) {
   generation.value++
+  ready.value = undefined
   restoreTasks(!!result.writable)
   page.value = result
+  readPaths()
   settings.value = false
   libraryChanged.value = false
   error.value = ''
@@ -51,11 +117,13 @@ function opened(result: Page) {
 
 function saved(changed: boolean) {
   settings.value = false
-  libraryChanged.value = changed
+  if (changed) libraryChanged.value = true
+  readPaths()
   browser.value?.refresh()
 }
 
 function scanTarget() {
+  if (!target.value) return
   start(async () => {
     const id = await startTargetScan()
     libraryChanged.value = false
@@ -73,9 +141,15 @@ async function askToStart(task: keyof typeof confirmations) {
 
 function startConfirmedTask() {
   if (!confirmTask.value || busy.value || running.value) return
-  const { launch } = confirmTask.value
+  const task = confirmTask.value
   taskDialog.value?.close()
-  start(launch)
+  if (task === confirmations.pack && !target.value) return
+  task.launch()
+}
+
+function openReadOnly() {
+  if (browser.value?.draftCount) askToStart('readOnly')
+  else load()
 }
 
 async function load(restore = false) {
@@ -100,33 +174,24 @@ async function load(restore = false) {
         <img src="/ucm.svg" alt="" class="size-9 shrink-0 scale-[calc(1024/824)]">
         <span class="shrink-0 text-lg font-semibold tracking-tight" :class="{ 'max-[1030px]:hidden': page }">ucm</span>
         <div v-if="page" class="min-w-0 min-[1031px]:ml-1 min-[1031px]:border-l min-[1031px]:border-slate-200 min-[1031px]:pl-4">
-          <div class="truncate text-sm font-semibold" :title="page.name">{{ page.name }}</div>
           <div class="flex items-center gap-1.5 whitespace-nowrap text-xs text-slate-600">
-            <span class="size-1.5 rounded-full" :class="!page.writable ? 'bg-slate-400' : running ? 'bg-amber-500' : 'bg-emerald-600'"></span>
-            {{ !page.writable ? '只读模式' : running ? '工作库 · 暂停写入' : '工作库 · 可写' }}
+            <span class="truncate text-sm font-semibold text-slate-800" :title="page.name">{{ page.name }}</span>
+            <span class="size-1.5 shrink-0 rounded-full" :class="!page.writable ? 'bg-slate-400' : running ? 'bg-amber-500' : 'bg-emerald-600'"></span>
+            <span class="shrink-0">{{ !page.writable ? '只读模式' : running ? '工作库 · 暂停写入' : '工作库 · 可写' }}</span>
           </div>
+          <p v-if="target" :title="target" class="truncate text-xs text-slate-600">目标目录 · {{ target }}</p>
+          <button v-else-if="pathError" class="p-0! text-xs! text-rose-800" @click="readPaths">无法读取路径，点击重试</button>
+          <p v-else-if="!target && paths" class="text-xs text-amber-800">打包前请在「设置」中选择目标目录</p>
         </div>
       </div>
       <div class="ml-auto flex shrink-0 items-center gap-2">
         <template v-if="page?.writable">
-          <div role="group" aria-label="扫描" class="flex items-center rounded-lg border border-slate-200">
-            <button :disabled="busy || running" class="hover:bg-slate-50" aria-haspopup="dialog"
-                    title="管理和预览图片目录与 ZIP" @click="local = true">
-              <UiIcon name="folder" />本地来源
-            </button>
-            <span class="h-4 border-l border-slate-200"></span>
-            <button :disabled="busy || running" class="hover:bg-slate-50"
-                    title="扫描 EhViewer 下载源，同步下载记录，核对路径和元数据" @click="start(startScan)">
-              <UiIcon name="scan" />离线扫描
-            </button>
-            <span class="h-4 border-l border-slate-200"></span>
-            <button :disabled="busy || running" class="hover:bg-slate-50"
-                    title="从书库中的 CBZ 恢复或补录作品，只更新工作库，无需下载源或导出库" @click="scanTarget">
-              <UiIcon name="library" />扫描目标书库
-            </button>
-          </div>
-          <LibraryTools :disabled="busy || running" @verify="askToStart('verify')" @open="load()" />
-          <button class="primary" :disabled="busy || running" aria-haspopup="dialog" @click="askToStart('pack')">
+          <button class="secondary" :disabled="busy || running || !paths" aria-haspopup="dialog"
+                  title="添加和扫描本地目录或 EhViewer 下载目录" @click="sources = true">
+            <UiIcon name="folder" />漫画来源
+          </button>
+          <LibraryTools :no-target="!target" :no-download="!paths?.ehviewer_download" :disabled="busy || running" @verify="askToStart('verify')" @open="openReadOnly" @restore="scanTarget" />
+          <button class="primary" :disabled="busy || running || !target" aria-haspopup="dialog" @click="askToStart('pack')">
             <UiIcon name="box" />全库打包
           </button>
         </template>
@@ -138,19 +203,19 @@ async function load(restore = false) {
       </div>
     </header>
 
-    <section v-if="libraryChanged" aria-label="书库变更提醒"
+    <section v-if="libraryChanged && target" aria-label="书库变更提醒"
              class="flex shrink-0 items-center gap-3 border-b border-teal-200 bg-teal-50 px-(--gutter) py-3 text-teal-950">
       <UiIcon name="library" class="size-5 text-teal-700" />
       <div role="status" class="min-w-0 flex-1">
         <p class="text-sm font-semibold">书库位置已更改，新目录尚未扫描</p>
         <p class="mt-0.5 text-xs leading-5">登记在其他书库的作品会从「已入库」退回「已整理」，保留原路径和 CBZ。扫描通过后恢复「已入库」。</p>
       </div>
-      <button class="primary" :disabled="busy || running" @click="scanTarget">扫描目标书库</button>
+      <button class="primary" :disabled="busy || running" @click="scanTarget">从 CBZ 恢复</button>
       <button class="text-teal-900 hover:bg-teal-100" @click="libraryChanged = false">关闭</button>
     </section>
-    <TaskBar @connected="browser?.refresh()" />
+    <TaskBar :can-review="!!ready" @review="openReview" @connected="browser?.refresh()" />
     <p v-if="error" role="alert" class="max-h-20 overflow-auto bg-rose-50 px-6 py-2 text-center text-sm wrap-anywhere text-rose-800">{{ error }}</p>
-    <LibraryBrowser v-if="page" ref="browser" :key="generation" :initial="page" />
+    <LibraryBrowser v-if="page" ref="browser" :key="generation" :initial="page" :no-target="!target" :can-add-source="!!paths" @sources="sources = true" />
 
     <section v-else class="m-auto flex min-h-0 flex-col items-center overflow-auto px-6 py-6 text-center">
       <svg aria-hidden="true" width="208" height="128" viewBox="0 0 208 128">
@@ -167,9 +232,9 @@ async function load(restore = false) {
           <path stroke="white" d="M107 43v17M107 80v7" />
         </g>
       </svg>
-      <h1 class="mt-5 text-2xl font-semibold">打开整理库</h1>
+      <h1 class="mt-5 text-2xl font-semibold">打开工作库</h1>
       <p class="mt-3 text-sm leading-6 text-slate-600">
-        打开或新建工作库，整理本地图片、ZIP 或 EhViewer 下载的漫画，<br>也可以从已有 CBZ 恢复书库记录。
+        工作库保存漫画资料和整理进度。<br>打开后，在「漫画来源」添加本地图片、ZIP 或 EhViewer 下载目录。
       </p>
       <div class="mt-7 flex gap-3">
         <button class="secondary px-5! py-2.5!" :disabled="busy || running" @click="load()">
@@ -180,14 +245,17 @@ async function load(restore = false) {
       </div>
     </section>
   </main>
-  <LocalSources v-if="local" @changed="browser?.refreshSources($event)" @close="local = false" />
-  <Settings v-if="settings" :writable="!!page?.writable" @opened="opened" @synced="browser?.refresh()"
+  <MangaSources v-if="sources && paths" :paths="paths" :ready-source="ready?.source" @configured="paths = $event"
+                @changed="changeSources" @close="sources = false" @preview="preview" @review="openReview" @ready="ready = $event"
+                @scan="sources = false; start(startScan)" />
+  <LocalPreviewDialog v-if="ready" :key="ready.task" ref="review" :task="ready.task" />
+  <Settings v-if="settings" :writable="!!page?.writable" :draft-count="browser?.draftCount" @opened="opened" @synced="browser?.refresh()"
             @saved="saved" @cancel="settings = false" />
   <dialog v-if="confirmTask" ref="taskDialog" role="dialog" aria-labelledby="task-heading" aria-describedby="task-description"
           class="m-auto w-full max-w-md rounded-2xl bg-white p-6 text-slate-800 shadow-xl backdrop:bg-slate-950/30"
           @close="confirmTask = undefined">
     <h2 id="task-heading" class="text-xl font-semibold">{{ confirmTask.title }}</h2>
-    <div id="task-description" class="my-4 space-y-2 text-sm leading-6 text-slate-600">
+    <div id="task-description" class="my-4 wrap-anywhere space-y-2 text-sm leading-6 text-slate-600">
       <p v-for="line in confirmTask.details" :key="line">{{ line }}</p>
     </div>
     <div class="flex justify-end gap-3">

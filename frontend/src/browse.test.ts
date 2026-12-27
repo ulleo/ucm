@@ -5,7 +5,7 @@ import { getSeries } from './series'
 import LibraryBrowser from './LibraryBrowser.vue'
 
 vi.mock('./library', () => ({
-  searchManga: vi.fn(), searchByTag: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(),
+  searchManga: vi.fn(), searchSource: vi.fn(), searchByTag: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(),
 }))
 vi.mock('./series', () => ({ getSeries: vi.fn() }))
 
@@ -231,6 +231,7 @@ test('从列表点作者后精确查全库，翻页、刷新和状态筛选保�
 
 test('从树里点同名社团切回列表，保留树筛选，清除后迟到的标签结果不会覆盖普通列表', async () => {
   const late = deferred<library.Page>()
+  vi.mocked(library.searchSource).mockResolvedValue(page)
   const exact = vi.mocked(library.searchByTag).mockClear().mockReturnValueOnce(late.promise)
   vi.mocked(library.searchManga).mockResolvedValue(page)
   vi.mocked(library.loadTree).mockResolvedValue(folders)
@@ -238,12 +239,15 @@ test('从树里点同名社团切回列表，保留树筛选，清除后迟到�
     ...detail, tags: [...detail.tags, { ...detail.tags[0], id: 9, namespace: 'group', display_name: '甲社' }],
   })
   const view = mount(LibraryBrowser, { props: { initial: page } })
+  await view.get('[aria-label="漫画来源"]').setValue('local')
+  await flushPromises()
   await click(view, '四季')
   await click(view, '目录树')
   await view.get('[aria-label="搜索目录树"]').setValue(a.gid)
   await view.get('[aria-label="目录树状态"]').setValue('organized')
   await click(view, 'Ch.1 春')
   await view.get('button[aria-label="查找 group:alpha"]').trigger('click')
+  expect(view.get<HTMLSelectElement>('[aria-label="漫画来源"]').element.value).toBe('')
   expect(exact).toHaveBeenCalledWith(1, { namespace: 'group', name: 'alpha' }, '')
   expect(view.find('aside').exists()).toBe(false)
   expect(view.find('[aria-label="漫画列表"]').exists()).toBe(false)

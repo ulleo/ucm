@@ -4,8 +4,8 @@ import { states } from './status'
 import UiIcon from './UiIcon.vue'
 import type { Page } from './library'
 
-const props = defineProps<{ data: Page; busy: boolean; filtered: boolean; selected?: string }>()
-defineEmits<{ changePage: [page: number]; select: [gid: string] }>()
+const props = defineProps<{ data: Page; busy: boolean; filtered: boolean; canAdd?: boolean; selected?: string }>()
+defineEmits<{ sources: []; changePage: [page: number]; select: [gid: string] }>()
 const pages = computed(() => Math.ceil(props.data.total / props.data.page_size) || 1)
 
 const date = new Intl.DateTimeFormat('zh-CN', {
@@ -47,7 +47,7 @@ function formatDate(value?: string) {
                       class="max-w-1/3 shrink-0 truncate rounded bg-teal-50 px-1.5 py-0.5 text-xs text-teal-800">
                   {{ item.source_name || '本地 · 无源' }}
                 </span>
-                <span v-else-if="!item.has_token" class="shrink-0 text-xs text-amber-800" title="缺少 EhViewer 元数据">无EHV</span>
+                <span v-else-if="!item.has_token" class="shrink-0 text-xs text-amber-800" title="缺少 EhViewer 元数据">缺资料</span>
               </div>
             </td>
             <td>
@@ -64,9 +64,15 @@ function formatDate(value?: string) {
       </table>
       <div v-if="!data.total" class="m-auto flex flex-col items-center gap-2 p-4 text-center text-sm text-slate-500">
         <UiIcon :name="data.stats.total ? 'search' : 'library'" class="size-8 text-teal-700" />
-        <p class="font-medium text-slate-700">{{ data.stats.total ? '没有匹配的漫画' : '整理库中还没有漫画' }}</p>
+        <p class="font-medium text-slate-700">{{ data.stats.total ? '没有匹配的漫画' : '工作库中还没有漫画' }}</p>
         <p v-if="data.stats.total">试试其他关键词，或清除筛选。</p>
-        <p v-else-if="data.writable">图片目录或 ZIP 请添加「本地来源」。EhViewer 下载目录请点「离线扫描」。已有 CBZ，请点「扫描目标书库」。</p>
+        <template v-else-if="data.writable">
+          <p>从本地目录或 EhViewer 导入，整理分组后打包到目标目录。</p>
+          <button class="primary my-1" aria-haspopup="dialog" :disabled="!canAdd" @click="$emit('sources')">
+            <UiIcon name="folder" />添加漫画来源
+          </button>
+          <p class="text-xs">已有打包好的书库？在「更多工具」中选择「从 CBZ 恢复」。</p>
+        </template>
       </div>
     </div>
     <footer class="flex shrink-0 items-center gap-2 border-t border-slate-200 px-4 py-2 text-[13px] text-slate-600 tabular-nums">

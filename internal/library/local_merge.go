@@ -50,7 +50,7 @@ func canMoveMergeAnchor(src local.Source, dir, old, current string) bool {
 
 // A chapter may have been renamed along with its parent. Use its depth to
 // select possible roots, then compare all images in reading order.
-func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]string, eligible map[string][]string, originals map[string]localBook, books []localBook, ignored func(local.Item) bool) {
+func (scan *LocalPreview) findMergedMoves(inv *local.Inventory, merges map[string]string, eligible map[string][]string, originals map[string]localBook, books []localBook, ignored func(local.Item) bool) {
 	blocked := make(map[string]bool)
 	block := func(dir string) {
 		// A merge at the source root also owns every child directory.
@@ -96,16 +96,16 @@ func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]s
 		if blocked[dir] || originals[dir].GID != "" {
 			continue
 		}
-		book, err := local.Stream(scan.src, local.Record{Path: dir, Kind: "merge"}, nil)
+		book, err := local.Stream(scan.Source, local.Record{Path: dir, Kind: "merge"}, nil)
 		if err != nil || !slices.ContainsFunc(eligible[book.Hash], func(gid string) bool {
 			anchor, ok := merges[gid]
-			return ok && canMoveMergeAnchor(scan.src, dir, anchor, book.MergeAnchor)
+			return ok && canMoveMergeAnchor(scan.Source, dir, anchor, book.MergeAnchor)
 		}) {
 			continue
 		}
 		// A missing chapter may still have an accessible parent under a
 		// different spelling. Check the proposed rule just like a manual edit.
-		proposed := scan.src
+		proposed := scan.Source
 		proposed.Rules = slices.Clone(proposed.Rules)
 		keepLocalMerge(&proposed, dir)
 		if err := checkLocalBoundaries(proposed, books); err != nil {
@@ -113,7 +113,7 @@ func (scan *localScan) findMergedMoves(inv *local.Inventory, merges map[string]s
 			continue
 		}
 		inv.Items = slices.DeleteFunc(inv.Items, func(item local.Item) bool {
-			if !underLocalPath(scan.src, dir, item.Path) {
+			if !underLocalPath(scan.Source, dir, item.Path) {
 				return false
 			}
 			if item.Kind == "zip" {

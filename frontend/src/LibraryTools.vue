@@ -3,8 +3,8 @@ import { ref, watch } from 'vue'
 import FetchTagsButton from './FetchTagsButton.vue'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ disabled: boolean }>()
-defineEmits<{ verify: []; open: [] }>()
+const props = defineProps<{ disabled: boolean; noTarget?: boolean; noDownload?: boolean }>()
+defineEmits<{ verify: []; open: []; restore: [] }>()
 const expanded = ref(false)
 const tools = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
@@ -33,15 +33,20 @@ watch(() => props.disabled, () => { expanded.value = false })
 <template>
   <div ref="tools" class="relative" @keydown.esc="show(false)">
     <button ref="trigger" :disabled="disabled" aria-controls="library-tools" :aria-expanded="expanded"
-            title="深度校验、补全标签、只读打开" class="hover:bg-slate-100 aria-expanded:bg-slate-100"
+            title="从 CBZ 恢复、深度校验、补全标签、只读打开" class="hover:bg-slate-100 aria-expanded:bg-slate-100"
             @click="show(!expanded)">
       更多工具 <UiIcon name="down" class="size-3.5" />
     </button>
     <div v-show="expanded" id="library-tools" role="group" aria-label="更多工具"
-         class="absolute top-full right-0 z-30 mt-2 w-44 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
+         class="absolute top-full right-0 z-30 mt-2 w-60 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
          @click.capture="show(false)">
-      <button :disabled="disabled" aria-haspopup="dialog" title="离线扫描并逐页校验 CBZ，耗时较长" @click="$emit('verify')">
-        <UiIcon name="check" />深度校验
+      <button :disabled="disabled || noTarget" @click="$emit('restore')">
+        <UiIcon name="library" /><span>从 CBZ 恢复<span class="mt-0.5 block text-xs font-normal text-slate-500">{{ noTarget ? '请先在设置中选择目标目录' : '扫描目标书库，补录工作库记录' }}</span></span>
+      </button>
+      <hr class="my-1 border-slate-100">
+      <button :disabled="disabled || noDownload" aria-haspopup="dialog"
+              :title="noDownload ? '请先在漫画来源设置 EhViewer 下载目录' : '扫描 EhViewer 下载目录并逐页校验 CBZ，耗时较长'" @click="$emit('verify')">
+        <UiIcon name="check" /><span>EhViewer 深度校验<span v-if="noDownload" class="mt-0.5 block text-xs font-normal">先在漫画来源设置下载目录</span></span>
       </button>
       <FetchTagsButton :disabled="disabled"><UiIcon name="tag" />补全标签 <span class="ml-auto text-xs text-slate-500">联网</span></FetchTagsButton>
       <hr class="my-1 border-slate-100">
@@ -54,6 +59,7 @@ watch(() => props.disabled, () => { expanded.value = false })
 #library-tools :deep(button) {
   width: 100%;
   justify-content: start;
+  text-align: left;
   border: 0;
   padding: 0.55rem 0.75rem;
   gap: 0.65rem;

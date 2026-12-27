@@ -4,11 +4,11 @@ import { useLibraryViews } from './editor'
 import { packManga, type Detail } from './library'
 
 const props = defineProps<{ item: Detail; saving: boolean }>()
-const { refresh, canWrite, singlePack } = useLibraryViews()
+const { refresh, canWrite, hasTarget, singlePack } = useLibraryViews()
 const { busy, message, failed, warnings } = toRefs(singlePack)
 const current = computed(() => singlePack.gid === props.item.gid)
 const grouped = computed(() => props.item.target_folder && props.item.target_folder !== '_unknown')
-const canPack = computed(() => canWrite.value && !props.saving && grouped.value)
+const canPack = computed(() => canWrite.value && hasTarget() && !props.saving && grouped.value)
 
 async function pack() {
   if (!canPack.value) return
@@ -38,7 +38,7 @@ async function pack() {
 
 <template>
   <button class="secondary shrink-0" :disabled="!canPack"
-          :title="grouped ? '使用已保存的整理信息打包' : '请先将作品分组'" @click="pack">
+          :title="!hasTarget() ? '请先在设置中选择目标目录' : grouped ? '使用已保存的整理信息打包' : '请先将作品分组'" @click="pack">
     {{ current && busy ? '打包中…' : item.packed_path ? '重新打包' : '打包入库' }}
   </button>
   <div v-if="current && message" class="order-last max-h-24 basis-full overflow-auto text-xs leading-5 wrap-anywhere"

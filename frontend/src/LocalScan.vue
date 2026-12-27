@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, reactive, ref, shallowReactive, watch } from 'vue'
 import LocalMetadata from './LocalMetadata.vue'
-import { kinds, type LocalCandidate, type LocalChoice, type LocalPreview, type LocalSource } from './local'
+import { kinds, type LocalCandidate, type LocalChoice, type LocalPreview } from './local'
 
-const props = defineProps<{ preview: LocalPreview & { source: LocalSource }; busy: string; error: string }>()
+const props = defineProps<{ preview: LocalPreview; busy: string; error: string }>()
 const emit = defineEmits<{ cancel: []; apply: [choices: LocalChoice[]] }>()
 type Action = LocalChoice['action']
 const actions: Record<Action, string> = {
@@ -70,6 +70,7 @@ const summary = computed(() => {
   const totals = Array.from(counts, ([key, count]) => actions[key] + ' ' + count).join(' · ')
   return outside ? totals + '（含筛选外 ' + outside + ' 本）' : totals
 })
+const newOnly = computed(() => selected.value.length > 0 && selected.value.every(c => c.action === 'import'))
 const conflict = computed(() => {
   const seen = new Set<string>()
   for (const c of selected.value) {
@@ -96,9 +97,10 @@ function submit() {
 <template>
   <section class="flex max-h-[calc(100dvh-3rem)] flex-col">
     <header class="shrink-0 border-b border-slate-200 px-6 py-4">
-      <h2 id="local-heading" class="truncate text-lg font-semibold">扫描预览 · {{ preview.source.name }}</h2>
+      <h2 id="local-heading" tabindex="-1" class="outline-none truncate text-lg font-semibold">扫描预览 · {{ preview.source.name }}</h2>
       <p class="mt-1 truncate text-xs text-slate-500" :title="preview.source.root">{{ preview.source.root }}</p>
-      <p class="mt-2 text-slate-600">新书导入后为待整理、未分组。取消勾选仅跳过本次，持续忽略到换图为止。</p>
+      <p class="mt-2 text-slate-600">确认后会在后台重读并核对原件。新书导入后为「待整理」、未分组。</p>
+      <p class="mt-1 text-xs text-slate-500">取消勾选只跳过本次。「持续忽略」会一直跳过，直到图片内容改变。</p>
       <fieldset v-if="rows.length" :disabled="!!busy" class="mt-3 flex flex-wrap items-center gap-2 text-xs">
         <input v-model="keyword" type="search" aria-label="筛选候选" placeholder="原件路径、标题或 GID"
                class="min-w-36 flex-1 rounded-lg border border-slate-300 px-2 py-2">
@@ -171,7 +173,7 @@ function submit() {
       <button v-else class="secondary shrink-0" :disabled="!!busy" @click="emit('cancel')">取消</button>
       <button class="shrink-0" :class="confirming ? 'bg-rose-700 text-white' : 'primary'"
               :disabled="!!busy || !!conflict || !selected.length" @click="submit">
-        {{ confirming ? '确认清理并处理' : '确认处理' }}
+        {{ confirming ? '确认清理并处理' : newOnly ? '导入 ' + selected.length + ' 本' : '确认处理' }}
       </button>
     </footer>
   </section>
