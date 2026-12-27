@@ -129,6 +129,7 @@
 - [本地系列识别](../internal/library/local_detect.go)优先采用原始系列和卷章，缺项再参考标题和路径。整卷可按章处理，卷内分章时将卷号并入系列名。合包可识别为范围，特典保留编号。见[卷章与特典测试](../internal/library/local_detect_test.go)。
 - [系列识别](../internal/library/detect.go) 按目标分组生成预览，跳过已在系列中的作品。跨目录系列不参与自动匹配。[系列名](../internal/library/detect_title.go) 忽略大小写和空白后，只要一方是另一方的前缀即可成为候选。多个候选时需指定具体系列或改名新建。`ApplyDetectedSeries` 会复核预览，预览失效时整批拒绝。
 - [系列目录](../internal/library/series.go) 由成员实际分组决定，只有空系列使用 `series.target_folder`。一本漫画可加入多个系列，打包按 `manga_series.sort_order, series_id` 取第一条。界面按章序展示不改变该选择。
+- [系列详情](../frontend/src/SeriesPanel.vue)按全系列章序取首本封面。只读工作库用[目录树](../internal/library/tree.go)的 `cover_gid` 定位首本，包含其他目录和待整理成员。树中只传编号，打开详情才[读取封面](../internal/library/cover.go)。
 - [成员关系](../internal/library/series_members.go) 按作品和系列保存。单章 `1`、范围 `2-3` 均存为 `chapter` 字符串。特典标志 `manga.is_special` 属于作品，编号 `4` 输出为 `SP04`。退出最后一个系列才自动清除此标志。
 - [界面改章](../frontend/src/series.ts) 只提交作品编号和章节，不改变排序。章节实际变化、增删成员关系、系列改名会让相关的已入库作品待重打。仅改排序时，打包选中的系列发生变化才回退。移出成员或删除系列会保留作品和原 CBZ。
 

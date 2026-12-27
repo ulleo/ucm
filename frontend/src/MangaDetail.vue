@@ -5,6 +5,7 @@ import { reveal, revealPacked } from './settings'
 import { visitGallery, type Tag } from './library'
 import { kinds } from './local'
 import { useLibraryViews } from './editor'
+import MangaCover from './MangaCover.vue'
 import SeriesMembership from './SeriesMembership.vue'
 import TagGroups from './TagGroups.vue'
 import TagEditor from './TagEditor.vue'
@@ -98,15 +99,20 @@ onMounted(load)
     </header>
     <p v-if="!item && !error" class="p-4 text-slate-500" role="status">正在加载详情…</p>
     <div v-if="item && form" ref="content" class="min-h-0 flex-1 overflow-auto px-4 py-3 leading-5 wrap-anywhere">
-      <h2 class="text-lg leading-6 font-semibold text-slate-900" :class="{ truncate: editing }" :title="item.final_title || item.title">{{ item.final_title || item.title }}</h2>
-      <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-        <span class="rounded-md px-2 py-1" :class="states[item.status]?.color">
-          {{ states[item.status]?.label || item.status }}
-        </span>
-        <span v-if="item.packed_path && item.status !== 'packed'" class="rounded-md bg-amber-50 px-2 py-1 text-amber-800"
-              :title="item.packed_path">待重打</span>
-        <span v-if="item.is_special" class="rounded-md bg-violet-50 px-2 py-1 text-violet-800">特典</span>
-        <span class="text-slate-600">{{ [item.category, item.language].filter(Boolean).join(' · ') }}</span>
+      <div class="flex items-start gap-3">
+        <MangaCover :book="item" :name="item.final_title || item.title || gid" />
+        <div class="min-w-0 flex-1">
+          <h2 class="text-lg leading-6 font-semibold text-slate-900" :class="{ truncate: editing }" :title="item.final_title || item.title">{{ item.final_title || item.title }}</h2>
+          <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
+            <span class="rounded-md px-2 py-1" :class="states[item.status]?.color">
+              {{ states[item.status]?.label || item.status }}
+            </span>
+            <span v-if="item.packed_path && item.status !== 'packed'" class="rounded-md bg-amber-50 px-2 py-1 text-amber-800"
+                  :title="item.packed_path">待重打</span>
+            <span v-if="item.is_special" class="rounded-md bg-violet-50 px-2 py-1 text-violet-800">特典</span>
+            <span class="text-slate-600">{{ [item.category, item.language].filter(Boolean).join(' · ') }}</span>
+          </div>
+        </div>
       </div>
       <div v-if="!item.source_exists || (!local && !item.has_token && item.source_path)" class="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
         <p v-if="local">

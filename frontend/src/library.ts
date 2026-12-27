@@ -65,6 +65,10 @@ export function getDetail(gid: string): Promise<Detail> {
   return Call.ByName(service + '.Detail', gid)
 }
 
+export function getCover(gid: string): Promise<string> {
+  return Call.ByName(service + '.Cover', gid)
+}
+
 export function visitGallery(gid: string): Promise<void> {
   return Call.ByName(dialogs + '.VisitGallery', gid)
 }
@@ -75,6 +79,7 @@ export interface TreeNode {
   search_tags?: string[]
   status: Manga['status'] | ''
   series_id?: number
+  cover_gid?: string
   gid?: string
   ambiguous?: boolean
   is_special?: boolean

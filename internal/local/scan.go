@@ -16,6 +16,8 @@ type scanner struct {
 	root        *os.Root
 	selected    bool
 	out         *zip.Writer
+	coverLimit  int64
+	cover       []byte
 	rules       RuleIndex
 	progress    scanProgress
 	save, reuse *PreviewCache
@@ -151,6 +153,9 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 	if owner && book.incomplete {
 		s.gap(Gap{Path: dir}, nil)
 	} else if owner && len(book.pages) > 0 {
+		if s.coverLimit > 0 {
+			return true, s.readCover(book.pages)
+		}
 		kind := "dir"
 		if r.Merge {
 			kind = "merge"
@@ -170,6 +175,11 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 // preview. With a nil output it checks the current pages for removal review.
 // An empty result means the original was missing before copying any pages.
 func Stream(src Source, rec Record, out *zip.Writer) (Item, error) {
+	s := scanner{out: out}
+	return s.stream(src, rec)
+}
+
+func (s *scanner) stream(src Source, rec Record) (Item, error) {
 	root, err := os.OpenRoot(src.Root)
 	if os.IsNotExist(err) {
 		return Item{}, nil
@@ -185,7 +195,7 @@ func Stream(src Source, rec Record, out *zip.Writer) (Item, error) {
 	if err != nil {
 		return Item{}, err
 	}
-	s := scanner{root: root, rules: IndexRules(src), selected: true, out: out}
+	s.root, s.rules, s.selected = root, IndexRules(src), true
 	if rec.Kind == "zip" && info.Mode().IsRegular() {
 		return s.archive(rec.Path, Rule{})
 	}
