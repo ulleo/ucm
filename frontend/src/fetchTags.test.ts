@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import App from './App.vue'
 
 const api = vi.hoisted(() => ({
-  resume: vi.fn(), getDetail: vi.fn(), searchManga: vi.fn(), loadTree: vi.fn(),
+  resume: vi.fn(), getDetail: vi.fn(), getCover: vi.fn(async () => ''), searchManga: vi.fn(), loadTree: vi.fn(),
   startFetchTags: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
 }))
 vi.mock('./settings', () => ({ ...api, currentPaths: async () => ({ kavita_library: '/sample/library' }) }))

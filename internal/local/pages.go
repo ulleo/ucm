@@ -24,6 +24,25 @@ func hidden(name string) bool {
 	return strings.HasPrefix(name, ".") || strings.EqualFold(name, "__MACOSX")
 }
 
+func archiveName(entry *zip.File) string {
+	if !entry.Mode().IsRegular() {
+		return ""
+	}
+	name := strings.ReplaceAll(entry.Name, "\\", "/")
+	// Reject hidden components (including "..") before cleaning away
+	// harmless "." components in both image and ComicInfo paths.
+	if slices.ContainsFunc(strings.Split(name, "/"), func(part string) bool {
+		return part == "" || part != "." && hidden(part)
+	}) {
+		return ""
+	}
+	name = path.Clean(name)
+	if !fs.ValidPath(name) || len(name) >= 3 && name[1:3] == ":/" {
+		return ""
+	}
+	return name
+}
+
 func (s *scanner) archive(rel string, r Rule) (Item, error) {
 	f, err := s.root.Open(filepath.FromSlash(rel))
 	if err != nil {
@@ -41,21 +60,7 @@ func (s *scanner) archive(rel string, r Rule) (Item, error) {
 	}
 	var pages, metadata []file
 	for _, entry := range z.File {
-		name := strings.ReplaceAll(entry.Name, "\\", "/")
-		if !entry.Mode().IsRegular() {
-			continue
-		}
-		// Reject hidden components (including "..") before cleaning away
-		// harmless "." components in both image and ComicInfo paths.
-		if slices.ContainsFunc(strings.Split(name, "/"), func(part string) bool {
-			return part == "" || part != "." && hidden(part)
-		}) {
-			continue
-		}
-		name = path.Clean(name)
-		if !fs.ValidPath(name) || len(name) >= 3 && name[1:3] == ":/" {
-			continue
-		}
+		name := archiveName(entry)
 		if cbz.ImageName(name) {
 			pages = append(pages, file{name, entry})
 		} else if strings.EqualFold(path.Base(name), "ComicInfo.xml") {
@@ -64,6 +69,9 @@ func (s *scanner) archive(rel string, r Rule) (Item, error) {
 	}
 	if len(pages) == 0 {
 		return Item{}, nil
+	}
+	if s.coverLimit > 0 {
+		return Item{}, s.readCover(pages)
 	}
 	item := s.describe(rel, "zip", pages, metadata, r)
 	if cacheable && s.reuse != nil {

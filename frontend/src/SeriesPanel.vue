@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { useLibraryViews } from './editor'
 import type { TreeNode } from './library'
 import { getSeries, type Series } from './series'
+import MangaCover from './MangaCover.vue'
 import SeriesDialog, { type SeriesAction } from './SeriesDialog.vue'
 import { states } from './status'
 import { directorySize } from './tree'
@@ -73,41 +74,48 @@ const members = computed(() => {
   })).sort((a, b) => Number(a.special) - Number(b.special) || a.start - b.start || a.rank - b.rank)
 })
 const packed = computed(() => members.value.filter(book => book.status === 'packed').length)
+const cover = computed(() => {
+  if (writable) return series.value && members.value[0]
+  return props.node.cover_gid ? { gid: props.node.cover_gid } : members.value[0]
+})
 </script>
 
 <template>
   <section aria-label="系列详情" class="@container flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-sm wrap-anywhere">
-    <header class="max-h-[50%] shrink-0 overflow-auto border-b border-slate-200 px-4 py-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
-        <h2 class="flex min-w-0 flex-1 basis-36 items-start gap-2 text-lg font-semibold">
-          <span class="mt-1 shrink-0 rounded-md bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800">系列</span>
-          {{ node.name }}
-        </h2>
-        <div v-if="series" class="flex items-center gap-1">
-          <template v-if="managing">
-            <button class="text-slate-700 hover:bg-slate-100" :disabled="!canWrite" @click="action = 'rename'">改名</button>
-            <button class="text-rose-800 hover:bg-rose-50" :disabled="!canWrite" @click="action = 'delete'">删除系列</button>
-          </template>
-          <button :class="managing ? 'primary' : 'secondary'" :disabled="!managing && !canWrite" @click="managing = !managing">
-            <UiIcon v-if="!managing" name="settings" />
-            {{ managing ? '完成' : '管理系列' }}
-          </button>
+    <header class="flex max-h-[50%] shrink-0 items-start gap-3 overflow-auto border-b border-slate-200 px-4 py-3">
+      <MangaCover v-if="cover" :book="cover" :name="node.name" />
+      <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="flex min-w-0 flex-1 basis-36 items-start gap-2 text-lg font-semibold">
+            <span class="mt-1 shrink-0 rounded-md bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800">系列</span>
+            {{ node.name }}
+          </h2>
+          <div v-if="series" class="flex items-center gap-1">
+            <template v-if="managing">
+              <button class="text-slate-700 hover:bg-slate-100" :disabled="!canWrite" @click="action = 'rename'">改名</button>
+              <button class="text-rose-800 hover:bg-rose-50" :disabled="!canWrite" @click="action = 'delete'">删除系列</button>
+            </template>
+            <button :class="managing ? 'primary' : 'secondary'" :disabled="!managing && !canWrite" @click="managing = !managing">
+              <UiIcon v-if="!managing" name="settings" />
+              {{ managing ? '完成' : '管理系列' }}
+            </button>
+          </div>
         </div>
+        <div v-if="series || !writable" class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-slate-600">
+          <span v-if="series" class="flex min-w-0 items-center gap-1">
+            <UiIcon name="folder" class="size-4" />
+            {{ series.cross_folder ? '跨目录' : series.target_folder || '未分组' }}
+          </span>
+          <span class="text-slate-500">#{{ id }}</span>
+          <span class="border-l border-slate-200 pl-3">共 {{ members.length }} 本</span>
+          <span v-if="packed" class="text-emerald-800">{{ packed }} 本已入库</span>
+        </div>
+        <p v-if="series?.description" class="mt-2 whitespace-pre-wrap text-slate-600">{{ series.description }}</p>
       </div>
-      <div v-if="series || !writable" class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-slate-600">
-        <span v-if="series" class="flex min-w-0 items-center gap-1">
-          <UiIcon name="folder" class="size-4" />
-          {{ series.cross_folder ? '跨目录' : series.target_folder || '未分组' }}
-        </span>
-        <span class="text-slate-500">#{{ id }}</span>
-        <span class="border-l border-slate-200 pl-3">共 {{ members.length }} 本</span>
-        <span v-if="packed" class="text-emerald-800">{{ packed }} 本已入库</span>
-      </div>
-      <p v-if="series?.description" class="mt-2 whitespace-pre-wrap text-slate-600">{{ series.description }}</p>
     </header>
     <p v-if="error" role="alert" class="p-4 text-rose-800">{{ error }} <button class="secondary" @click="load">重试</button></p>
     <p v-else-if="writable && !series" role="status" class="p-4 text-slate-600">正在读取系列…</p>
-    <p v-else-if="!members.length" class="m-auto p-4 text-slate-500">暂无成员</p>
+    <p v-else-if="!members.length" class="m-auto p-4 text-slate-500">{{ cover ? '本目录下没有系列成员' : '暂无成员' }}</p>
     <div v-else class="min-h-0 overflow-auto scroll-pt-9" :class="{ managing, readonly: !writable }">
       <div class="columns sticky top-0 z-10 border-b border-slate-200 bg-slate-50 py-2 text-xs font-medium text-slate-600">
         <span v-if="writable">章节</span><span>{{ writable ? '漫画标题' : '系列成员' }}</span>

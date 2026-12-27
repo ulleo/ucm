@@ -4,7 +4,7 @@ import App from './App.vue'
 import './test/dialog'
 
 const api = vi.hoisted(() => ({
-  resume: vi.fn(), currentPaths: vi.fn(), configure: vi.fn(), getDetail: vi.fn(), searchManga: vi.fn(),
+  resume: vi.fn(), currentPaths: vi.fn(), configure: vi.fn(), getDetail: vi.fn(), getCover: vi.fn(async () => ''), searchManga: vi.fn(),
   openLibrary: vi.fn(), loadTree: vi.fn(), startBatchPack: vi.fn(), startPackAll: vi.fn(),
   startScan: vi.fn(), startDeepScan: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
   getSeries: vi.fn(), saveManga: vi.fn(), packManga: vi.fn(), setTagManual: vi.fn(), setChapter: vi.fn(),

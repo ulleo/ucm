@@ -8,10 +8,12 @@ import (
 
 // A nonempty GID identifies a leaf. Empty directories have neither a GID nor a status.
 type TreeNode struct {
-	SeriesID     int  `json:"series_id,omitempty"`
-	IsSpecial    bool `json:"is_special,omitempty"`
+	SeriesID     int    `json:"series_id,omitempty"`
+	CoverGID     string `json:"cover_gid,omitempty"`
+	IsSpecial    bool   `json:"is_special,omitempty"`
 	chapterOrder float64
 	numbered     bool
+	specialOrder float64
 	Name         string      `json:"name"`
 	SearchTitles []string    `json:"search_titles,omitempty"`
 	SearchTags   []string    `json:"search_tags,omitempty"`
@@ -142,6 +144,7 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 		id     int
 	}
 	series := map[seriesKey]*TreeNode{}
+	hidden := make(map[int]seriesCover)
 	for rows.Next() {
 		var node TreeNode
 		var title, japanese, final, subtitle, folder string
@@ -153,6 +156,14 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 		node.SearchTags = tags[node.GID].names
 		// Series labels can replace the display name, so collect other titles after formatting each leaf.
 		addLeaf := func(parent, leaf *TreeNode) {
+			// Pending and ungrouped books stay outside the series branches,
+			// but can still be the first book in a read-only series preview.
+			if parent.SeriesID == 0 {
+				for _, member := range memberships[node.GID] {
+					book := member.leaf(node, subtitle, special)
+					hidden[member.id] = hidden[member.id].consider(book, member.rank)
+				}
+			}
 			for _, value := range []string{title, japanese, final, subtitle} {
 				if value != "" && value != leaf.Name && !slices.Contains(leaf.SearchTitles, value) {
 					leaf.SearchTitles = append(leaf.SearchTitles, value)
@@ -219,5 +230,55 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 			return cmp.Or(cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), cmp.Compare(a.SeriesID, b.SeriesID))
 		})
 	}
+	setSeriesCovers(result, hidden)
 	return result, nil
+}
+
+type seriesCover struct {
+	book *TreeNode
+	rank int
+}
+
+// Match the full member list in SeriesPanel. Visible books have rank zero
+// and are visited in tree order. Other ties use the stored membership order.
+func (c seriesCover) consider(book *TreeNode, rank int) seriesCover {
+	if c.book != nil {
+		order := compareChapter(book, c.book)
+		if book.IsSpecial && c.book.IsSpecial {
+			order = cmp.Compare(book.specialOrder, c.book.specialOrder)
+		}
+		if order > 0 || order == 0 && rank >= c.rank {
+			return c
+		}
+	}
+	return seriesCover{book, rank}
+}
+
+func setSeriesCovers(folders []*TreeNode, hidden map[int]seriesCover) {
+	branches := make(map[int][]*TreeNode)
+	for _, folder := range folders {
+		for _, branch := range folder.Children {
+			if id := branch.SeriesID; id != 0 {
+				branches[id] = append(branches[id], branch)
+			}
+		}
+	}
+	for id, group := range branches {
+		first := hidden[id]
+		if len(group) == 1 && first.book == nil {
+			// A complete branch already has the exact display order.
+			if books := group[0].Children; len(books) > 0 {
+				group[0].CoverGID = books[0].GID
+			}
+			continue
+		}
+		for _, branch := range group {
+			for _, book := range branch.Children {
+				first = first.consider(book, 0)
+			}
+		}
+		for _, branch := range group {
+			branch.CoverGID = first.book.GID
+		}
+	}
 }

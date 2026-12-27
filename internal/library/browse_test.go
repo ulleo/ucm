@@ -423,8 +423,61 @@ func TestTreeOrdersChaptersAndSpecialsWithinEachFolder(t *testing.T) {
 	if b := tree[2].Children[0]; b.SeriesID != 42 || len(b.Children) != 1 || b.Children[0].Name != "Ch.4" {
 		t.Fatalf("跨目录系列 = %+v", b)
 	}
+	if tree[2].Children[0].CoverGID != "ehv:7" || series[1].CoverGID != "" {
+		t.Fatal("只读库的跨目录封面应取全系列首本，空系列不取图")
+	}
 	if c := tree[3].Children[0]; c.SeriesID != 44 || c.Name != "无成员" || len(c.Children) > 0 {
 		t.Fatalf("单独保存的空系列 = %+v", c)
+	}
+}
+
+func TestTreeCoverUsesSeriesOrderForTiedMembersOutsideBranches(t *testing.T) {
+	books := openBrowsingSample(t, `
+      INSERT INTO manga (gid,title,status,updated_at) VALUES
+        ('ehv:1','先建档','pending','2026-12-01'),('ehv:2','后建档','pending','2026-12-02');
+      INSERT INTO series VALUES (42,'甲','作者'),(43,'乙','作者');
+      INSERT INTO manga_series VALUES ('ehv:1',42,NULL,2),('ehv:2',42,NULL,1),
+          ('ehv:2',43,'1',0),('ehv:1',43,'1',0);`)
+	tree, err := books.Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tree) != 2 || len(tree[1].Children) != 2 {
+		t.Fatalf("缺少系列入口：%+v", tree)
+	}
+	for _, branch := range tree[1].Children {
+		if branch.CoverGID != "ehv:2" {
+			t.Errorf("未编号或同章的分支外成员应沿用系列顺序：%+v", branch)
+		}
+	}
+}
+
+func TestTreeCoverComparesSpecialLabelsAcrossFolders(t *testing.T) {
+	books := openBrowsingSample(t, `
+      INSERT INTO manga (gid,title,target_folder,status,is_special,updated_at) VALUES
+        ('ehv:2','番外二','A','organized',1,'2026-12-01'),
+        ('ehv:1','番外一','B','organized',1,'2026-12-02');
+      INSERT INTO series VALUES (42,'番外','A');
+      INSERT INTO manga_series VALUES ('ehv:2',42,'２',1),('ehv:1',42,'１',2);`)
+	tree, err := books.Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tree) != 3 || tree[1].Children[0].CoverGID != "ehv:1" || tree[2].Children[0].CoverGID != "ehv:1" {
+		t.Fatal("跨目录系列应取 SP01 的封面")
+	}
+}
+
+func TestTreeCoverWithoutMemberSortColumn(t *testing.T) {
+	books := openBrowsingSample(t, `
+      ALTER TABLE manga_series DROP COLUMN sort_order;
+      INSERT INTO manga (gid,title,status,updated_at) VALUES
+        ('ehv:1','先建档','pending','2026-12-01'),('ehv:2','后建档','pending','2026-12-02');
+      INSERT INTO series VALUES (42,'四季','作者');
+      INSERT INTO manga_series VALUES ('ehv:2',42,NULL),('ehv:1',42,NULL);`)
+	tree, err := books.Tree()
+	if err != nil || len(tree) != 2 || len(tree[1].Children) != 1 || tree[1].Children[0].CoverGID != "ehv:2" {
+		t.Fatalf("只读库缺少成员排序列时按加入系列的顺序取封面：%+v %v", tree, err)
 	}
 }
 
@@ -454,6 +507,9 @@ func TestTreeKeepsSeriesAccessibleWhenAllMembersArePendingOrUngrouped(t *testing
 	}
 	if series, err := books.Series(entry.SeriesID); err != nil || len(series.Members) != 2 {
 		t.Fatalf("系列详情应保留全部成员: %+v %v", series, err)
+	}
+	if entry.CoverGID != "ehv:1" {
+		t.Fatalf("待整理成员仍可作为系列封面：%+v", entry)
 	}
 
 	if err := books.MoveManga("ehv:2", library.MangaMove{TargetFolder: new("社团")}); err != nil {

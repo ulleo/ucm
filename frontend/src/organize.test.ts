@@ -4,7 +4,7 @@ import type { Detail } from './library'
 import App from './App.vue'
 
 const api = vi.hoisted(() => ({
-  resume: vi.fn(), getDetail: vi.fn(), searchManga: vi.fn(), loadTree: vi.fn(),
+  resume: vi.fn(), getDetail: vi.fn(), getCover: vi.fn(async () => ''), searchManga: vi.fn(), loadTree: vi.fn(),
   organize: vi.fn(), moveToTag: vi.fn(), moveToFolder: vi.fn(), saveManga: vi.fn(),
   startOrganize: vi.fn(), startFetchTags: vi.fn(), startBatchPack: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
 }))

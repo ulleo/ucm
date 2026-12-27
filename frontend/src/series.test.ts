@@ -6,7 +6,7 @@ import LibraryBrowser from './LibraryBrowser.vue'
 import './test/dialog'
 
 vi.mock('./library', () => ({
-  searchManga: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(), saveManga: vi.fn(),
+  searchManga: vi.fn(), getDetail: vi.fn(), getCover: vi.fn(async () => ''), loadTree: vi.fn(), saveManga: vi.fn(),
 }))
 vi.mock('./series', () => ({
   detectSeries: vi.fn(), applyDetectedSeries: vi.fn(),
@@ -144,6 +144,7 @@ test('悬停折叠目录只临时显示系列，未整理的作品不会直接�
 })
 
 test('系列浏览跟随目录树章序和同号顺序，保留标题和状态，不改保存顺序', async () => {
+  const cover = vi.mocked(library.getCover).mockClear()
   const members = ['6', '1', '1.5', '2', '2', '5-5.2', '10', '', '4', ''].map((chapter, i) => ({
     gid: 'ehv:' + i, title: '作品' + i, chapter, sort_order: i, is_special: i >= 8, sp: i === 8 ? 'SP04' : '',
   }))
@@ -157,6 +158,7 @@ test('系列浏览跟随目录树章序和同号顺序，保留标题和状态�
   }] }])
   await click(view, '四季')
   const panel = view.get('[aria-label="系列详情"]')
+  expect(cover).toHaveBeenCalledExactlyOnceWith(members[order[0]].gid)
   expect(panel.findAll('button[aria-label^="查看 "]').map(b => b.attributes('aria-label')))
     .toEqual(order.map(i => '查看 作品' + i))
   expect(panel.text()).toMatch(/未编号.*Ch\.1\.5.*Ch\.5-5\.2.*Ch\.6.*Ch\.10.*SP04.*特典/)
@@ -173,6 +175,7 @@ test('系列浏览跟随目录树章序和同号顺序，保留标题和状态�
 })
 
 test('跨目录系列按章展示所有成员，筛选树后仍能查看其他目录的状态', async () => {
+  const cover = vi.mocked(library.getCover).mockClear()
   const members = ['10', '5-5.2', '附录', '1.5', '5-5.2'].map((chapter, i) => ({
     gid: 'ehv:' + i, title: '作品' + i, chapter, sort_order: i, is_special: false, sp: '',
   }))
@@ -190,6 +193,7 @@ test('跨目录系列按章展示所有成员，筛选树后仍能查看其他�
   ])
   await click(view, '四季')
   await input(view, '搜索目录树').setValue('作者')
+  expect(cover).toHaveBeenCalledExactlyOnceWith('ehv:2')
   const order = /作品2.*作品3.*待整理.*作品4.*作品1.*有错误.*作品0.*已入库/
   expect(view.get('[aria-label="系列详情"]').text()).toMatch(order)
   await input(view, '搜索目录树').setValue('')
@@ -223,6 +227,7 @@ test('同名同号特典按树序显示，移出确认和提交指向同一 GID'
 })
 
 test('在跨目录系列中改名、移出成员，取消删除后可再次确认', async () => {
+  const cover = vi.mocked(library.getCover).mockClear()
   const seriesNode: library.TreeNode = { name: '四季', series_id: 42, status: 'packed' }
   const folders: library.TreeNode[] = [{ name: '作者', status: 'packed', children: [seriesNode] }]
   const info = {
@@ -240,6 +245,7 @@ test('在跨目录系列中改名、移出成员，取消删除后可再次确�
   vi.mocked(series.deleteSeries).mockImplementation(async () => { folders[0].children = [] })
   const view = await tree(folders)
   await click(view, '四季')
+  expect(cover).toHaveBeenCalledExactlyOnceWith('ehv:1')
   expect(view.text()).toContain('跨目录')
   expect(view.text()).toMatch(/Ch\.2-3.*SP04/)
   await click(view, '管理系列')
@@ -256,6 +262,7 @@ test('在跨目录系列中改名、移出成员，取消删除后可再次确�
   expect(view.get('[aria-label="漫画目录树"]').text()).toContain('四时')
   await click(view, '移出')
   await click(view, '确认移出')
+  expect(cover).toHaveBeenLastCalledWith('ehv:2')
   expect(view.text()).not.toContain('Ch.2-3')
   await click(view, '删除系列')
   expect(view.get('dialog').text()).toMatch(/四时.*漫画.*CBZ/)

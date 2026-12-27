@@ -6,7 +6,7 @@ import { Clipboard } from '@wailsio/runtime'
 import LibraryBrowser from './LibraryBrowser.vue'
 
 vi.mock('./library', () => ({
-  searchManga: vi.fn(), getDetail: vi.fn(), loadTree: vi.fn(),
+  searchManga: vi.fn(), getDetail: vi.fn(), getCover: vi.fn(async () => ''), loadTree: vi.fn(),
   tagNamespaces: vi.fn(async () => []), searchTags: vi.fn(async () => []),
   saveManga: vi.fn(), setTagManual: vi.fn(), packManga: vi.fn(), visitGallery: vi.fn(),
   prepareRemoval: vi.fn(), removeArchive: vi.fn(),
