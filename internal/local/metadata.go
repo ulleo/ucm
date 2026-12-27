@@ -62,7 +62,7 @@ func (f file) description(root *os.Root) (description, error) {
 		if f.entry.UncompressedSize64 > limit {
 			return d, fmt.Errorf("描述文件超过 8 MiB")
 		}
-		if err := f.copy(root, &buf); err != nil {
+		if err := cbz.CopyVerifiedEntry(&buf, f.entry); err != nil {
 			return d, err
 		}
 	} else {

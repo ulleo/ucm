@@ -11,10 +11,10 @@ import (
 )
 
 type scanProgress struct {
-	report                    func(current, total int, message string)
-	current, total            int
-	directories, pages, books int
-	last                      time.Time
+	report                            func(current, total int, message string)
+	current, total                    int
+	directories, pages, books, reused int
+	last                              time.Time
 }
 
 // Each child directory and ZIP is a unit, even if it contains no books.
@@ -64,5 +64,9 @@ func (p *scanProgress) emit(force bool) {
 		return
 	}
 	p.last = time.Now()
-	p.report(p.current, p.total, fmt.Sprintf("根目录项 · 已读 %d 个目录、%d 页 · 发现 %d 本", p.directories, p.pages, p.books))
+	reused := ""
+	if p.reused > 0 {
+		reused = fmt.Sprintf(" · 复用 %d 页", p.reused)
+	}
+	p.report(p.current, p.total, fmt.Sprintf("根目录项 · 已读 %d 个目录、%d 页%s · 发现 %d 本", p.directories, p.pages-p.reused, reused, p.books))
 }

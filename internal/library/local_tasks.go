@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/ulleo/ucm/internal/local"
 	"github.com/ulleo/ucm/internal/tasks"
 )
 
@@ -13,8 +14,31 @@ const localPreviewPhase = "local_preview"
 // Keep the latest preview outside task events, recent progress and the
 // persisted unread result. Acknowledging the task does not consume it.
 type localPreviewTask struct {
-	id      string
-	preview LocalPreview
+	id       string
+	database string
+	preview  LocalPreview
+	cache    *local.PreviewCache
+	newPaths map[string]bool
+}
+
+func (p *localPreviewTask) scan(src local.Source, report func(int, int, string)) (local.Inventory, error) {
+	inv, cache, err := local.ScanForPreview(src, report)
+	p.cache = cache
+	return inv, err
+}
+
+func (p *localPreviewTask) cacheFor(input localScanInput, token string, choices []LocalChoice) *local.PreviewCache {
+	if p == nil || p.database != input.database || p.preview.Source.ID != input.src.ID || p.preview.Token != token {
+		return nil
+	}
+	// Importing a changed original detaches its old record even if the caller
+	// omitted the GID. Re-read the entire batch for any existing-book action.
+	for _, c := range choices {
+		if (c.Action != "import" && c.Action != "ignore") || !p.newPaths[c.Path] {
+			return nil
+		}
+	}
+	return p.cache
 }
 
 type LocalPreviewRef struct {
@@ -32,8 +56,9 @@ func (s *Service) PendingLocalPreview() *LocalPreviewRef {
 }
 
 func (s *Service) StartLocalPreview(id string) (string, error) {
-	return s.startTask(localPreviewPhase, func(_ *sql.DB, _ Paths, report tasks.Report) (tasks.Result, error) {
-		preview, err := s.previewLocal(id, report)
+	return s.startTask(localPreviewPhase, func(_ *sql.DB, paths Paths, report tasks.Report) (tasks.Result, error) {
+		saved := &localPreviewTask{database: paths.Database}
+		preview, err := s.previewLocal(id, report, saved.scan)
 		if err != nil {
 			return tasks.Result{}, err
 		}
@@ -41,6 +66,7 @@ func (s *Service) StartLocalPreview(id string) (string, error) {
 			SourceID: id, SourceName: preview.Source.Name,
 			Total: len(preview.Items), PreviewWarnings: len(preview.Warnings),
 		}
+		saved.newPaths = make(map[string]bool)
 		for i, c := range preview.Items {
 			// A pointer into the input slice would keep every local book in
 			// the working library alive for the lifetime of this preview.
@@ -51,12 +77,16 @@ func (s *Service) StartLocalPreview(id string) (string, error) {
 			if c.State == "new" {
 				result.New++
 			}
+			if c.State == "new" || c.State == "duplicate" {
+				saved.newPaths[c.Item.Path] = true
+			}
 			result.PreviewWarnings += len(c.Item.Warnings)
 		}
 		report(result.Total, result.Total, result.SourceName+" · 已生成预览")
 		// The worker holds the writer until after publishing its preview.
 		current, _ := s.tasks.Progress("")
-		s.preview.Store(&localPreviewTask{id: current.ID, preview: preview})
+		saved.id, saved.preview = current.ID, preview
+		s.preview.Store(saved)
 		return result, nil
 	})
 }
@@ -84,6 +114,6 @@ func (s *Service) StartLocalApply(id, token string, choices []LocalChoice) (stri
 		}
 	}
 	return s.startTask("local_apply", func(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) {
-		return s.applyLocal(db, p, id, token, choices, report)
+		return s.applyLocal(db, p, id, token, choices, s.preview.Load(), report)
 	})
 }

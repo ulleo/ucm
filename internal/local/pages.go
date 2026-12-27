@@ -3,10 +3,10 @@ package local
 import (
 	"archive/zip"
 	"cmp"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"path"
 	"path/filepath"
 	"slices"
@@ -20,19 +20,6 @@ type file struct {
 	entry *zip.File
 }
 
-func (f file) copy(root *os.Root, w io.Writer) error {
-	if f.entry != nil {
-		return cbz.CopyVerifiedEntry(w, f.entry)
-	}
-	in, err := root.Open(filepath.FromSlash(f.name))
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	_, err = io.Copy(w, in)
-	return err
-}
-
 func hidden(name string) bool {
 	return strings.HasPrefix(name, ".") || strings.EqualFold(name, "__MACOSX")
 }
@@ -43,6 +30,7 @@ func (s *scanner) archive(rel string, r Rule) (Item, error) {
 		return Item{}, err
 	}
 	defer f.Close()
+	version, cacheable := s.version(f)
 	info, err := f.Stat()
 	if err != nil {
 		return Item{}, err
@@ -77,7 +65,24 @@ func (s *scanner) archive(rel string, r Rule) (Item, error) {
 	if len(pages) == 0 {
 		return Item{}, nil
 	}
-	return s.book(rel, "zip", pages, metadata, r)
+	item := s.describe(rel, "zip", pages, metadata, r)
+	if cacheable && s.reuse != nil {
+		if a, ok := s.reuse.archives[rel]; ok && a.version == version && a.directory == directoryDigest(z) && s.unchanged(f, version) {
+			item.Hash, item.Payload = a.hash, a.payload
+			s.progress.reused += len(pages)
+			s.progress.pages += len(pages)
+			s.progress.books++
+			s.progress.emit(false)
+			return item, nil
+		}
+	}
+	if err := s.fingerprint(&item, pages); err != nil {
+		return Item{}, err
+	}
+	if cacheable && s.save != nil && s.unchanged(f, version) {
+		s.save.archives[rel] = cachedArchive{version: version, hash: item.Hash, payload: item.Payload, directory: directoryDigest(z)}
+	}
+	return item, nil
 }
 
 func pageOrder(a, b file) int {
@@ -106,7 +111,7 @@ func flatten(pages []file) bool {
 	return false
 }
 
-func (s *scanner) book(rel, kind string, pages, metadata []file, r Rule) (Item, error) {
+func (s *scanner) describe(rel, kind string, pages, metadata []file, r Rule) Item {
 	title := filepath.Base(filepath.Join(s.root.Name(), filepath.FromSlash(rel)))
 	if kind == "zip" {
 		title = strings.TrimSuffix(title, path.Ext(title))
@@ -120,6 +125,14 @@ func (s *scanner) book(rel, kind string, pages, metadata []file, r Rule) (Item, 
 		// Locate the original boundary even when all pages share a single child.
 		item.MergeAnchor = path.Dir(strings.TrimPrefix(pages[0].name, rel+"/"))
 	}
+	return item
+}
+
+// The original and projected names differ, but both fingerprints frame
+// exactly the same per-page content digest.
+func (s *scanner) fingerprint(item *Item, pages []file) error {
+	page := sha256.New()
+	var digest [sha256.Size]byte
 	number := flatten(pages)
 	var content, payload cbz.Payload
 	for i, p := range pages {
@@ -127,22 +140,34 @@ func (s *scanner) book(rel, kind string, pages, metadata []file, r Rule) (Item, 
 		if number {
 			name = fmt.Sprintf("%04d%s", i+1, path.Ext(name))
 		}
-		dest := io.MultiWriter(content.Entry(""), payload.Entry(name))
+		page.Reset()
+		var dest io.Writer = page
 		if s.out != nil {
 			w, err := s.out.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
 			if err != nil {
-				return Item{}, err
+				return err
 			}
 			dest = io.MultiWriter(dest, w)
 		}
-		if err := p.copy(s.root, dest); err != nil {
-			return Item{}, err
+		if p.entry != nil {
+			if err := cbz.CopyVerifiedEntry(dest, p.entry); err != nil {
+				return err
+			}
+			page.Sum(digest[:0])
+		} else {
+			var err error
+			digest, err = s.readImage(p.name, page, dest)
+			if err != nil {
+				return err
+			}
 		}
+		content.AddDigest("", digest)
+		payload.AddDigest(name, digest)
 		s.progress.pages++
 		s.progress.emit(s.progress.pages == 1)
 	}
 	item.Hash = content.Fingerprint()
 	item.Payload = payload.Fingerprint()
 	s.progress.books++
-	return item, nil
+	return nil
 }

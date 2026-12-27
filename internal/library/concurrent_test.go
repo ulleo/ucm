@@ -213,7 +213,7 @@ func TestLocalApplyProgressAllowsBrowsingUncommittedBatch(t *testing.T) {
 	choices := []LocalChoice{{Path: "1-Book1", Action: "import"}, {Path: "2-Book2", Action: "import"}}
 	var rechecked, writing bool
 	id, err = s.startTask("local_apply", func(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) {
-		return s.applyLocal(db, p, src.ID, preview.Token, choices, func(current, total int, message string) {
+		return s.applyLocal(db, p, src.ID, preview.Token, choices, s.preview.Load(), func(current, total int, message string) {
 			report(current, total, message)
 			if !strings.Contains(message, src.Name) {
 				t.Errorf("进度缺少来源名称 %q", message)

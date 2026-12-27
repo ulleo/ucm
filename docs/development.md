@@ -54,9 +54,14 @@
 
 **进度和预览的有效期**　`local_preview` 和 `local_apply` 共用[任务栏](../frontend/src/TaskBar.vue)。[扫描进度](../internal/local/progress.go)以根层可扫描的子目录和 ZIP 各一项、根层散图合计一项计数。根层整树合并时按一项计算。无需为统计再遍历原件。工作库比对阶段总量未知，确认写入时按所选项计数。
 
-进度事件只携带摘要。最近成功的预览留在当前服务内存中，标记任务已读不消费候选。重载窗口后「漫画来源」用 `PendingLocalPreview` 取回任务和来源编号，切库或退出后不会恢复。点「查看预览」才由[预览弹窗](../frontend/src/LocalPreviewDialog.vue)按任务编号取回候选。后台确认失败时，原窗口保留勾选和资料修改，重载窗口后只能恢复原始候选。同步的 `PreviewLocal` 和 `ApplyLocal` 仍可直接调用。
+进度事件只携带摘要。最近成功的预览留在当前服务内存中，标记任务已读不消费候选。重载窗口后「漫画来源」用 `PendingLocalPreview` 取回任务和来源编号，切库或退出后不会恢复。点「查看预览」才由[预览弹窗](../frontend/src/LocalPreviewDialog.vue)按任务编号取回候选。后台确认失败时，原窗口保留勾选和资料修改，重载窗口后只能恢复原始候选。同步的 `PreviewLocal` 和 `ApplyLocal` 始终完整读取原件。
 
-验证见 [扫描进度](../internal/local/progress_test.go)、[后台预览与确认](../internal/library/local_tasks_test.go)、[候选与规则](../internal/library/local_ingest_test.go)、[复扫与确认](../internal/library/local_scan_test.go) 和 [来源管理界面](../frontend/src/LocalSources.test.ts)。
+**确认时复用哈希**　[后台预览任务](../internal/library/local_tasks.go)只在内存中保留本次[文件状态与摘要](../internal/local/cache.go)。工作库、来源、根目录身份和预览令牌匹配，且整批只导入或忽略新书和重复项时，才允许复用。换版另建新书会解除旧记录的关联，也要整批完整复核。成功提交后释放缓存，重试仍基于原预览。确认时始终重新枚举目录、读取资料和规则、比对工作库、重建重复与接回候选。任一影响预览的变化都会使整批确认失效。
+
+- [文件版本](../internal/local/version.go)取自已打开的文件。核对卷、文件编号、大小、模式、修改及状态变更时间。预览读取前后必须一致，两个时间均早于预览开始的那一秒。网络卷、无法辨认的卷、状态不完整或时间过近时重读。文件系统若隐瞒全部变化，快速复核可能漏判，打包始终独立核验。
+- 散图按文件复用摘要，重新按页序和输出名称组合指纹。ZIP 还要按原始顺序核对完整条目清单，变化或存疑时重新读取整包图片。进度中「已读」和「复用」分别统计。每次实际读取一页只算一次内容摘要，[按原格式](../internal/cbz/payload.go)分别生成图片内容和包含输出名的两种指纹。
+
+验证见 [单页与整包复核](../internal/local/cache_test.go)、[预览缓存的使用条件](../internal/library/local_cache_test.go)、[扫描进度](../internal/local/progress_test.go)、[后台预览与确认](../internal/library/local_tasks_test.go)、[候选与规则](../internal/library/local_ingest_test.go)、[复扫与确认](../internal/library/local_scan_test.go) 和 [来源管理界面](../frontend/src/LocalSources.test.ts)。
 
 ### EhViewer 首扫和复扫
 
