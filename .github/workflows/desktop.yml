@@ -5,12 +5,16 @@ name: Desktop
   pull_request:
   push:
     branches: [main]
+    tags: ['v*']
 
 permissions:
   contents: read
 
 jobs:
   desktop:
+    if: github.event.deleted != true
+    env:
+      EXPORT_INSTALLERS: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
     strategy:
       fail-fast: false
       matrix:
@@ -31,10 +35,19 @@ jobs:
           cache-dependency-path: go.sum
       - run: npm ci
       - run: npm test
+      - name: 指定构建与启动验收版本
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            echo "UCM_RELEASE_TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+            echo "UCM_EXPECT_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+          else
+            echo "UCM_EXPECT_VERSION=dev-${GITHUB_SHA:0:7}" >> "$GITHUB_ENV"
+          fi
       - name: 构建本地桌面应用
         run: npm run package
       - name: 合并 macOS 发布版的两种架构
-        if: github.event_name == 'workflow_dispatch' && runner.os == 'macOS'
+        if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'macOS'
         run: |
           binary=build/ucm.app/Contents/MacOS/ucm
           arch=$(go env GOARCH)
@@ -51,7 +64,7 @@ jobs:
           EHV_TEST_LAUNCH: '1'
         run: go test -count=1 ./...
       - name: 制作 macOS 通用安装镜像
-        if: github.event_name == 'workflow_dispatch' && runner.os == 'macOS'
+        if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'macOS'
         run: |
           mkdir build/image
           ditto build/ucm.app build/image/ucm.app
@@ -60,15 +73,48 @@ jobs:
           hdiutil create -volname ucm -srcfolder build/image -fs HFS+ -format UDZO build/ucm.dmg
           hdiutil verify build/ucm.dmg
       - name: 制作 Windows x64 压缩包
-        if: github.event_name == 'workflow_dispatch' && runner.os == 'Windows'
+        if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'Windows'
         run: |
           Copy-Item LICENSE build/LICENSE.txt
           Compress-Archive -Path build/ucm.exe, build/LICENSE.txt -DestinationPath build/ucm.zip
       - uses: actions/upload-artifact@v7
-        if: github.event_name == 'workflow_dispatch'
+        if: env.EXPORT_INSTALLERS == 'true'
         with:
           name: ucm-${{ runner.os }}-${{ github.sha }}
           path: |
             build/ucm.dmg
             build/ucm.zip
           if-no-files-found: error
+
+  publish:
+    needs: desktop
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: ucm-*-${{ github.sha }}
+          path: installers
+          merge-multiple: true
+      - name: 核对标签与 main，发布双平台安装包
+        working-directory: installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/commits/$GITHUB_REF" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "$repo/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha)" = "$GITHUB_SHA"
+          test -s ucm.dmg
+          test -s ucm.zip
+          dmg="ucm-$tag-macOS-universal.dmg"
+          zip="ucm-$tag-windows-x64.zip"
+          mv ucm.dmg "$dmg"
+          mv ucm.zip "$zip"
+          sha256sum "$dmg" "$zip" > SHA256SUMS.txt
+          flags=()
+          if [[ "$tag" == *-preview.* ]]; then flags+=(--prerelease --latest=false); fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "ucm ${tag#v}" "${flags[@]}" "$dmg" "$zip" SHA256SUMS.txt

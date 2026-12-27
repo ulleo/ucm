@@ -3,11 +3,11 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import Settings from './Settings.vue'
 import './test/dialog'
 
-const { saved, syncTags, reveal, revealLogs, currentPaths, currentNetwork } = vi.hoisted(() => ({
-  saved: vi.fn(), syncTags: vi.fn(), reveal: vi.fn(), revealLogs: vi.fn(), currentPaths: vi.fn(), currentNetwork: vi.fn(),
+const { saved, syncTags, reveal, revealLogs, appVersion, currentPaths, currentNetwork } = vi.hoisted(() => ({
+  saved: vi.fn(), syncTags: vi.fn(), reveal: vi.fn(), revealLogs: vi.fn(), appVersion: vi.fn(), currentPaths: vi.fn(), currentNetwork: vi.fn(),
 }))
 vi.mock('./settings', () => ({
-  currentPaths, currentNetwork, syncTags, reveal, revealLogs,
+  currentPaths, currentNetwork, syncTags, reveal, revealLogs, appVersion,
   selectPath: async (kind: string) => kind === 'new' ? '/sample/work.db' : '/sample/legacy.yaml',
   preview: async () => ({
     mode: 'import', legacy_config: '/sample/legacy.yaml', legacy_database: '/sample/old.db',
@@ -26,6 +26,7 @@ vi.mock('./settings', () => ({
 
 beforeEach(() => {
   vi.resetAllMocks()
+  appVersion.mockResolvedValue('dev-abcdef1-dirty')
   currentPaths.mockResolvedValue({
     database: '/sample/work.db', translations: '/sample/tags.json',
     ehviewer_download: '/sample/downloads', ehviewer_database: '/sample/export.db', kavita_library: '/sample/library',
@@ -175,6 +176,7 @@ it('读取当前路径失败时不能保存空设置，重新读取成功后可�
   const panel = mount(Settings, { props: { writable: true, draftCount: 2 } })
   await flushPromises()
   expect(panel.get('[role=alert]').text()).toBe('读取设置失败')
+  expect(panel.get('footer').text()).toContain('版本 dev-abcdef1-dirty')
   expect(panel.get('button[type=submit]').attributes('disabled')).toBeDefined()
   await panel.get('form').trigger('submit')
   expect(saved).not.toHaveBeenCalled()
@@ -266,11 +268,12 @@ it('当前设置可打开书库目录，打开已有工作库时可在高级设�
   })
 })
 
-it('各设置页都能独立打开日志目录，不提交或清空草稿', async () => {
+it('各设置页都显示同一版本，可独立打开日志目录，不提交或清空草稿', async () => {
   const panel = mount(Settings, { props: { writable: true } })
   await flushPromises()
   const button = (label: string) => panel.findAll('button').find(b => b.text() === label)!
   async function checkDraft() {
+    expect(panel.get('footer').text()).toContain('版本 dev-abcdef1-dirty')
     const library = panel.get<HTMLInputElement>('[aria-label="书库"]')
     await library.setValue('/sample/draft')
     await button('打开日志目录').trigger('click')
@@ -286,20 +289,34 @@ it('各设置页都能独立打开日志目录，不提交或清空草稿', asyn
   await button('从旧库导入').trigger('click')
   await checkDraft()
   expect(revealLogs.mock.calls).toEqual([[], [], [], []])
+  expect(appVersion).toHaveBeenCalledTimes(1)
   expect(saved).not.toHaveBeenCalled()
 })
 
-it('尚未打开工作库时也能查看日志，失败后可重试', async () => {
+it('尚未打开工作库时也能查看版本和日志，打开日志失败后可重试', async () => {
+  appVersion.mockResolvedValueOnce('0.2.0-preview.3')
   revealLogs.mockRejectedValueOnce(new Error('无法打开日志目录'))
   const panel = mount(Settings, { props: { writable: false } })
   const button = panel.findAll('button').find(b => b.text() === '打开日志目录')!
   await button.trigger('click')
   await flushPromises()
+  expect(panel.get('footer').text()).toContain('版本 0.2.0-preview.3')
   expect(panel.get('[role=alert]').text()).toBe('无法打开日志目录')
   await button.trigger('click')
   await flushPromises()
   expect(panel.find('[role=alert]').exists()).toBe(false)
   expect(revealLogs).toHaveBeenCalledTimes(2)
+})
+
+it('版本读取失败仍可读取并保存工作库设置', async () => {
+  appVersion.mockRejectedValueOnce(new Error('版本信息不可用'))
+  const panel = mount(Settings, { props: { writable: true } })
+  await flushPromises()
+  expect(panel.get('footer').text()).toContain('版本 未知')
+  expect(panel.find('[role=alert]').exists()).toBe(false)
+  await panel.get('form').trigger('submit')
+  await flushPromises()
+  expect(panel.emitted('saved')).toHaveLength(1)
 })
 
 it('网络设置读取失败时不显示空凭据输入框，重试后才可修改', async () => {

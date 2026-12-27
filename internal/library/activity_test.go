@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
@@ -35,6 +36,30 @@ func readActivity(t *testing.T, path string) []byte {
 	return data
 }
 
+func TestBuildVersions(t *testing.T) {
+	revision := debug.BuildSetting{Key: "vcs.revision", Value: "abcdef1234567890"}
+	modified := debug.BuildSetting{Key: "vcs.modified", Value: "true"}
+	for _, tc := range []struct {
+		injected string
+		settings []debug.BuildSetting
+		build    string
+		version  string
+	}{
+		{"", nil, "dev", "dev"},
+		{"", []debug.BuildSetting{modified}, "dev", "dev"},
+		{"", []debug.BuildSetting{revision, {Key: "vcs.modified", Value: "false"}}, "abcdef123456", "dev-abcdef1"},
+		{"", []debug.BuildSetting{revision, modified}, "abcdef123456", "dev-abcdef1-dirty"},
+		{"0.2.0-preview.3", []debug.BuildSetting{modified, revision}, "abcdef123456", "0.2.0-preview.3"},
+		{"0.2.0", nil, "dev", "0.2.0"},
+		{"dev-9876543-dirty", []debug.BuildSetting{revision}, "abcdef123456", "dev-9876543-dirty"},
+	} {
+		build, version := buildVersions(tc.injected, tc.settings)
+		if build != tc.build || version != tc.version {
+			t.Errorf("buildVersions(%q, %v) = %q, %q; want %q, %q", tc.injected, tc.settings, build, version, tc.build, tc.version)
+		}
+	}
+}
+
 func TestActivityLifecyclePrivacyAndPack(t *testing.T) {
 	root := t.TempDir()
 	s := withDiagnostics(t, root)
@@ -45,6 +70,16 @@ func TestActivityLifecyclePrivacyAndPack(t *testing.T) {
 	d := Dialogs{Library: s, OpenFolder: func(path string) error { opened = path; return nil }}
 	if err := d.RevealLogs(); err != nil || filepath.Base(opened) != "logs" {
 		t.Fatal(opened, err)
+	}
+	var start struct {
+		Event string
+		Data  struct{ Build, Version string }
+	}
+	if err := json.Unmarshal(readActivity(t, filepath.Join(opened, activeLog)), &start); err != nil {
+		t.Fatal(err)
+	}
+	if start.Event != "app_start" || start.Data.Build == "" || start.Data.Version == "" || start.Data.Version != d.AppVersion() {
+		t.Fatalf("启动日志与设置页版本不符 %v, %q", start, d.AppVersion())
 	}
 	p := Paths{Database: filepath.Join(root, "private.db"), Download: sampleBooks(t, 2), Kavita: filepath.Join(root, "target")}
 	if _, err := s.Configure(Setup{Mode: "create", Paths: p, Cookie: new("private-cookie")}); err != nil {

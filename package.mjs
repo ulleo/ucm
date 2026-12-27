@@ -3,11 +3,11 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Resvg } from '@resvg/resvg-js'
 import { Data, NtExecutable, NtExecutableResource, Resource } from 'resedit'
+import { resolveVersion } from './version.mjs'
 
 process.chdir(import.meta.dirname)
 const name = 'ucm'
-const { version } = JSON.parse(readFileSync('package.json', 'utf8'))
-const [shortVersion, buildNumber = '1'] = version.split('-preview.')
+const { version, shortVersion, buildNumber } = resolveVersion(process.env.UCM_RELEASE_TAG)
 const svg = readFileSync('frontend/dist/ucm.svg')
 const png = size => new Resvg(svg, {
   font: { loadSystemFonts: false },
@@ -15,7 +15,8 @@ const png = size => new Resvg(svg, {
 }).render().asPng()
 const platform = execFileSync('go', ['env', 'GOOS'], { encoding: 'utf8' }).trim()
 const build = (output, flags) => {
-  execFileSync('go', ['build', '-tags', 'production', '-ldflags', flags, '-o', output, '.'], { stdio: 'inherit' })
+  const ldflags = `${flags} -X github.com/ulleo/ucm/internal/library.appVersion=${version}`
+  execFileSync('go', ['build', '-tags', 'production', '-ldflags', ldflags, '-o', output, '.'], { stdio: 'inherit' })
 }
 
 if (platform === 'windows') {
@@ -28,10 +29,12 @@ if (platform === 'windows') {
   // Wails looks for icon group 3 when creating the main window.
   Resource.IconGroupEntry.replaceIconsForResource(resources.entries, 3, 0, icons)
   const info = Resource.VersionInfo.createEmpty()
-  info.setFileVersion(`${shortVersion}.${buildNumber}`)
-  info.setProductVersion(`${shortVersion}.${buildNumber}`)
+  const numericVersion = `${shortVersion}.${buildNumber}`
+  info.setFileVersion(numericVersion)
+  info.setProductVersion(numericVersion)
   info.setStringValues({ lang: 0, codepage: 1200 }, {
-    FileDescription: name, ProductName: name, ProductVersion: version, OriginalFilename: 'ucm.exe',
+    FileDescription: name, ProductName: name, OriginalFilename: 'ucm.exe',
+    FileVersion: version, ProductVersion: version,
   })
   info.outputToResourceEntries(resources.entries)
   resources.outputResource(exe)

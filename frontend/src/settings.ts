@@ -37,5 +37,6 @@ export const configure = (setup: Setup): Promise<Page & { library_changed?: bool
 export const preview = (path: string): Promise<Setup> => Call.ByName(service + '.Preview', path)
 export const selectPath = (kind: string): Promise<string> => Call.ByName(dialogs + '.Select', kind)
 export const reveal = (path: string): Promise<void> => Call.ByName(dialogs + '.Reveal', path)
+export const appVersion = (): Promise<string> => Call.ByName(dialogs + '.AppVersion')
 export const revealLogs = (): Promise<void> => Call.ByName(dialogs + '.RevealLogs')
 export const revealPacked = (gid: string): Promise<void> => Call.ByName(dialogs + '.RevealPacked', gid)
