@@ -65,12 +65,17 @@ func TestLocalTasksKeepCandidatesOutOfEventsAndApplyOnlyTheSelection(t *testing.
 		t.Fatal("预览不应导入作品", page, err)
 	}
 	choices := []library.LocalChoice{
-		{Path: "春", Action: "import", Metadata: &local.Metadata{Title: "修订", Tags: []local.Tag{{Namespace: "artist", Name: "画师"}}}},
+		{Path: "春", Action: "import", Metadata: &local.Metadata{Title: "修订", Tags: []local.Tag{{Namespace: "artist", Name: "画师"}}},
+			Batch: []library.BatchTagEdit{
+				{Language: "zh", Tags: []library.TagKey{{Namespace: "artist", Name: "合著者"}}},
+				{Language: "ja", Tags: []library.TagKey{{Namespace: "group", Name: "社团"}}},
+			}},
 		{Path: "秋", Action: "ignore"},
 	}
 	applied := runScan(t, s, "local_apply", func() (string, error) {
 		id, err := s.StartLocalApply(src.ID, preview.Token, choices)
 		choices[0].Metadata.Title, choices[0].Metadata.Tags[0].Name, choices[1].Action = "迟到", "迟到", "import"
+		choices[0].Batch[0].Language, choices[0].Batch[1].Tags[0].Name = "迟到", "迟到"
 		return id, err
 	})
 	if applied.Status != "completed" || applied.Result == nil || applied.Result.SourceID != src.ID ||
@@ -90,7 +95,8 @@ func TestLocalTasksKeepCandidatesOutOfEventsAndApplyOnlyTheSelection(t *testing.
 	if err != nil || page.Total != 1 || page.Items[0].Title != "修订" {
 		t.Fatal(page, err)
 	}
-	if d, err := next.Detail(page.Items[0].GID); err != nil || len(d.Tags) != 1 || d.Tags[0].Name != "画师" {
+	if d, err := next.Detail(page.Items[0].GID); err != nil || d.Language != "zh" || len(d.Tags) != 3 ||
+		d.Tags[0].Name != "画师" || d.Tags[1].Name != "合著者" || d.Tags[2].Name != "社团" {
 		t.Fatal(d, err)
 	}
 	if got, err := next.TaskProgress(""); err != nil || !reflect.DeepEqual(got, applied) {

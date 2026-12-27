@@ -1,9 +1,13 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, useId, watch } from 'vue'
 import { searchTags, tagNamespaces, type TagSuggestion } from './library'
-import { tagHeading, tagLabel, type Editor } from './editor'
+import { batchTagHeading, batchTagHeadings, tagHeading, tagLabel, type Editor } from './editor'
 
-const props = defineProps<{ session: Editor; fixedNamespace?: string }>()
+const props = defineProps<{
+  session: Pick<Editor, 'tagInputs' | 'namespace' | 'addTag'>
+  fixedNamespace?: string
+  batch?: boolean
+}>()
 const { tagInputs, addTag } = props.session
 const fixed = props.fixedNamespace ?? ''
 const heading = tagHeading(fixed)
@@ -18,7 +22,14 @@ const name = computed({
 const opened = ref(!fixed || tagInputs.has(fixed))
 const input = ref<HTMLInputElement>()
 const opener = ref<HTMLButtonElement>()
-const optionsId = fixed ? 'tag-options-' + fixed : 'tag-options'
+const optionsId = useId()
+const namespacesId = useId()
+const custom = ref(false)
+
+function selectType(event: Event) {
+  namespace.value = (event.target as HTMLSelectElement).value
+  custom.value = !namespace.value
+}
 
 function toggleInline(open: boolean) {
   opened.value = open
@@ -26,7 +37,9 @@ function toggleInline(open: boolean) {
   nextTick(() => (open ? input : opener).value?.focus())
 }
 
-const namespaces = ref(['artist', 'group', 'cosplayer', 'language', 'character', 'parody', 'male', 'female', 'other', 'tag'])
+const namespaces = ref(Object.keys(batchTagHeadings))
+onMounted(() => { if (props.batch) void loadNamespaces() })
+
 async function loadNamespaces() {
   try {
     namespaces.value = [...new Set([...namespaces.value, ...await tagNamespaces()])]
@@ -98,23 +111,29 @@ watch([index, choices], () => {
 
 function label(item: TagSuggestion) {
   const text = tagLabel(item)
-  return namespace.value.trim() ? text : `${item.namespace}: ${text}`
+  if (namespace.value.trim()) return text
+  return props.batch ? `${batchTagHeading(item.namespace)} · ${text}` : `${item.namespace}: ${text}`
 }
 </script>
 
 <template>
   <button v-if="!opened" ref="opener" class="add border border-dashed border-teal-300 text-teal-800 hover:bg-teal-50"
           :aria-label="'添加' + heading" @click="toggleInline(true)">＋ 添加</button>
-  <section v-else :class="fixed ? 'inline-editor min-w-0 basis-full' : 'mt-4'">
-    <h3 v-if="!fixed" class="mb-2 text-xs text-slate-600">添加标签</h3>
+  <section v-else :class="[fixed ? 'inline-editor min-w-0 basis-full' : 'mt-4', { relative: batch }]">
+    <h3 v-if="!fixed" class="mb-2 text-xs text-slate-600">{{ batch ? '标签（可添加多个）' : '添加标签' }}</h3>
     <form class="flex gap-2" @submit.prevent="choose()">
-      <template v-if="!fixed">
-        <input v-model="namespace" placeholder="命名空间" aria-label="命名空间" list="namespaces" class="w-1/3" @focus="loadNamespaces">
-        <datalist id="namespaces">
+      <select v-if="batch" :value="custom ? '' : namespace" aria-label="标签类型" class="max-w-1/3 bg-white"
+              :class="custom ? 'w-28' : 'w-40'" :title="custom ? undefined : batchTagHeading(namespace)" @change="selectType">
+        <option v-for="ns in namespaces" :key="ns" :value="ns">{{ batchTagHeading(ns) }}</option>
+        <option value="">自定义…</option>
+      </select>
+      <template v-if="!fixed && (!batch || custom)">
+        <input v-model="namespace" placeholder="命名空间" aria-label="命名空间" :list="namespacesId" class="min-w-0 w-1/3" @focus="loadNamespaces">
+        <datalist :id="namespacesId">
           <option v-for="ns in namespaces" :key="ns" :value="ns"></option>
         </datalist>
       </template>
-      <input ref="input" v-model="name" placeholder="原名或译名" :aria-label="fixed ? heading + '名称' : '标签名称'" class="min-w-0 flex-1" autocomplete="off"
+      <input ref="input" v-model="name" placeholder="原名或译名" :aria-label="fixed ? heading + '名称' : '标签名称'" class="min-w-0 flex-1" autocomplete="off" :autofocus="batch"
              role="combobox" aria-autocomplete="list" :aria-controls="optionsId" :aria-expanded="!!choices.length"
              :aria-activedescendant="choices.length ? optionsId + '-' + index : undefined"
              @focus="focused = true" @input="focused = true" @blur="focused = false" @keydown="keydown">
@@ -123,7 +142,8 @@ function label(item: TagSuggestion) {
               @click="toggleInline(false)">取消</button>
     </form>
     <div v-if="choices.length" :id="optionsId" ref="list" role="listbox" aria-label="候选标签"
-         class="mt-1 max-h-48 overflow-auto rounded-lg border border-slate-200 bg-white shadow-sm" @mousedown.prevent>
+         class="mt-1 overflow-auto rounded-lg border border-slate-200 bg-white shadow-sm"
+         :class="batch ? 'absolute inset-x-0 z-10 max-h-20' : 'max-h-48'" @mousedown.prevent>
       <button v-for="(choice, i) in choices" :key="i" :id="optionsId + '-' + i" tabindex="-1"
               type="button" role="option" :aria-selected="i === index" :class="{ 'bg-teal-50': i === index }"
               class="w-full justify-between px-3 py-1.5 text-left" @mousemove="index = i" @click="choose(choice)">
@@ -144,7 +164,7 @@ button.add {
   padding-block: 0.125rem;
   border-radius: 0.375rem;
 }
-input {
+input, select {
   border: 1px solid var(--color-slate-300);
   border-radius: 0.5rem;
   padding: 0.4rem;

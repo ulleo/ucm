@@ -120,6 +120,17 @@ export function setTagManual(gid: string, key: TagKey, manual: boolean): Promise
   return Call.ByName(service + '.SetTagManual', gid, key, manual)
 }
 
+export interface BatchTagEdit {
+  tags: TagKey[]
+  replace: boolean
+  language: string
+  category: string
+}
+
+export function batchSetTags(gids: string[], edit: BatchTagEdit): Promise<number> {
+  return Call.ByName(service + '.BatchSetTags', gids, edit)
+}
+
 export function saveManga(gid: string, edit: MangaEdit): Promise<Detail> {
   return Call.ByName(service + '.SaveManga', gid, edit)
 }

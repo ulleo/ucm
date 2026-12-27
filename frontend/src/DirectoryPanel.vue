@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import type { TreeNode } from './library'
+import type { BatchTagEdit, TreeNode } from './library'
+import BatchTags from './BatchTags.vue'
 import DirectorySeries from './DirectorySeries.vue'
 import SeriesDetection from './SeriesDetection.vue'
 import FetchTagsButton from './FetchTagsButton.vue'
@@ -11,8 +12,12 @@ import { states } from './status'
 import { directorySize } from './tree'
 
 const tasks = useTasks()
-const { writable, hasTarget } = useLibraryViews()
-const props = defineProps<{ node: TreeNode }>()
+const { writable, canWrite, hasTarget } = useLibraryViews()
+const props = defineProps<{
+  node: TreeNode
+  applyTags: (gids: string[], edit: BatchTagEdit) => Promise<void>
+}>()
+const emit = defineEmits<{ openTags: [] }>()
 const grouped = computed(() => props.node.name !== '待整理' && props.node.name !== '_unknown')
 const selected = ref<string[]>([])
 
@@ -80,6 +85,7 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
       <button v-if="tasks" :class="selected.length ? 'primary' : 'secondary'" :disabled="!works.size || tasks.running.value" @click="organize">
         {{ selected.length ? '整理所选' : '整理目录' }}
       </button>
+      <BatchTags :count="selected.length" :disabled="!canWrite" :apply="edit => applyTags([...selected], edit)" @open="emit('openTags')" />
       <SeriesDetection v-if="grouped" :gids="selected.length ? selected : [...works.keys()]" :selected="!!selected.length" @done="selected = []" />
       <DirectorySeries v-if="grouped" :folder="node.name" :gids="selected" @done="selected = []" />
     </div>
