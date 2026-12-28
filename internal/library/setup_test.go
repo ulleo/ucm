@@ -31,6 +31,22 @@ func TestCreateWorkingDatabase(t *testing.T) {
 	if _, err := s.Configure(setup); err == nil {
 		t.Fatal("覆盖了已有数据库")
 	}
+	checkTagLookup(t, setup.Paths.Database)
+}
+
+func checkTagLookup(t *testing.T, path string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var plan string
+	err = db.QueryRow("EXPLAIN QUERY PLAN SELECT tag_def_id FROM tags WHERE manga_gid=? ORDER BY id", "ehv:2").
+		Scan(new(int), new(int), new(int), &plan)
+	if err != nil || !strings.HasPrefix(plan, "SEARCH tags ") {
+		t.Fatalf("未按作品查找标签索引，查询计划为 %q，%v", plan, err)
+	}
 }
 
 func TestSaveAndReopenWorkingDatabase(t *testing.T) {
@@ -226,6 +242,39 @@ exhentai:
 	}
 }
 
+func TestImportLegacyTagIndexes(t *testing.T) {
+	for _, tc := range []struct {
+		name, changes string
+		indexes       int
+	}{
+		{"复用已有索引", "CREATE INDEX old_tags ON tags(manga_gid,tag_def_id)", 1},
+		{"仅覆盖一本", "CREATE INDEX one ON tags(manga_gid) WHERE manga_gid='ehv:1'", 2},
+		{"保留同名对象并补建索引", `CREATE TABLE ucm_tags_manga_gid(id);
+			CREATE INDEX ucm_tags_manga_gid_1 ON tags(manga_gid) WHERE origin='manual';
+			CREATE INDEX old_folded ON tags(manga_gid COLLATE NOCASE)`, 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			legacy := makeLegacy(t, root, "DROP INDEX ucm_tags_manga_gid; "+tc.changes)
+			work := filepath.Join(root, "copy.db")
+			s := desktop(t, root)
+			if _, err := s.Configure(library.Setup{Mode: "import", LegacyDatabase: legacy, Paths: library.Paths{Database: work}}); err != nil {
+				t.Fatal(err)
+			}
+			checkTagLookup(t, work)
+			db, err := sql.Open("sqlite", work)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			var count int
+			if err := db.QueryRow("SELECT count(*) FROM pragma_index_list('tags')").Scan(&count); err != nil || count != tc.indexes {
+				t.Fatalf("标签索引数量为 %d，预期 %d，%v", count, tc.indexes, err)
+			}
+		})
+	}
+}
+
 func TestUpgradeOnlyWorkingCopy(t *testing.T) {
 	for _, tc := range []struct {
 		name, changes string
@@ -233,6 +282,7 @@ func TestUpgradeOnlyWorkingCopy(t *testing.T) {
 		orphan        string
 	}{
 		{"历史特典字段及内联唯一约束", `
+			DROP INDEX ucm_tags_manga_gid;
 			ALTER TABLE manga DROP COLUMN is_special;
 			ALTER TABLE series RENAME TO old;
 			CREATE TABLE series(id INTEGER PRIMARY KEY,name VARCHAR(256) NOT NULL UNIQUE,description TEXT,target_folder TEXT,created_at DATETIME);
@@ -269,6 +319,7 @@ func TestUpgradeOnlyWorkingCopy(t *testing.T) {
 			if !bytes.Equal(before, readBytes(t, legacy)) || !bytes.Equal(before, readBytes(t, work+".backup")) {
 				t.Fatal("升级损坏旧库或备份")
 			}
+			checkTagLookup(t, work)
 			db, err := sql.Open("sqlite", work)
 			if err != nil {
 				t.Fatal(err)

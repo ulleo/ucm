@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"maps"
+	"strconv"
+	"strings"
 )
 
 // A dedicated connection with FK actions off prevents cascades when the
@@ -29,6 +31,9 @@ func upgrade(db *sql.DB, original map[string]location, originalRoot string) erro
 	if err := migrateSeries(tx); err != nil {
 		return err
 	}
+	if err := ensureTagLookup(tx); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`
 		UPDATE manga SET is_special=0,
 			status=CASE status WHEN 'packed' THEN 'organized' ELSE status END,
@@ -48,6 +53,32 @@ func upgrade(db *sql.DB, original map[string]location, originalRoot string) erro
 		return errors.New("升级后 GID 与源目录或旧 CBZ 的对应关系发生变化。")
 	}
 	return tx.Commit()
+}
+
+func ensureTagLookup(tx *sql.Tx) error {
+	// Let SQLite account for partial indexes and legacy column collations.
+	// A concrete GID could match a partial index for just that book.
+	var plan string
+	err := tx.QueryRow("EXPLAIN QUERY PLAN SELECT 1 FROM tags WHERE manga_gid=?", nil).
+		Scan(new(int), new(int), new(int), &plan)
+	if err == nil && strings.HasPrefix(plan, "SEARCH ") {
+		return nil
+	}
+	// Retain unrelated legacy objects. Only generated identifiers enter the DDL.
+	name := tagLookupName
+	for n := 1; ; n++ {
+		ddl := "CREATE INDEX " + name + " ON tags(manga_gid)"
+		var existing string
+		err := tx.QueryRow("SELECT coalesce(sql,'') FROM sqlite_schema WHERE name=? COLLATE NOCASE AND type<>'trigger'", name).Scan(&existing)
+		if errors.Is(err, sql.ErrNoRows) {
+			_, err := tx.Exec(ddl)
+			return err
+		}
+		if err != nil || existing == ddl {
+			return err
+		}
+		name = tagLookupName + "_" + strconv.Itoa(n)
+	}
 }
 
 func migrateSeries(tx *sql.Tx) error {

@@ -6,6 +6,9 @@ import (
 	"strings"
 )
 
+// Per-book reads use tag ID order. Keep duplicate associations in legacy copies.
+const tagLookupName = "ucm_tags_manga_gid"
+
 // Keep the legacy table and column names so a working copy can be inspected
 // with the existing tooling. The EHV1 file header distinguishes desktop copies.
 const schema = `
@@ -40,6 +43,7 @@ CREATE TABLE tags (
     id INTEGER NOT NULL PRIMARY KEY, manga_gid VARCHAR(64) NOT NULL REFERENCES manga(gid),
     tag_def_id INTEGER NOT NULL REFERENCES tag_definitions(id), origin VARCHAR(16), created_at DATETIME NOT NULL
 );
+CREATE INDEX ` + tagLookupName + ` ON tags(manga_gid);
 CREATE TABLE config (key VARCHAR(256) NOT NULL PRIMARY KEY, value TEXT, updated_at DATETIME NOT NULL);
 PRAGMA application_id = 0x45485631;
 COMMIT;`
