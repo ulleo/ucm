@@ -148,6 +148,8 @@ type packJob struct {
 	syncTime     time.Duration
 	publishTime  time.Duration
 	stage        string
+
+	replacementCheck func(*sql.Tx) error
 }
 
 func (disk packStorage) startPack(db *packSession, p Paths, book cbz.Book) (*packJob, error) {
@@ -368,9 +370,17 @@ func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err erro
 			return nil, err
 		}
 	}
+	if j.replacementCheck != nil {
+		if err := j.replacementCheck(tx); err != nil {
+			return nil, err
+		}
+	}
 	err = pub.publish()
 	if err == nil {
 		err = db.commitArchive(tx, j, lib.Root())
+		if err != nil {
+			j.stage = "commit"
+		}
 	}
 	if err != nil {
 		tx.Rollback()

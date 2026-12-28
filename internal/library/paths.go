@@ -45,6 +45,9 @@ func (s *Service) validatePaths(p Paths) error {
 	if strings.EqualFold(filepath.Ext(p.Database), ".backup") {
 		return errors.New("备份只能只读打开，请导入到新的工作库文件。")
 	}
+	if err := s.rejectWebPBackup(p.Kavita); err != nil {
+		return err
+	}
 	if err := s.checkKnownSources(p); err != nil {
 		return err
 	}

@@ -47,9 +47,12 @@ type Service struct {
 	activity     *activityLog
 	restoredTask string
 	preview      atomic.Pointer[localPreviewTask]
+	webp         atomic.Pointer[WebPInventory]
 	tasks        tasks.Manager
 	stopping     bool
 	identity     os.FileInfo
+	webPBackup   string
+	stopWebP     atomic.Pointer[string]
 	settingsFile string
 	current      Paths
 	// writer pins the working copy, including rollback and post-commit
@@ -88,6 +91,7 @@ func (s *Service) Open() (*Page, error) {
 		}
 		s.tasks.Restore(tasks.Progress{})
 		s.preview.Store(nil)
+		s.webp.Store(nil)
 		s.restoredTask = ""
 		s.path = path
 		if s.activity.directory() != "" {
