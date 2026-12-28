@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, shallowRef, watch } from 'vue'
 import type { BatchTagEdit, TreeNode } from './library'
 import BatchTags from './BatchTags.vue'
 import DirectorySeries from './DirectorySeries.vue'
@@ -19,7 +19,15 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ openTags: [] }>()
 const grouped = computed(() => props.node.name !== '待整理' && props.node.name !== '_unknown')
-const selected = ref<string[]>([])
+const selected = shallowRef<string[]>([])
+// Keep submission order without scanning the entire selection for each checkbox.
+const selectedGIDs = computed(() => new Set(selected.value))
+
+function select(gid: string, event: Event) {
+  const checked = (event.target as HTMLInputElement).checked
+  if (checked === selectedGIDs.value.has(gid)) return
+  selected.value = checked ? [...selected.value, gid] : selected.value.filter(id => id !== gid)
+}
 
 const summary = computed(() => {
   const counts = { pending: 0, organized: 0, packed: 0, error: 0 }
@@ -91,7 +99,8 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
     </div>
     <label v-for="[gid, title] in works" :key="gid"
            class="flex cursor-pointer items-center gap-2.5 border-t border-slate-100 px-2 py-2.5 wrap-anywhere hover:bg-slate-50 has-checked:bg-teal-50">
-      <input v-model="selected" type="checkbox" :value="gid" :aria-label="'选择' + title" class="size-4 shrink-0 accent-teal-700">
+      <input type="checkbox" :checked="selectedGIDs.has(gid)" :value="gid" @change="select(gid, $event)"
+             :aria-label="'选择' + title" class="size-4 shrink-0 accent-teal-700">
       {{ title }}
     </label>
   </div>

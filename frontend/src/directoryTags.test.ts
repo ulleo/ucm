@@ -81,6 +81,25 @@ test('待整理目录只为勾选的作品追加作者，刷新目录和列表�
   expect(view.text()).not.toContain('已更新 1 本漫画的资料')
 })
 
+test('待整理全选后取消再勾选按操作顺序提交，刷新后可清除选择', async () => {
+  await open()
+  await view.get('button[title="待整理"]').trigger('click')
+  const summer = () => view.get<HTMLInputElement>('[aria-label="选择夏"]')
+  await click('全选')
+  expect(summer().element.checked).toBe(true)
+  await summer().setValue(false)
+  expect(view.text()).toContain('已选 2 本')
+  await summer().setValue(true)
+  await click(action)
+  await view.get('dialog[open] [aria-label="语言"]').setValue('中文')
+  await click('应用到 3 本')
+  expect(invoke).toHaveBeenCalledWith(batch, ['local:1', 'ehv:3', 'local:2'], expect.anything())
+  expect(summer().element.checked).toBe(true)
+  await click('清除选择')
+  expect(summer().element.checked).toBe(false)
+  expect(button(action).element.disabled).toBe(true)
+})
+
 test('未分组目录按类型替换作者，失败后保留选择和标签以便重试', async () => {
   await open()
   await view.get('button[title="_unknown"]').trigger('click')
