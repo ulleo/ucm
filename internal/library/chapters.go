@@ -63,7 +63,8 @@ func (e seriesEntry) leaf(node TreeNode, subtitle string, special bool) *TreeNod
 		node.specialOrder = math.Inf(1)
 		node.Name = cmp.Or(subtitle, node.Name)
 	}
-	if e.chapter == nil {
+	// Legacy libraries use both NULL and an empty string for unnumbered chapters.
+	if e.chapter == nil || *e.chapter == "" {
 		return &node
 	}
 	chapter := *e.chapter
@@ -103,4 +104,12 @@ func compareChapter(a, b *TreeNode) int {
 		return 1
 	}
 	return cmp.Compare(a.chapterOrder, b.chapterOrder)
+}
+
+// Match the complete series panel when members span several branches.
+func compareSeriesChapter(a, b *TreeNode) int {
+	if a.IsSpecial && b.IsSpecial {
+		return cmp.Compare(a.specialOrder, b.specialOrder)
+	}
+	return compareChapter(a, b)
 }
