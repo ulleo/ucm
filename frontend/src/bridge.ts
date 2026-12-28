@@ -4,6 +4,7 @@ import type { Setup, TagSyncResult } from './settings'
 const pkg = 'github.com/ulleo/ucm/internal/library'
 export const service = pkg + '.Service'
 export const dialogs = pkg + '.Dialogs'
+export const reader = 'main.Reader'
 const recordMethod = dialogs + '.RecordAction'
 let enabled = false
 

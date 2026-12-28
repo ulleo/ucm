@@ -9,6 +9,7 @@ import (
 	"github.com/ulleo/ucm/internal/library"
 	"github.com/ulleo/ucm/internal/tasks"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
 //go:embed all:frontend/dist
@@ -39,6 +40,8 @@ func main() {
 	// Keep the existing profile and single-instance key across the rename.
 	books := library.NewDesktop(chooseLibrary, filepath.Join(configDir, "EHV Organizer", "desktop.yaml"))
 	library.EnableDiagnostics(books)
+	reader := &Reader{books: books}
+	library.OnLibrarySwitch(books, reader.reset)
 	files := &library.Dialogs{Library: books, Pick: choosePath, OpenFolder: func(path string) error {
 		return application.Get().Env.OpenFileManager(path, false)
 	}, OpenURL: func(address string) error {
@@ -51,20 +54,25 @@ func main() {
 		Services: []application.Service{
 			application.NewService(books),
 			application.NewService(files),
+			application.NewService(reader),
 		},
 		Assets: application.AssetOptions{
-			Handler: application.BundledAssetFileServer(assets),
+			Handler:    application.BundledAssetFileServer(assets),
+			Middleware: reader.images,
 		},
 		Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
 	})
 	library.OnTaskProgress(books, func(p tasks.Progress) {
 		app.Event.Emit("ehv:task-progress", p)
 	})
-	app.Window.NewWithOptions(application.WebviewWindowOptions{
+	mainWindow := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title: "ucm",
 		Width: 1120, Height: 760,
 		MinWidth: 820, MinHeight: 520,
 		URL: "/",
+	})
+	mainWindow.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
+		reader.reset()
 	})
 	if err := app.Run(); err != nil {
 		log.Fatal(err)

@@ -24,7 +24,7 @@ import { useLibraryViews } from './editor'
 const props = defineProps<{ focusGid?: string }>()
 const emit = defineEmits<{ searchTag: [tag: Tag] }>()
 const filters = defineModel<TreeFilters>('filters', { required: true })
-const { roots, selected, rows, select, locate, replace, folderOf } = useTreeNavigation(filters)
+const { roots, selected, readerSeriesId, rows, select, locate, replace, folderOf } = useTreeNavigation(filters)
 const directoryCount = computed(() => rows.filtered ? roots.value?.filter(rows.visible).length : roots.value?.length)
 const tree = ref<HTMLElement>()
 const width = ref(lastWidth)
@@ -210,7 +210,7 @@ onUnmounted(endDrag)
        @keydown.enter.prevent="rememberWidth(defaultWidth)">
     <span class="h-10 w-1 rounded-full bg-slate-300 group-hover:bg-teal-600 group-focus:bg-teal-600"></span>
   </div>
-  <MangaDetail v-if="selected?.gid" :key="selected.gid" class="flex-1" :gid="selected.gid" locate
+  <MangaDetail v-if="selected?.gid" :key="selected.gid" class="flex-1" :gid="selected.gid" :series-id="readerSeriesId" locate
                @locate="showManga(selected.gid)" @search-tag="emit('searchTag', $event)" @close="selected = undefined" />
   <SeriesPanel v-else-if="selected?.series_id" :key="selected.series_id" :node="selected" :id="selected.series_id"
                :roots="roots ?? []" @select="showManga" />

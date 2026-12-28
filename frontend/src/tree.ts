@@ -96,6 +96,13 @@ function preferredPath(
 export function useTreeNavigation(filters: Ref<TreeFilters>) {
   const roots = shallowRef<TreeNode[]>()
   const selected = shallowRef<TreeNode>()
+  // Pending and ungrouped members have no series parent in the tree.
+  const fromSeries = shallowRef<TreeNode>()
+  const readerSeriesId = computed(() => {
+    const book = selected.value
+    if (!book?.gid) return
+    return findPath(roots.value ?? [], node => node === book)?.at(-2)?.series_id ?? fromSeries.value?.series_id
+  })
   const tags = computed(() => indexTags(roots.value ?? []))
   const matches = computed(() => {
     if (!roots.value || (!filters.value.keyword && !filters.value.status)) return
@@ -130,6 +137,7 @@ export function useTreeNavigation(filters: Ref<TreeFilters>) {
   })
 
   function select(node: TreeNode) {
+    fromSeries.value = undefined
     selected.value = node
     if (node.gid) return
     if (!rows.expanded(node)) {
@@ -160,6 +168,7 @@ export function useTreeNavigation(filters: Ref<TreeFilters>) {
       filters.value = { keyword: keepKeyword ? keyword : '', status: keepStatus ? status : '' }
     }
     for (const node of path) if (!node.gid) manual.set(node, true)
+    if (current?.gid !== gid) fromSeries.value = current?.series_id ? current : undefined
     selected.value = book
     return true
   }
@@ -169,7 +178,12 @@ export function useTreeNavigation(filters: Ref<TreeFilters>) {
     const previous = selected.value
     roots.value = nodes
     if (old && previous) {
-      const parent = findPath(old, node => node === previous)?.at(-2)
+      let parent = findPath(old, node => node === previous)?.at(-2)
+      // Remember the selected branch while a member moves through 待整理 or 未分组.
+      if (previous.gid) {
+        if (parent?.series_id) fromSeries.value = parent
+        else parent = fromSeries.value ?? parent
+      }
       selected.value = preferredPath(nodes, node => sameNode(node, previous), parent)?.at(-1)
     }
     if (old && manual.size) {
@@ -194,7 +208,7 @@ export function useTreeNavigation(filters: Ref<TreeFilters>) {
     }
   }
 
-  return { roots, selected, rows, select, locate, replace, folderOf }
+  return { roots, selected, readerSeriesId, rows, select, locate, replace, folderOf }
 }
 
 export type TreeRows = ReturnType<typeof useTreeNavigation>['rows']

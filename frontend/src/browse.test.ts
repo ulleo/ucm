@@ -2,12 +2,14 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { expect, test, vi } from 'vitest'
 import * as library from './library'
 import { getSeries } from './series'
+import { openReader } from './reader'
 import LibraryBrowser from './LibraryBrowser.vue'
 
 vi.mock('./library', () => ({
   searchManga: vi.fn(), searchSource: vi.fn(), searchByTag: vi.fn(), getDetail: vi.fn(), getCover: vi.fn(async () => ''), loadTree: vi.fn(),
 }))
 vi.mock('./series', () => ({ getSeries: vi.fn() }))
+vi.mock('./reader', () => ({ openReader: vi.fn() }))
 
 const a: library.Manga = {
   gid: 'ehv:1', status: 'organized', title: '原题', final_title: '四季', has_token: false,
@@ -124,7 +126,8 @@ function deferred<T>() {
   return { resolve, promise }
 }
 
-test('列表不请求封面，详情只显示当前作品的静态封面', async () => {
+test('列表不请求封面，单本详情点击当前缩略图或图标都打开独立阅读器', async () => {
+  const open = vi.mocked(openReader).mockReset()
   const late = deferred<string>()
   const cover = vi.mocked(library.getCover).mockClear().mockReturnValueOnce(late.promise).mockResolvedValueOnce('data:image/jpeg;base64,YQ==')
   vi.mocked(library.getDetail).mockImplementation(async gid => gid === a.gid ? detail : { ...detail, ...b })
@@ -139,8 +142,15 @@ test('列表不请求封面，详情只显示当前作品的静态封面', async
   const image = view.get('aside img')
   expect(image.attributes('src')).toBe('data:image/jpeg;base64,YQ==')
   expect(image.attributes('alt')).toBe('四季的封面')
-  expect(image.element.closest('button')).toBeNull()
+  const button = view.get('button[aria-label="浏览漫画"]')
+  expect(image.element.closest('button')).toBe(button.element)
+  expect(view.text()).not.toContain('浏览漫画')
+  expect(open).not.toHaveBeenCalled()
   await image.trigger('click')
+  await flushPromises()
+  expect(open).toHaveBeenCalledExactlyOnceWith(a.gid, undefined)
+  await button.get('svg').trigger('click')
+  expect(open.mock.calls).toEqual([[a.gid, undefined], [a.gid, undefined]])
   expect(view.find('dialog').exists()).toBe(false)
   expect(cover).toHaveBeenCalledTimes(2)
   view.unmount()
@@ -162,6 +172,30 @@ test('封面失败不影响详情，同一本刷新后可重新加载', async ()
   view.unmount()
 })
 
+test('单本详情首图缺失仍可浏览，切换选中项不会自动换书', async () => {
+  const open = vi.mocked(openReader).mockReset().mockRejectedValueOnce(new Error('无法打开漫画'))
+  vi.mocked(library.getDetail).mockImplementation(async gid => gid === a.gid ? detail : { ...detail, ...b })
+  vi.mocked(library.getCover).mockResolvedValue('')
+  const view = mount(LibraryBrowser, { props: { initial: page } })
+  const selector = 'button[aria-label="浏览漫画"]'
+  expect(view.find(selector).exists()).toBe(false)
+  await click(view, '四季')
+  expect(view.text()).toContain('暂无封面')
+  expect(open).not.toHaveBeenCalled()
+  expect(view.get(selector).text()).toContain('暂无封面')
+  await view.get(selector).trigger('click')
+  await flushPromises()
+  expect(view.get('aside [role="alert"]').text()).toBe('无法打开漫画')
+  await view.get(selector).trigger('click')
+  await flushPromises()
+  expect(view.text()).not.toContain('无法打开漫画')
+  await click(view, '另一册')
+  expect(open.mock.calls).toEqual([[a.gid, undefined], [a.gid, undefined]])
+  await view.get(selector).trigger('click')
+  expect(open).toHaveBeenLastCalledWith(b.gid, undefined)
+  view.unmount()
+})
+
 test('快速切换列表作品时只保留最后选中的详情和缺源提示', async () => {
   const late = deferred<library.Detail>()
   vi.mocked(library.getDetail).mockImplementation(async gid => gid === b.gid ? late.promise : detail)
@@ -180,6 +214,7 @@ test('快速切换列表作品时只保留最后选中的详情和缺源提示',
 })
 
 test('从目录树打开同一详情，切到空系列时旧作品的迟到结果不会重开详情', async () => {
+  const open = vi.mocked(openReader).mockReset()
   const cover = vi.mocked(library.getCover).mockClear().mockResolvedValueOnce('data:image/jpeg;base64,YQ==')
   const late = deferred<library.Detail>()
   vi.mocked(library.getDetail).mockImplementation(async gid => gid === b.gid ? late.promise : detail)
@@ -198,7 +233,14 @@ test('从目录树打开同一详情，切到空系列时旧作品的迟到结�
   await click(wrapper, '作者')
   await click(wrapper, '四季')
   expect(cover).toHaveBeenCalledExactlyOnceWith(a.gid)
-  expect(wrapper.get('[aria-label="系列详情"] img').attributes('alt')).toBe('四季的封面')
+  const button = wrapper.get('[aria-label="系列详情"] button[aria-label="浏览漫画"]')
+  expect(button.get('img').attributes('alt')).toBe('四季的封面')
+  expect(open).not.toHaveBeenCalled()
+  await button.get('img').trigger('click')
+  await flushPromises()
+  await button.get('svg').trigger('click')
+  expect(open.mock.calls).toEqual([[a.gid, 42], [a.gid, 42]])
+  expect(wrapper.get('button[aria-current="true"]').attributes('title')).toBe('四季')
   expect(wrapper.text()).toContain('多作者')
   expect(wrapper.text()).toContain('特典')
   await click(wrapper, 'Ch.2-3')
@@ -210,7 +252,8 @@ test('从目录树打开同一详情，切到空系列时旧作品的迟到结�
   expect(wrapper.text()).not.toContain('迟到的备注')
   expect(wrapper.find('[aria-label="漫画详情"]').exists()).toBe(false)
   expect(wrapper.text()).toContain('暂无成员')
-  expect(wrapper.find('[aria-label="系列详情"] img').exists()).toBe(false)
+  expect(wrapper.find('button[aria-label="浏览漫画"]').exists()).toBe(false)
+  expect(open).toHaveBeenCalledTimes(2)
   expect(cover).toHaveBeenCalledTimes(2)
 })
 
@@ -510,6 +553,48 @@ test('树内重复定位保留当前系列和编辑草稿，仅清除挡住该�
   view.unmount()
 })
 
+test('同一本漫画切换系列分支时按当前分支阅读，保留编辑草稿', async () => {
+  const open = vi.mocked(openReader).mockReset()
+  vi.mocked(library.loadTree).mockResolvedValue(folders)
+  vi.mocked(library.getDetail).mockResolvedValue({
+    ...detail, series: [...detail.series, { id: 43, name: '合集', chapter: '1' }],
+  })
+  const view = mount(LibraryBrowser, { props: { initial: { ...page, writable: true } } })
+  await click(view, '目录树')
+  await view.get('[aria-label="搜索目录树"]').setValue(a.gid)
+  await click(view, 'Ch.1 春')
+  await click(view, '编辑')
+  await view.get('[aria-label="备注"]').setValue('编辑中')
+  await view.get('button[aria-label="浏览漫画"]').trigger('click')
+  await click(view, 'Ch.2 春')
+  await view.get('button[aria-label="浏览漫画"]').trigger('click')
+  expect(open.mock.calls).toEqual([[a.gid, 43], [a.gid, 42]])
+  expect(view.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('编辑中')
+  view.unmount()
+})
+
+test('同书在待整理与多个系列分支之间移动时，刷新后沿原系列阅读', async () => {
+  const open = vi.mocked(openReader).mockReset()
+  vi.mocked(library.loadTree).mockResolvedValueOnce(folders)
+    .mockResolvedValueOnce([{ name: '待整理', status: 'pending', children: [{ name: '春', gid: a.gid, status: 'pending' }] }])
+    .mockResolvedValueOnce(structuredClone(folders))
+  vi.mocked(library.searchManga).mockResolvedValue(page)
+  vi.mocked(library.getDetail).mockResolvedValue({
+    ...detail, series: [...detail.series, { id: 43, name: '合集', chapter: '1' }],
+  })
+  const view = mount(LibraryBrowser, { props: { initial: { ...page, writable: true } } })
+  await click(view, '目录树')
+  await view.get('[aria-label="搜索目录树"]').setValue(a.gid)
+  await click(view, 'Ch.1 春')
+  await view.vm.refresh()
+  await view.get('aside button[aria-label="浏览漫画"]').trigger('click')
+  await view.vm.refresh()
+  await view.get('aside button[aria-label="浏览漫画"]').trigger('click')
+  expect(open.mock.calls).toEqual([[a.gid, 43], [a.gid, 43]])
+  expect(view.get('button[aria-current="true"]').attributes('title')).toBe('Ch.1 春')
+  view.unmount()
+})
+
 test('目录树宽度支持键盘调整，切换视图后保留并可还原', async () => {
   vi.mocked(library.loadTree).mockResolvedValue(folders)
   const view = mount(LibraryBrowser, { props: { initial: page } })
@@ -542,8 +627,12 @@ test.each([false, true])('目录和系列本数按全部成员去重，筛选不
   view.unmount()
 })
 
-test.each([['春', a.gid, 'Ch.1 春'], ['冬', 'ehv:4', 'Ch.2 冬']])('从系列成员打开%s，优先当前系列并支持跨目录', async (title, gid, row) => {
-  vi.mocked(library.loadTree).mockImplementation(async () => structuredClone(folders))
+test.each([['春', a.gid, 'Ch.1 春'], ['冬', 'ehv:4', 'Ch.2 冬'], ['雪', 'ehv:5', '雪']])('从系列成员打开%s，优先当前系列并支持跨目录和待整理', async (title, gid, row) => {
+  const open = vi.mocked(openReader).mockReset()
+  vi.mocked(library.loadTree).mockImplementation(async () => [
+    ...structuredClone(folders),
+    { name: '待整理', status: 'pending', children: [{ name: '雪', gid: 'ehv:5', status: 'pending' }] },
+  ])
   vi.mocked(library.searchManga).mockResolvedValue(page)
   vi.mocked(library.getDetail).mockClear().mockResolvedValue({ ...detail, gid })
   vi.mocked(getSeries).mockResolvedValue({
@@ -555,6 +644,8 @@ test.each([['春', a.gid, 'Ch.1 春'], ['冬', 'ehv:4', 'Ch.2 冬']])('从系列
   await view.get('[aria-label="搜索目录树"]').setValue('合集')
   await click(view, '作者')
   await click(view, '合集')
+  await view.get('[aria-label="系列详情"] button[aria-label="浏览漫画"]').trigger('click')
+  expect(open).toHaveBeenCalledExactlyOnceWith(gid, 43)
   await view.get('button[aria-label="查看 ' + title + '"]').trigger('click')
   await flushPromises()
   expect(view.get<HTMLInputElement>('[aria-label="搜索目录树"]').element.value).toBe('')
@@ -562,6 +653,8 @@ test.each([['春', a.gid, 'Ch.1 春'], ['冬', 'ehv:4', 'Ch.2 冬']])('从系列
   expect(library.getDetail).toHaveBeenCalledWith(gid)
   await view.vm.refresh()
   expect(view.get('button[aria-current="true"]').attributes('title')).toBe(row)
+  await view.get('aside button[aria-label="浏览漫画"]').trigger('click')
+  expect(open.mock.calls).toEqual([[gid, 43], [gid, 43]])
   view.unmount()
 })
 
@@ -584,7 +677,8 @@ test('只读库可在右侧打开系列成员，不调用工作库的系列管�
 })
 
 test('只读系列取全系列首本封面，不把其他目录的书加入当前分支', async () => {
-  const cover = vi.mocked(library.getCover).mockClear()
+  const open = vi.mocked(openReader).mockReset().mockRejectedValueOnce(new Error('无法打开首本'))
+  const cover = vi.mocked(library.getCover).mockClear().mockResolvedValue('')
   vi.mocked(getSeries).mockClear()
   vi.mocked(library.loadTree).mockResolvedValue([{ name: '社团', status: 'organized', children: [
     { name: '合集', series_id: 43, status: 'organized', cover_gid: a.gid,
@@ -597,10 +691,19 @@ test('只读系列取全系列首本封面，不把其他目录的书加入当�
   await click(view, '社团')
   await click(view, '合集')
   expect(cover).toHaveBeenCalledExactlyOnceWith(a.gid)
-  expect(view.get('[aria-label="系列详情"]').findAll('li')).toHaveLength(1)
+  const panel = view.get('[aria-label="系列详情"]')
+  await click(view, '暂无封面')
+  expect(open).toHaveBeenCalledExactlyOnceWith(a.gid, 43)
+  expect(panel.get('[role="alert"]').text()).toBe('无法打开首本')
+  expect(panel.findAll('li')).toHaveLength(1)
+  expect(panel.get('li').text()).toContain('Ch.2 冬')
+  await click(view, '暂无封面')
+  expect(panel.find('[role="alert"]').exists()).toBe(false)
   await click(view, '番外')
   expect(cover).toHaveBeenLastCalledWith('local:3')
   expect(view.get('[aria-label="系列详情"]').text()).toContain('本目录下没有系列成员')
+  await click(view, '暂无封面')
+  expect(open).toHaveBeenLastCalledWith('local:3', 44)
   expect(getSeries).not.toHaveBeenCalled()
   view.unmount()
 })

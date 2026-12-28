@@ -16,6 +16,7 @@ const series = ref<Series>()
 const managing = ref(false)
 const action = ref<SeriesAction>()
 const error = ref('')
+const readerError = ref('')
 let request = 0
 
 async function load() {
@@ -83,7 +84,7 @@ const cover = computed(() => {
 <template>
   <section aria-label="系列详情" class="@container flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-sm wrap-anywhere">
     <header class="flex max-h-[50%] shrink-0 items-start gap-3 overflow-auto border-b border-slate-200 px-4 py-3">
-      <MangaCover v-if="cover" :book="cover" :name="node.name" />
+      <MangaCover v-if="cover" :book="cover" :name="node.name" :series-id="id" @reader-error="readerError = $event" />
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="flex min-w-0 flex-1 basis-36 items-start gap-2 text-lg font-semibold">
@@ -111,6 +112,7 @@ const cover = computed(() => {
           <span v-if="packed" class="text-emerald-800">{{ packed }} 本已入库</span>
         </div>
         <p v-if="series?.description" class="mt-2 whitespace-pre-wrap text-slate-600">{{ series.description }}</p>
+        <p v-if="readerError" role="alert" class="mt-1 text-xs text-rose-800">{{ readerError }}</p>
       </div>
     </header>
     <p v-if="error" role="alert" class="p-4 text-rose-800">{{ error }} <button class="secondary" @click="load">重试</button></p>

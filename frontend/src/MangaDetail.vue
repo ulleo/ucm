@@ -16,7 +16,7 @@ import FetchTagsButton from './FetchTagsButton.vue'
 import UiIcon from './UiIcon.vue'
 import { states } from './status'
 
-const props = defineProps<{ gid: string; locate?: boolean }>()
+const props = defineProps<{ gid: string; locate?: boolean; seriesId?: number }>()
 const local = props.gid.startsWith('local:')
 defineEmits<{ close: []; locate: []; searchTag: [tag: Tag] }>()
 const { writable, editor } = useLibraryViews()
@@ -100,7 +100,8 @@ onMounted(load)
     <p v-if="!item && !error" class="p-4 text-slate-500" role="status">正在加载详情…</p>
     <div v-if="item && form" ref="content" class="min-h-0 flex-1 overflow-auto px-4 py-3 leading-5 wrap-anywhere">
       <div class="flex items-start gap-3">
-        <MangaCover :book="item" :name="item.final_title || item.title || gid" />
+        <MangaCover :book="item" :name="item.final_title || item.title || gid" :series-id="seriesId"
+                    @reader-error="actionError = $event" />
         <div class="min-w-0 flex-1">
           <h2 class="text-lg leading-6 font-semibold text-slate-900" :class="{ truncate: editing }" :title="item.final_title || item.title">{{ item.final_title || item.title }}</h2>
           <div class="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
