@@ -75,6 +75,36 @@ beforeEach(() => {
 
 afterEach(() => { listeners.clear(); vi.resetAllMocks(); vi.useRealTimers() })
 
+it('从 CBZ 恢复先显示盘点序号，核验和核对登记各用本阶段的总数', async () => {
+  const task = { task_id: 'T', phase: 'target_scanning', status: 'running' }
+  api.resume.mockResolvedValue(page)
+  api.taskProgress.mockResolvedValue({ ...task, current: 0, total: 0, message: '正在盘点目标书库' })
+  const app = mount(App)
+  try {
+    await flushPromises()
+    const bar = app.get('[aria-label="后台任务"]')
+    const meter = () => bar.get('progress')
+    expect(meter().attributes('value')).toBeUndefined()
+    expect(bar.text()).not.toContain('0 / 0')
+    push({ ...task, current: 1234, total: 0, message: '正在盘点 四季.cbz' })
+    await flushPromises()
+    expect(bar.text()).toContain('第 1,234 个 CBZ · 总数统计中')
+    expect(meter().attributes('value')).toBeUndefined()
+    push({ ...task, current: 8, total: 1234, message: '正在核验 四季.cbz' })
+    await flushPromises()
+    expect(bar.text()).not.toContain('统计中')
+    expect(bar.text()).toContain('当前 8 / 1,234 项')
+    expect(meter().attributes('max')).toBe('1234')
+    push({ ...task, current: 1, total: 32, message: '核对入库登记 · ehv:1' })
+    await flushPromises()
+    expect(bar.text()).toContain('当前 1 / 32 项')
+    expect(meter().attributes('value')).toBe('1')
+    expect(meter().attributes('max')).toBe('32')
+  } finally {
+    app.unmount()
+  }
+})
+
 it('只剩一项的打包在收到首份写入统计前显示准备状态', async () => {
   api.resume.mockResolvedValue(page)
   api.taskProgress.mockResolvedValue({ task_id: 'P', phase: 'packing', status: 'running', current: 1, total: 1 })

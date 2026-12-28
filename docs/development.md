@@ -229,4 +229,6 @@
 
 **事务与进度**　[前台写入](../internal/library/write.go)与[后台任务](../internal/library/tasks.go)共用写锁。任务期间其他写入和切库请求会被拒绝，浏览通过 `readSnapshot` 读取已提交数据。扫描整批提交，批量整理、网络刷新和打包逐本提交。前端[接收任务事件](../frontend/src/tasks.ts)，按任务编号和序号过滤过期消息，静默 5 秒后补查快照。正常退出等待写入完成，重开可恢复最近一次未读结果。
 
+[任务栏](../frontend/src/TaskBar.vue)将扫描消息与计数分行，按阶段显示 `current / total`。EhViewer 扫描和深度校验先按下载目录、再按工作库记录计数。[书库盘点](../internal/library/target_inventory.go)在一次遍历中对遇到的 CBZ 单独编号，`total` 为 0 表示总数未知，遇到不可读文件也不重复编号。[目标扫描](../internal/library/target_scan.go)随后按候选文件、入库登记分别上报当前序号，两者都可能包含未通过核验的项。任务结果中的 `total` 仍为候选文件总数。验证见[目标书库扫描测试](../internal/library/target_scan_test.go)。
+
 验证见 [切换书库](../internal/library/archive_root_test.go)、[来源保护](../internal/library/protection_test.go)、[任务中浏览](../internal/library/concurrent_test.go)、[进度与结果](../frontend/src/tasks.test.ts) 和 [工作库验收](../acceptance/workflow_test.go)。运行方式见 [README 的测试与验证](../README.md#测试与验证)。

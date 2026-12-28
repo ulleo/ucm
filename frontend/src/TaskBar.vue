@@ -7,12 +7,19 @@ import SourceCandidates from './SourceCandidates.vue'
 defineProps<{ canReview?: boolean }>()
 defineEmits<{ connected: []; review: [] }>()
 const { progress, error, running } = useTasks()!
+const numbers = new Intl.NumberFormat('zh-CN')
 const scanLabel = computed(() => {
   if (progress.value?.phase === 'scanning') return '扫描 EhViewer'
   if (progress.value?.phase === 'deep_scanning') return '深度校验'
   if (progress.value?.phase === 'target_scanning') return '扫描目标书库'
   if (progress.value?.phase === 'local_preview') return '扫描本地目录'
   if (progress.value?.phase === 'local_apply') return '处理本地漫画'
+})
+const scanCount = computed(() => {
+  const task = progress.value
+  if (!task) return
+  if (task.total > 0) return `当前 ${numbers.format(task.current)} / ${numbers.format(task.total)} 项`
+  if (task.phase === 'target_scanning' && task.current > 0) return `第 ${numbers.format(task.current)} 个 CBZ · 总数统计中`
 })
 </script>
 
@@ -22,21 +29,20 @@ const scanLabel = computed(() => {
       <p v-if="error" role="alert" class="text-rose-800">{{ error }}</p>
       <PackProgressBar v-if="progress?.status === 'running' && progress.packing"
                        :pack="progress.packing" :total="progress.total" />
-      <div v-else-if="progress?.status === 'running' && (progress.phase === 'local_preview' || progress.phase === 'local_apply')"
+      <div v-else-if="progress?.status === 'running' && scanLabel"
            role="status" class="space-y-1.5 text-teal-800">
         <div class="flex items-center gap-3">
           <strong class="shrink-0">{{ scanLabel }}</strong>
           <span class="min-w-0 truncate" :title="progress.message">{{ progress.message || '正在准备…' }}</span>
           <span class="ml-auto shrink-0 text-xs text-slate-500">可继续浏览 · 退出前会等待任务完成</span>
         </div>
-        <div class="flex items-center gap-3">
-          <progress aria-label="任务进度" class="h-2 min-w-0 flex-1 accent-teal-700"
+        <div class="flex min-h-4 items-center gap-3">
+          <progress aria-label="任务进度" :aria-valuetext="scanCount" class="h-2 min-w-0 flex-1 accent-teal-700"
                     :value="progress.total ? progress.current : undefined" :max="progress.total || 1" />
-          <span v-if="progress.total" class="shrink-0 text-xs tabular-nums">{{ progress.current }} / {{ progress.total }}</span>
+          <span v-if="scanCount" class="shrink-0 text-xs font-medium whitespace-nowrap tabular-nums">{{ scanCount }}</span>
         </div>
       </div>
       <div v-else-if="progress?.status === 'running'" role="status" class="flex items-center gap-3 text-teal-800">
-        <span v-if="scanLabel" class="shrink-0 font-semibold">{{ scanLabel }}</span>
         <progress class="h-2 w-32 shrink-0 accent-teal-700" :value="progress.total && progress.phase !== 'packing' ? progress.current : undefined"
                   :max="progress.total || 1" aria-label="任务进度" />
         <span v-if="progress.total && (progress.phase !== 'packing' || progress.current < progress.total)" class="tabular-nums">{{ progress.current }} / {{ progress.total }}</span>
