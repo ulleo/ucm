@@ -136,7 +136,8 @@ h1,h2,h3,p{margin:0}
 .sheetImage{position:relative}
 .cut{position:absolute;left:50%;top:12px;z-index:1;transform:translateX(-50%);background:#121d21d9;color:white;padding:5px 18px;font-size:13px;border-radius:99px}
 .stage.vertical .art:has(.turnNext){padding-bottom:118px}
-.turnNext{padding:20px 10px;color:white;font-size:15px;text-align:center;width:100%}
+.stage.vertical .art:has(.turnPrevious){padding-top:64px}
+.turnPrevious,.turnNext{padding:20px 10px;color:white;font-size:15px;text-align:center;width:100%}
 .readMode{color:#a0e8d3;font-size:13px;padding:5px 0;display:flex;align-items:center;gap:6px}
 .readMode svg{width:15px;height:15px}
 .controls .label{gap:3px}

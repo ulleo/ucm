@@ -61,10 +61,10 @@ function stripView(first,start,offset) {
  const chapters=selected.chapters, token=reader
  const stage=$('.stage'), column=$('.art')
  stage.classList.add('vertical')
- let begin=first,last=first,next=-1
+ let begin=first,last=first,previous=-1,next=-1
  for(let j=first-1;j>=0;j--){
   if(!chapters[j].ok)continue
-  if(!isStrip(chapters[j]))break
+  if(!isStrip(chapters[j])){previous=j;break}
   begin=j
  }
  for(let j=first+1;j<chapters.length;j++){
@@ -72,7 +72,8 @@ function stripView(first,start,offset) {
   if(!isStrip(chapters[j])){next=j;break}
   last=j
  }
- column.innerHTML=chapters.map((c,i)=>{
+ const backLink=previous<0?'':'<button data-act="to-'+previous+'" class="turnPrevious">← 上一章 · '+chapters[previous].label+'　从头阅读</button>'
+ column.innerHTML=backLink+chapters.map((c,i)=>{
   if(i<begin||i>last||!c.ok)return ''
   return c.images.map((img,j)=>'<div class="sheetImage" data-index="'+i+'" data-number="'+(j+1)+'">'+
    (i!==begin&&!j?'<span class="cut">'+c.label+'</span>':'')+sampleArt(img)+'</div>').join('')
@@ -106,7 +107,8 @@ function stripView(first,start,offset) {
  function seek(i,n,f=0){
   const el=items.find(x=>+x.dataset.index===i&&+x.dataset.number===n)
   if(!el)return
-  stage.scrollTop=el.offsetTop+f*el.offsetHeight
+  // 从后一章退回时，最后一张长图也应落在底部。
+  stage.scrollTop=f==='end'?stage.scrollHeight-stage.clientHeight:el.offsetTop+f*el.offsetHeight
   track()
  }
  function zoom(){
@@ -271,7 +273,12 @@ function renderDetail(){
 function target(d){
  const {i,n}=reader, l=selected.chapters
  if(n+d>=1&&n+d<=l[i].pages)return [i,n+d]
- for(let j=i+d;l[j];j+=d)if(l[j].ok)return [j,1]
+ // 相邻页预览、点按、横划和音量键使用同一套跨章页序。
+ for(let j=i+d;l[j];j+=d){
+  if(!l[j].ok)continue
+  if(d>0)return [j,1]
+  return [j,l[j].pages,isStrip(l[j])?'end':0]
+ }
 }
 function step(d){
  const t=target(d)
