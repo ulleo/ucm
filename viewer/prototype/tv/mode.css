@@ -1,0 +1,112 @@
+.mode-demo {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: center;
+  padding: 0 8cqw 5cqh;
+  background: #0d151b;
+  color: white;
+  font-size: 1.6cqw;
+  line-height: 1.5;
+  text-align: left;
+}
+.mode-demo .mode-device {
+  color: #84ebc8;
+  font-size: 1.5cqw;
+}
+.mode-demo h2 {
+  margin: 2.5cqh 0 0;
+  font-size: 4.2cqw;
+  line-height: 1.25;
+}
+.mode-demo p {
+  color: #bfd0d8;
+  margin: 1.4cqh 0 0;
+}
+.mode-demo [role="status"] {
+  color: white;
+  margin-top: 5cqh;
+  max-width: 37cqw;
+}
+.mode-demo .mode-panel {
+  display: grid;
+  gap: 1.8cqh;
+  width: 39cqw;
+  justify-self: center;
+}
+.mode-demo h3 {
+  font-size: 2.2cqw;
+  margin: 0 0 1.7cqh;
+}
+.mode-demo button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1.4cqw;
+  border: .14cqw solid transparent;
+  border-radius: 1cqw;
+  background: #1e303b;
+  color: white;
+  padding: 0 1.65cqw;
+  height: 10cqh;
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.mode-demo button[aria-pressed] {
+  justify-content: flex-start;
+}
+.mode-demo button small {
+  font-size: 1.35cqw;
+  font-weight: 400;
+  opacity: .85;
+}
+.mode-demo button[aria-pressed="true"] {
+  color: #84ebc8;
+  border-color: currentColor;
+}
+.mode-demo button[aria-pressed="true"]::after {
+  content: "✓";
+  margin-left: auto;
+}
+.mode-demo button.mode-focus {
+  outline: .2cqw solid #84ebc8;
+  outline-offset: .25cqw;
+  background: #84ebc8;
+  color: #0d151b;
+}
+.mode-demo .mode-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1.3cqw;
+  margin-top: 2.2cqh;
+}
+.mode-demo.mode-phone .mode-panel {
+  width: 29cqw;
+  height: 76cqh;
+  box-sizing: border-box;
+  padding: 2.3cqw;
+  align-content: center;
+  border: .2cqw solid #3b505d;
+  border-radius: 2.5cqw;
+  background: #14232d;
+}
+.mode-demo.mode-phone h3 {
+  font-size: 1.85cqw;
+}
+.mode-demo.mode-phone button {
+  height: 7.8cqh;
+  font-size: 1.45cqw;
+}
+.mode-demo.mode-phone .mode-actions {
+  grid-template-columns: 1fr;
+  gap: 1.8cqh;
+}
+.mode-demo .mode-guide {
+  position: absolute;
+  bottom: 5cqh;
+  left: 8cqw;
+  color: #b2c5cf;
+  font-size: 1.35cqw;
+}
