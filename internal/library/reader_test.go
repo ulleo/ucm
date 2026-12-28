@@ -5,6 +5,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image"
+	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"os"
 	"path/filepath"
@@ -16,11 +19,11 @@ import (
 
 func checkReaderPage(t *testing.T, book *library.Book, n, width, height int) {
 	t.Helper()
-	page, err := book.Page(t.Context(), n)
+	page, err := book.Page(t.Context(), n, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	img, err := jpeg.Decode(bytes.NewReader(page))
+	img, err := jpeg.Decode(bytes.NewReader(page.Data))
 	if err != nil || img.Bounds().Dx() != width || img.Bounds().Dy() != height {
 		t.Fatalf("第 %d 页应为 %d×%d 像素的 JPEG，得到 %v", n, width, height, err)
 	}
@@ -49,7 +52,7 @@ func TestReadBookWithoutWritableLibrary(t *testing.T) {
 		t.Fatal(book)
 	}
 	for _, n := range []int{0, 1, 4} {
-		if data, err := book.Page(t.Context(), n); err == nil || data != nil {
+		if data, err := book.Page(t.Context(), n, true); err == nil || data != nil {
 			t.Fatalf("应拒绝损坏或越界页 %d", n)
 		}
 	}
@@ -57,13 +60,13 @@ func TestReadBookWithoutWritableLibrary(t *testing.T) {
 	checkReaderPage(t, book, 2, 24, 31)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if _, err := book.Page(ctx, 2); !errors.Is(err, context.Canceled) {
+	if _, err := book.Page(ctx, 2, true); !errors.Is(err, context.Canceled) {
 		t.Fatal("应取消过期请求", err)
 	}
 	if err := book.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := book.Page(t.Context(), 2); err == nil {
+	if _, err := book.Page(t.Context(), 2, true); err == nil {
 		t.Fatal("关闭后仍能读取图片")
 	}
 }
@@ -83,7 +86,7 @@ func TestReadLocalZIPDoesNotMixInArchivePages(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer book.Close()
-	if _, err := book.Page(t.Context(), 1); err == nil {
+	if _, err := book.Page(t.Context(), 1, true); err == nil {
 		t.Fatal("原件坏页不应与其他版本拼接")
 	}
 	editPack(t, s, "UPDATE manga SET notes='阅读时可编辑'")
@@ -116,5 +119,46 @@ func TestReadBookUsesOnlyOwnedCBZAndAllowsReplacement(t *testing.T) {
 	checkReaderPage(t, book, 2, 10, 11)
 	if _, err := library.OpenBook(s, "ehv:42"); err == nil {
 		t.Fatal("不应打开编号不匹配的替换包")
+	}
+}
+
+func TestReadBookAnimationAfterPackingAndRecovery(t *testing.T) {
+	s, p := packSetup(t)
+	dir := t.TempDir()
+	palette := color.Palette{color.Black, color.White}
+	first := image.NewPaletted(image.Rect(0, 0, 32, 16), palette)
+	last := image.NewPaletted(first.Rect, palette)
+	for i := range last.Pix {
+		last.Pix[i] = 1
+	}
+	var data bytes.Buffer
+	if err := gif.EncodeAll(&data, &gif.GIF{Image: []*image.Paletted{first, last}, Delay: []int{40, 60}, LoopCount: -1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "1.jpg"), data.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	editPack(t, s, "UPDATE manga SET source_path=?", dir)
+	if _, err := s.Pack("ehv:42"); err != nil {
+		t.Fatal(err)
+	}
+	recovered := emptyTargetLibrary(t, p.Kavita)
+	if got := targetScan(t, recovered); got.New != 1 {
+		t.Fatal(got)
+	}
+	for _, tc := range []struct {
+		lib          *library.Service
+		source, mime string
+	}{{s, "原件", "image/gif"}, {recovered, "已打包 CBZ", "image/webp"}} {
+		book, err := library.OpenBook(tc.lib, "ehv:42")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer book.Close()
+		page, err := book.Page(t.Context(), 1, true)
+		if err != nil || book.Source != tc.source || page.Type != tc.mime || page.FirstFrame {
+			t.Fatal("读不到原始动画", tc.source, err)
+		}
+		checkCover(t, tc.lib.Cover("ehv:42"), 32, 16)
 	}
 }

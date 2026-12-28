@@ -1,13 +1,16 @@
-import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import MangaReader from './MangaReader.vue'
+import { readerAssets } from './test/readerAssets'
 
-enableAutoUnmount(afterEach)
+beforeEach(() => readerAssets())
 afterEach(() => {
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
+
+enableAutoUnmount(afterEach)
 
 function reader(total = 5, series: { previous?: string; next?: string } = {}, component = MangaReader) {
   return mount(component, {
@@ -85,10 +88,12 @@ it('拖动阅读进度实时预览页码，松开或点击跳到本册对应页�
   expect(counter.text()).toBe('5 / 5')
   expect(view.get('img').attributes('src')).toBe('/pages/1')
   await progress.trigger('change')
+  await flushPromises()
   expect(view.get('img').attributes('src')).toBe('/pages/5')
   await press('ArrowLeft')
   expect(progress.element.value).toBe('4')
   await progress.setValue('1')
+  await flushPromises()
   expect(view.get('img').attributes('src')).toBe('/pages/1')
   expect(view.emitted('adjacent')).toBeUndefined()
   view.unmount()
@@ -112,6 +117,7 @@ it('拖动进度离开工具栏也保持显示，释放后自动收起，取消�
   expectToolbar(view, 'visible')
   expect(view.get('img').attributes('src')).toBe('/pages/1')
   await view.get('main > div').trigger('pointerup')
+  await flushPromises()
   expect(view.get('img').attributes('src')).toBe('/pages/4')
   await vi.runAllTimersAsync()
   expectToolbar(view, 'hidden')
@@ -141,6 +147,7 @@ it('只有开始拖动进度条的指针能提交或取消跳页', async () => {
   }
   pointer(slider.element, 'pointerup', 450, 60, 'touch')
   await nextTick()
+  await flushPromises()
   expect(view.get('img').attributes('src')).toBe('/pages/4')
 })
 
@@ -349,6 +356,7 @@ it.each([
   expect(counter.text()).toBe('3 / 5')
   expect(view.get('img').attributes('src')).toBe('/pages/1')
   await slider.trigger('pointerup')
+  await flushPromises()
   expect(view.get('img').attributes('src')).toBe('/pages/3')
   await clickCenter(view)
   expectToolbar(view, 'hidden')
@@ -427,6 +435,7 @@ it('本地存储不可用时，同一窗口内仍保留常显和位置选择', a
 it('点击左右两侧翻页，双击只切换全屏，Esc 和回车取消未完成的翻页', async () => {
   vi.useFakeTimers()
   const view = reader()
+  await flushPromises()
   const first = view.get('img')
   await first.trigger('load')
   const right = { clientX: window.innerWidth - 10, detail: 1 }
@@ -565,8 +574,10 @@ it('系列漫画从首页开始，Home 和 End 限本册，边界单击或按方
   vi.useFakeTimers()
   const view = reader(3, { previous: '初春', next: '盛夏' })
   const area = view.get('main > div')
+  await flushPromises()
   expect(view.get('img').attributes('src')).toBe('/pages/1')
   await press('End')
+  await flushPromises()
   expect(view.get('img').attributes('src')).toBe('/pages/3')
   expect(view.find('[aria-label="下一本"]').exists()).toBe(false)
   await press('ArrowRight', { repeat: true })
@@ -627,6 +638,7 @@ it('换书期间暂停翻页并保留当前页，失败时可重试或返回本�
   vi.useFakeTimers()
   const view = reader(3, { next: '盛夏' })
   await press('End')
+  await flushPromises()
   await view.get('img').trigger('load')
   await press('ArrowRight')
   await view.setProps({ switching: true })
@@ -667,6 +679,7 @@ it('系统认定的较慢双击仍在原页全屏，按键翻页会取消尚未�
 
 it('单页漫画不预读越界页', async () => {
   const view = reader(1)
+  await flushPromises()
   await view.get('img').trigger('load')
   expect(view.findAll('img')).toHaveLength(1)
   expect(view.get('[aria-live]').text()).toBe('1 / 1')
@@ -675,11 +688,13 @@ it('单页漫画不预读越界页', async () => {
 it('当前页加载后只预读相邻页，翻页复用已加载和加载中的图片', async () => {
   const view = reader()
   const sources = () => view.findAll('img').map(img => img.attributes('src')).sort()
+  await flushPromises()
   const first = view.get('img')
   expect(sources()).toEqual(['/pages/1'])
   expect(first.isVisible()).toBe(false)
   await first.trigger('load')
   expect(first.isVisible()).toBe(true)
+  await flushPromises()
   const second = view.get('img[src="/pages/2"]')
   await second.trigger('load')
   expect(second.isVisible()).toBe(false)
@@ -688,12 +703,14 @@ it('当前页加载后只预读相邻页，翻页复用已加载和加载中的�
   expect(first.isVisible()).toBe(false)
   expect(view.get('img[src="/pages/2"]').element).toBe(second.element)
   expect(second.isVisible()).toBe(true)
+  await flushPromises()
   expect(sources()).toEqual(['/pages/1', '/pages/2', '/pages/3'])
   const third = view.get('img[src="/pages/3"]')
   await press('ArrowRight')
   expect(sources()).toEqual(['/pages/2', '/pages/3'])
   expect(view.get('img[src="/pages/3"]').element).toBe(third.element)
   await third.trigger('load')
+  await flushPromises()
   expect(sources()).toEqual(['/pages/2', '/pages/3', '/pages/4'])
   await press('ArrowLeft')
   expect(second.isVisible()).toBe(true)
@@ -701,10 +718,13 @@ it('当前页加载后只预读相邻页，翻页复用已加载和加载中的�
 
 it('快速跳到末页再返回，旧图片迟到的加载结果不影响当前页', async () => {
   const view = reader()
+  await flushPromises()
   const old = view.get('img')
   await press('End')
+  await flushPromises()
   const last = view.get('img')
   await press('Home')
+  await flushPromises()
   const first = view.get('img')
   await old.trigger('load')
   await last.trigger('error')
@@ -717,13 +737,16 @@ it('快速跳到末页再返回，旧图片迟到的加载结果不影响当前�
 
 it('相邻页损坏不打断阅读，翻到坏页可重试或跳过', async () => {
   const view = reader(3)
+  await flushPromises()
   await view.get('img').trigger('load')
+  await flushPromises()
   const broken = view.get('img[src="/pages/2"]')
   await broken.trigger('error')
   expect(view.find('[role="alert"]').exists()).toBe(false)
   await press('ArrowRight')
   expect(view.get('[role="alert"]').text()).toContain('第 2 页加载失败')
   await view.get('button.primary').trigger('click')
+  await flushPromises()
   const retry = view.get('img[src="/pages/2"]')
   expect(retry.element).not.toBe(broken.element)
   await broken.trigger('load')
@@ -731,10 +754,62 @@ it('相邻页损坏不打断阅读，翻到坏页可重试或跳过', async () =
   await retry.trigger('error')
   await view.findAll('button').find(button => button.text() === '跳过此页')!.trigger('click')
   expect(view.get('[aria-live]').text()).toBe('3 / 3')
+  await flushPromises()
   await view.get('img[src="/pages/3"]').trigger('error')
   expect(view.text()).not.toContain('跳过此页')
   await view.get('button.primary').trigger('click')
+  await flushPromises()
   const last = view.get('img[src="/pages/3"]')
   await last.trigger('load')
   expect(last.isVisible()).toBe(true)
+})
+
+it('只缓存相邻动图的数据，翻入才从头播放，离页立即释放，翻回重播', async () => {
+  readerAssets('/pages/2')
+  const view = reader(3)
+  await flushPromises()
+  await view.get('img').trigger('load')
+  await flushPromises()
+  expect(view.find('img[alt="第 2 页"]').exists()).toBe(false)
+  await press('ArrowRight')
+  await flushPromises()
+  const animation = view.get('img[alt="第 2 页"]')
+  await animation.trigger('load')
+  const first = animation.attributes('src')
+  expect(animation.isVisible()).toBe(true)
+  await press('ArrowLeft')
+  expect(view.find('img[alt="第 2 页"]').exists()).toBe(false)
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith(first)
+  await press('ArrowRight')
+  const replay = view.get('img[alt="第 2 页"]')
+  expect(replay.attributes('src')).not.toBe(first)
+  await animation.trigger('error')
+  await flushPromises()
+  expect(view.get('img[alt="第 2 页"]').element).toBe(replay.element)
+  await replay.trigger('load')
+  expect(replay.isVisible()).toBe(true)
+  expect(view.get('[aria-live]').text()).toBe('2 / 3')
+})
+
+it('超限动图只显示有提示的静态首帧，翻走后收起提示', async () => {
+  readerAssets('', '/pages/1')
+  const view = reader()
+  await flushPromises()
+  await view.get('img').trigger('load')
+  expect(view.get('[role="status"]').text()).toContain('仅显示静态首帧')
+  await press('ArrowRight')
+  expect(view.text()).not.toContain('静态首帧')
+})
+
+it('系统无法播放动图时尝试安全的静态首帧，首帧也不可读时可重试和跳过', async () => {
+  readerAssets('/pages/1')
+  const view = reader()
+  await flushPromises()
+  await view.get('img').trigger('error')
+  await flushPromises()
+  const poster = view.get('img')
+  expect(poster.attributes('src')).toBe('/pages/1?still=1')
+  await poster.trigger('error')
+  expect(view.text()).toContain('重试')
+  expect(view.text()).toContain('跳过此页')
 })

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"image"
+	"image/color"
+	"image/gif"
 	"image/jpeg"
 	"net/http"
 	"net/http/httptest"
@@ -132,11 +134,55 @@ func TestReaderAdjacent(t *testing.T) {
 	if _, err := r.Adjacent(second.ID, 1); err == nil || r.CurrentBook() != second {
 		t.Fatal("下一本缺图时应留在当前书")
 	}
-	if _, err := second.Page(t.Context(), 1); err != nil {
+	if _, err := second.Page(t.Context(), 1, true); err != nil {
 		t.Fatal("跨册失败后当前页不可读", err)
 	}
 	back, err := r.Adjacent(second.ID, -1)
 	if err != nil || back.Title != "上册" || back.Total != 2 || back.ID == first.ID {
 		t.Fatal("反向跨册应打开上册并使用新会话", back, err)
+	}
+}
+
+func TestReaderAnimationAndFirstFrame(t *testing.T) {
+	s, setup := readerLibrary(t)
+	palette := color.Palette{color.Black, color.White}
+	left := image.NewPaletted(image.Rect(16, 0, 32, 16), palette)
+	right := image.NewPaletted(image.Rect(0, 0, 16, 16), palette)
+	var anim bytes.Buffer
+	if err := gif.EncodeAll(&anim, &gif.GIF{
+		Image: []*image.Paletted{left, right}, Delay: []int{100, 50}, LoopCount: -1,
+		Config: image.Config{Width: 32, Height: 16, ColorModel: palette},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Deliberately keep the wrong extension.
+	file := filepath.Join(filepath.Dir(setup.Paths.Database), "1", "1.jpg")
+	if err := os.WriteFile(file, anim.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
+	book, err := library.OpenBook(s, "ehv:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer book.Close()
+	r := &Reader{books: s, current: &reading{ID: "current", Book: book}}
+	get := func(query string) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		r.images(nil).ServeHTTP(rec, httptest.NewRequest("GET", "/reader-pages/current/1"+query, nil))
+		return rec
+	}
+	res := get("")
+	if res.Header().Get("Content-Type") != "image/gif" || !bytes.Equal(res.Body.Bytes(), anim.Bytes()) {
+		t.Fatalf("会话应返回完整动图，得到 %v", res.Header())
+	}
+	res = get("?still=1")
+	if res.Header().Get("Content-Type") != "image/jpeg" || res.Header().Get("X-Ucm-First-Frame") != "1" {
+		t.Fatalf("静态回退缺少提示 %v", res.Header())
+	}
+	img, err := jpeg.Decode(res.Body)
+	if err != nil || img.Bounds() != image.Rect(0, 0, 32, 16) ||
+		color.GrayModel.Convert(img.At(8, 8)).(color.Gray).Y < 250 ||
+		color.GrayModel.Convert(img.At(24, 8)).(color.Gray).Y > 5 {
+		t.Fatalf("首帧应在白色画布上保留原位置 %v", err)
 	}
 }

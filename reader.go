@@ -176,13 +176,16 @@ func (r *Reader) images(next http.Handler) http.Handler {
 			http.NotFound(w, req)
 			return
 		}
-		data, err := book.Page(req.Context(), n)
+		display, err := book.Page(req.Context(), n, req.URL.Query().Get("still") != "1")
 		if err != nil || book != r.CurrentBook() {
 			http.NotFound(w, req)
 			return
 		}
-		w.Header().Set("Content-Type", "image/jpeg")
-		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
-		w.Write(data)
+		if display.FirstFrame {
+			w.Header().Set("X-Ucm-First-Frame", "1")
+		}
+		w.Header().Set("Content-Type", display.Type)
+		w.Header().Set("Content-Length", strconv.Itoa(len(display.Data)))
+		w.Write(display.Data)
 	})
 }

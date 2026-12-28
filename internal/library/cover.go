@@ -2,28 +2,19 @@ package library
 
 import (
 	"archive/zip"
-	"bytes"
 	"encoding/base64"
-	"image"
-	_ "image/gif"
-	"image/jpeg"
-	_ "image/png"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/ulleo/ucm/internal/local"
+	"github.com/ulleo/ucm/internal/pagecodec"
 	"github.com/ulleo/ucm/internal/safepath"
-	_ "golang.org/x/image/bmp"
-	"golang.org/x/image/draw"
-	_ "golang.org/x/image/tiff"
-	_ "golang.org/x/image/webp"
 )
 
 const (
-	imageBytes  = 24 << 20
-	imagePixels = 24_000_000
-	coverSide   = 480 // The preview is at most 160 CSS pixels tall.
+	imageBytes = 24 << 20
+	coverSide  = 480 // The preview is at most 160 CSS pixels tall.
 )
 
 // Rapid selection changes can leave several large pages decoding at once.
@@ -141,37 +132,9 @@ func (loc imageLocation) openArchive(gid string) (*os.File, *zip.Reader) {
 }
 
 func coverPreview(data []byte) string {
-	preview := pageJPEG(data, coverSide, 85)
-	if len(preview) == 0 {
+	preview := pagecodec.Preview(data, coverSide, 85, false)
+	if preview == nil {
 		return ""
 	}
-	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(preview)
-}
-
-// Check dimensions before allocating the decoded page. Only a bounded,
-// re-encoded image reaches the WebView, never the original file or its EXIF.
-func pageJPEG(data []byte, maxSide, quality int) []byte {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > imagePixels/cfg.Height {
-		return nil
-	}
-	src, _, err := image.Decode(bytes.NewReader(data))
-	if err != nil {
-		return nil
-	}
-	w, h := src.Bounds().Dx(), src.Bounds().Dy()
-	if side := max(w, h); side > maxSide {
-		w, h = max(1, w*maxSide/side), max(1, h*maxSide/side)
-	}
-	if _, isYCbCr := src.(*image.YCbCr); !isYCbCr || w != src.Bounds().Dx() || h != src.Bounds().Dy() {
-		dst := image.NewRGBA(image.Rect(0, 0, w, h))
-		draw.Draw(dst, dst.Bounds(), image.White, image.Point{}, draw.Src)
-		draw.ApproxBiLinear.Scale(dst, dst.Bounds(), src, src.Bounds(), draw.Over, nil)
-		src = dst
-	}
-	var buf bytes.Buffer
-	if err := jpeg.Encode(&buf, src, &jpeg.Options{Quality: quality}); err != nil {
-		return nil
-	}
-	return buf.Bytes()
+	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(preview.Data)
 }

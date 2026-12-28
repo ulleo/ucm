@@ -2,13 +2,14 @@ package pagecodec
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image/draw"
 	"image/gif"
 )
 
 // gif.DecodeAll allocates all frame rectangles. Count their enclosing
 // blocks first so even a GIF made entirely of tiny updates is bounded.
-func gifFrames(b []byte) (int, error) {
+func gifFrames(b []byte, checkColor bool) (int, error) {
 	if len(b) < 13 {
 		return 0, errFrames
 	}
@@ -18,6 +19,8 @@ func gifFrames(b []byte) (int, error) {
 		}
 		return 6 << (flags & 7)
 	}
+	word := func(pos int) int { return int(binary.LittleEndian.Uint16(b[pos:])) }
+	width, height := word(6), word(8)
 	count := 0
 	for pos := 13 + table(b[10]); pos < len(b); {
 		switch b[pos] {
@@ -27,10 +30,14 @@ func gifFrames(b []byte) (int, error) {
 			if pos+10 > len(b) {
 				return 0, errFrames
 			}
+			w, h := word(pos+5), word(pos+7)
+			if w == 0 || h == 0 || word(pos+1)+w > width || word(pos+3)+h > height {
+				return 0, errFrames
+			}
 			count++
 			pos += 11 + table(b[pos+9]) // descriptor, local palette and LZW width
 		case 0x21:
-			if bytes.HasPrefix(b[pos:], []byte("\x21\xff\x0bICCRGBG1012")) {
+			if checkColor && bytes.HasPrefix(b[pos:], []byte("\x21\xff\x0bICCRGBG1012")) {
 				return 0, errColor
 			}
 			pos += 2
@@ -49,7 +56,7 @@ func gifFrames(b []byte) (int, error) {
 }
 
 func convertGIF(data []byte, w, h int) ([]byte, error) {
-	count, err := gifFrames(data)
+	count, err := gifFrames(data, true)
 	if err != nil {
 		return nil, err
 	}

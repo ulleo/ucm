@@ -21,6 +21,7 @@ export function plainReaderKey(event: KeyboardEvent) {
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
+import ReaderImage from './ReaderImage.vue'
 
 type Direction = -1 | 1
 const props = defineProps<{
@@ -102,7 +103,7 @@ function blurWindow() {
   hideToolbar()
 }
 
-type Page = { number: number; src: string; status: 'loading' | 'ready' | 'failed' }
+type Page = { number: number; src: string; status: 'loading' | 'ready' | 'failed'; still?: boolean }
 function load(number: number): Page {
   return { number, src: props.pageUrl(number), status: 'loading' }
 }
@@ -403,9 +404,10 @@ onUnmounted(() => {
       </div>
       <p v-else-if="current.status === 'loading'" role="status" class="pointer-events-none text-slate-400">加载中…</p>
       <template v-for="item in pages" :key="item.number">
-        <img v-if="item.status !== 'failed'" v-show="item === current && item.status === 'ready'"
-             :src="item.src" :alt="'第 ' + item.number + ' 页'" class="pointer-events-none absolute inset-0 size-full object-contain"
-             draggable="false" @load="item.status = 'ready'" @error="item.status = 'failed'">
+        <ReaderImage v-if="item.status !== 'failed'" :url="item.src" :active="item === current" :page="item.number"
+                     :visible="item === current && item.status === 'ready'"
+                     @ready="item.status = 'ready'; item.still = $event"
+                     @loading="item.status = 'loading'" @failed="item.status = 'failed'" />
       </template>
     </div>
     <span v-if="toolbarVisible ? !together : pinned" :aria-hidden="together" :aria-live="together ? undefined : 'polite'"
@@ -422,6 +424,10 @@ onUnmounted(() => {
         <button class="shrink-0 bg-white/10 hover:bg-white/20" @click="attempted && step(attempted)">重试</button>
       </template>
     </div>
+    <p v-else-if="current.still" role="status" :class="positions.progress === 'top' ? 'bottom-12' : 'top-12'"
+       class="pointer-events-none absolute inset-x-4 mx-auto w-fit rounded-xl bg-slate-950/90 px-4 py-2 text-center text-xs">
+      动图无法安全播放，仅显示静态首帧
+    </p>
   </main>
 </template>
 
