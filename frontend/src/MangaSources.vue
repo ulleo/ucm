@@ -127,7 +127,7 @@ function remove() {
     <div class="flex max-h-[calc(100dvh-3rem)] flex-col">
       <header class="flex shrink-0 items-center gap-2 border-b border-slate-200 px-6 py-4">
         <UiIcon name="folder" class="size-5 text-teal-700" />
-        <h2 id="sources-heading" tabindex="-1" class="text-lg font-semibold outline-none">{{ heading }}</h2>
+        <h2 id="sources-heading" tabindex="-1" class="text-lg font-semibold outline-none!">{{ heading }}</h2>
       </header>
       <fieldset :key="heading" :disabled="!!busy" class="min-h-0 min-w-0 overflow-auto px-6 py-5">
         <LocalSourceForm v-if="local" :source="local.source" @save="save" @choose="run('正在选择…', $event)" />
