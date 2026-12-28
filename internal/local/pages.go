@@ -48,7 +48,12 @@ func (s *scanner) archive(rel string, r Rule) (Item, error) {
 	if err != nil {
 		return Item{}, err
 	}
-	defer f.Close()
+	if s.index != nil {
+		// The zip.File entries need the same open ReaderAt for later reads.
+		s.index.archive = f
+	} else {
+		defer f.Close()
+	}
 	version, cacheable := s.version(f)
 	info, err := f.Stat()
 	if err != nil {
@@ -70,8 +75,9 @@ func (s *scanner) archive(rel string, r Rule) (Item, error) {
 	if len(pages) == 0 {
 		return Item{}, nil
 	}
-	if s.coverLimit > 0 {
-		return Item{}, s.readCover(pages)
+	if s.index != nil {
+		s.index.files = pages
+		return Item{}, nil
 	}
 	item := s.describe(rel, "zip", pages, metadata, r)
 	if cacheable && s.reuse != nil {

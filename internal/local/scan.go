@@ -16,8 +16,7 @@ type scanner struct {
 	root        *os.Root
 	selected    bool
 	out         *zip.Writer
-	coverLimit  int64
-	cover       []byte
+	index       *Pages
 	rules       RuleIndex
 	progress    scanProgress
 	save, reuse *PreviewCache
@@ -153,8 +152,9 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 	if owner && book.incomplete {
 		s.gap(Gap{Path: dir}, nil)
 	} else if owner && len(book.pages) > 0 {
-		if s.coverLimit > 0 {
-			return true, s.readCover(book.pages)
+		if s.index != nil {
+			s.index.files = book.pages
+			return true, nil
 		}
 		kind := "dir"
 		if r.Merge {
@@ -187,7 +187,11 @@ func (s *scanner) stream(src Source, rec Record) (Item, error) {
 	if err != nil {
 		return Item{}, err
 	}
-	defer root.Close()
+	if s.index != nil && rec.Kind != "zip" {
+		s.index.root = root
+	} else {
+		defer root.Close()
+	}
 	info, err := root.Lstat(filepath.FromSlash(rec.Path))
 	if os.IsNotExist(err) {
 		return Item{}, nil
@@ -196,6 +200,11 @@ func (s *scanner) stream(src Source, rec Record) (Item, error) {
 		return Item{}, err
 	}
 	s.root, s.rules, s.selected = root, IndexRules(src), true
+	if s.index != nil {
+		if err := checkPageParents(root, filepath.FromSlash(rec.Path)); err != nil {
+			return Item{}, err
+		}
+	}
 	if rec.Kind == "zip" && info.Mode().IsRegular() {
 		return s.archive(rec.Path, Rule{})
 	}

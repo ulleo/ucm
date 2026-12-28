@@ -54,11 +54,12 @@ type Service struct {
 	current      Paths
 	// writer pins the working copy, including rollback and post-commit
 	// cleanup. When both locks are needed, always acquire writer first.
-	writer     sync.Mutex
-	mu         sync.RWMutex
-	live       bool // validated writer is open, protected by mu
-	path       string
-	chooseFile func() (string, error)
+	writer          sync.Mutex
+	mu              sync.RWMutex
+	live            bool // validated writer is open, protected by mu
+	path            string
+	chooseFile      func() (string, error)
+	onLibrarySwitch func()
 }
 
 func New(chooseFile func() (string, error)) *Service {
@@ -98,6 +99,9 @@ func (s *Service) Open() (*Page, error) {
 		}
 		s.current = Paths{}
 		s.identity = nil
+		if s.onLibrarySwitch != nil {
+			s.onLibrarySwitch()
+		}
 	}
 	return page, err
 }
