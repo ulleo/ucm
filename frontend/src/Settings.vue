@@ -82,6 +82,12 @@ function change(mode: Setup['mode']) {
   error.value = ''
 }
 
+function cancel() {
+  if (busy.value) return
+  if (props.writable && !current.value) change('save')
+  else emit('cancel')
+}
+
 const dialog = ref<HTMLDialogElement>()
 const version = ref('…')
 onBeforeUnmount(() => dialog.value?.close())
@@ -158,7 +164,7 @@ function submit() {
 </script>
 
 <template>
-  <dialog ref="dialog" role="dialog" aria-labelledby="settings-heading" @cancel.prevent="!busy && emit('cancel')"
+  <dialog ref="dialog" role="dialog" aria-labelledby="settings-heading" @cancel.prevent="cancel"
           class="m-auto w-full max-w-2xl rounded-2xl bg-white text-slate-800 shadow-xl backdrop:bg-slate-950/30">
     <form class="flex max-h-[calc(100dvh-3rem)] flex-col overflow-hidden" @submit.prevent="submit">
       <h2 id="settings-heading" class="flex shrink-0 items-center gap-2 border-b border-slate-200 px-6 py-3 text-lg font-semibold">
@@ -269,8 +275,7 @@ function submit() {
         <span class="self-center text-xs text-slate-600">版本 {{ version }}</span>
         <button type="button" class="mr-auto text-slate-600 hover:text-teal-700" :disabled="busy"
                 title="日志仅保存在本机，记录版本、操作名称、结果和耗时，不记录搜索词、路径、标题或凭据。" @click="run(revealLogs)">打开日志目录</button>
-        <button v-if="writable && !current" type="button" class="secondary" :disabled="busy" @click="change('save')">返回设置</button>
-        <button v-else type="button" class="secondary" :disabled="busy" @click="emit('cancel')">取消</button>
+        <button type="button" class="secondary" :disabled="busy" @click="cancel">{{ writable && !current ? '返回设置' : '取消' }}</button>
         <button type="submit" class="primary" :disabled="busy || !canSubmit">{{ busy && !syncing ? '处理中…' : submitLabel }}</button>
       </footer>
     </form>
