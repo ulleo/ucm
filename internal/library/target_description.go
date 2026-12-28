@@ -3,6 +3,7 @@ package library
 import (
 	"archive/zip"
 	"bytes"
+	"cmp"
 	"database/sql"
 	"encoding/xml"
 	"errors"
@@ -28,21 +29,19 @@ func readTargetDescription(z *zip.Reader) (targetDescription, []byte, error) {
 	var doc targetDescription
 	var raw bytes.Buffer
 	var count int
+	var firstErr error
 	for _, entry := range z.File {
 		if !strings.EqualFold(entry.Name, "ComicInfo.xml") {
 			continue
 		}
 		count++
-		if entry.UncompressedSize64 > 8<<20 || !entry.Mode().IsRegular() {
-			return doc, nil, errors.New("ComicInfo 文件过大或不是普通文件")
+		// Inventory needs every readable Gid, even after a broken description.
+		if err := doc.readEntry(entry, &raw); err != nil {
+			firstErr = cmp.Or(firstErr, err)
 		}
-		raw.Reset()
-		if err := cbz.CopyVerifiedEntry(&raw, entry); err != nil {
-			return doc, nil, err
-		}
-		if err := cbz.DecodeMetadata(bytes.NewReader(raw.Bytes()), &doc); err != nil {
-			return doc, nil, fmt.Errorf("ComicInfo 格式不正确：%w", err)
-		}
+	}
+	if firstErr != nil {
+		return doc, nil, firstErr
 	}
 	if count != 1 {
 		return doc, nil, errors.New("根目录必须且只能有一份 ComicInfo.xml")
@@ -56,6 +55,20 @@ func readTargetDescription(z *zip.Reader) (targetDescription, []byte, error) {
 		}
 	}
 	return doc, raw.Bytes(), nil
+}
+
+func (doc *targetDescription) readEntry(entry *zip.File, raw *bytes.Buffer) error {
+	if entry.UncompressedSize64 > 8<<20 || !entry.Mode().IsRegular() {
+		return errors.New("ComicInfo 文件过大或不是普通文件")
+	}
+	raw.Reset()
+	if err := cbz.CopyVerifiedEntry(raw, entry); err != nil {
+		return err
+	}
+	if err := cbz.DecodeMetadata(bytes.NewReader(raw.Bytes()), doc); err != nil {
+		return fmt.Errorf("ComicInfo 格式不正确：%w", err)
+	}
+	return nil
 }
 
 // Recover only values that survive packaging. In particular, a series Title

@@ -10,6 +10,7 @@
 - **分组和系列**决定目标目录。未分组或 `_unknown` 的漫画不能打包。系列目录以现有成员为准，空系列使用保存的目录。跨目录系列可保留，不参与自动匹配。同目录有多个候选时必须选择具体系列或改名新建。普通章节、章节范围和特典（SP）分别处理。改章会影响显示和连读顺序，保留成员关系中的 `sort_order`。见 `internal/library/series_test.go` 和 `internal/cbz/book_test.go`。
 - **状态**包括待整理（`pending`）、已整理（`organized`）、已入库（`packed`）和有错误（`error`）。待重打使用 `organized` 并保留旧路径。仅打包成功或扫描核验通过能授予已入库状态。见 `internal/library/edit_test.go` 和 `internal/library/scan_test.go`。
 - **书库**中每部漫画对应一份 CBZ，根目录内含一份 `ComicInfo.xml`。路径冲突时尝试带 GID 的文件名。即使文件暂缺，数据库记录也占用原路径。重打失败应保留旧件供重试。扫描时，源已消失但旧 CBZ 仍在的作品继续保留。见 `internal/library/pack_test.go`、`internal/library/pack_rebuild_test.go` 和 `acceptance/workflow_test.go`。
+- **目标书库盘点**先查重再登记。异常包中可读的编号也能证明存在冲突，不能凭另一份包的描述完整就判定它是唯一存本。见[目标书库扫描测试](../../internal/library/target_scan_test.go)。
 
 ## 阅读与整理
 
