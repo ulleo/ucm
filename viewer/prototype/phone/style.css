@@ -101,7 +101,9 @@ h1,h2,h3,p{margin:0}
 .detail .note{font-size:14px;color:var(--muted);line-height:1.8}
 .chapter{display:flex;align-items:center;gap:14px;padding:14px 4px;width:100%;border-bottom:1px solid var(--line)}
 .chapter .cover{width:40px;border-radius:5px}
-.chapter b{flex:1}
+.chapterInfo{flex:1;display:grid;gap:4px}
+.chapter .seen{background:#edf1f2;color:#536167;white-space:nowrap}
+.chapter.selected small{font-weight:550}
 .chapter small{font-size:13px;color:var(--muted)}
 .chapter svg{width:18px;color:#869193}
 .chapter.selected{color:var(--accent)}

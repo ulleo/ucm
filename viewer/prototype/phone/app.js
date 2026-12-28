@@ -261,7 +261,13 @@ function actions(b,d){
 }
 function renderDetail(){
  const b=selected, dest=resume(b), p=latest(b)
- const rows=b.chapters.map((c,i)=>'<button class="chapter '+(p?.i===i?'selected':'')+'" data-act="read-'+i+'" '+(c.ok?'':'disabled')+'>'+cover(b,false)+'<b>'+c.label+'</b>'+(c.ok?'<small>'+(p?.i===i?'读到第 '+p.n+' 页':c.pages+' 页')+'</small>'+icon('next'):'<span class="tag warn">未入库</span>')+'</button>').join('')
+ const rows=b.chapters.map((c,i)=>{
+  const seen=progress.has(c.key)?'<span class="tag seen">已读</span>':''
+  const last=p?.i===i?'<small>上次阅读 · 第 '+p.n+' 页</small>':''
+  const status=c.ok?icon('next'):'<span class="tag warn">未入库</span>'
+  return '<button class="chapter '+(last?'selected':'')+'" data-act="read-'+i+'" '+(c.ok?'':'disabled')+'>'+
+    cover(b,false)+'<span class="chapterInfo"><b>'+c.label+'</b>'+last+'</span>'+seen+status+'</button>'
+ }).join('')
  screenEl.innerHTML='<div class="view"><header class="bar">'+btn('back','back','返回书架')+'<h1 class="small">'+(b.series?'系列':'漫画')+'详情</h1></header><div class="scroll detail">'+
  '<div class="summary"><button data-act="first" aria-label="点封面从头阅读" '+(b.ok?'':'disabled')+'>'+cover(b,false)+'</button><div><span class="tag '+(b.ok?'':'warn')+'">'+(b.ok?b.series?'系列':'单本':'未入库')+'</span><h2>'+b.title+'</h2><p class="by">'+b.author+'</p><small>'+b.tags+'</small></div></div>'+
  actions(b,dest)+
