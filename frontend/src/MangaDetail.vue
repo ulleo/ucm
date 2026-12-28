@@ -24,13 +24,15 @@ const session = editor(props.gid)
 const { item, form, load, error, editing, saving, canSave, save, discard, dirty, hasDraft, feedback, tagInputs } = session
 const { hasDraft: hasChapterDraft, saving: savingChapter } = session.chapters
 const fields = {
-  final_title: '整理后标题', sub_title: '子标题', title: '原标题',
+  sub_title: '子标题', title: '原标题',
   title_japanese: '日文标题', category: '分类', language: '语言',
 }
 
 const content = ref<HTMLElement>()
-watch(editing, () => {
+const titleInput = ref<HTMLInputElement>()
+watch(editing, active => {
   if (content.value) content.value.scrollTop = 0
+  if (active) titleInput.value?.focus({ preventScroll: true })
 }, { flush: 'post' })
 
 const actionError = ref('')
@@ -113,6 +115,10 @@ onMounted(load)
             <span v-if="item.is_special" class="rounded-md bg-violet-50 px-2 py-1 text-violet-800">特典</span>
             <span class="text-slate-600">{{ [item.category, item.language].filter(Boolean).join(' · ') }}</span>
           </div>
+          <label v-if="editing" class="mt-2 block text-xs font-medium text-slate-600">
+            整理后标题
+            <input ref="titleInput" v-model="form.final_title" aria-label="整理后标题" class="field">
+          </label>
         </div>
       </div>
       <div v-if="!item.source_exists || (!local && !item.has_token && item.source_path)" class="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">
@@ -124,7 +130,8 @@ onMounted(load)
         <p v-else-if="!item.source_exists">源目录不存在或无法访问。<template v-if="item.packed_path">请保留上次打包的 CBZ。</template></p>
         <p v-if="!local && !item.has_token && item.source_path">缺少 EhViewer 元数据。<template v-if="writable">可在「漫画来源」中编辑 EhViewer，选择导出库后重新扫描。</template></p>
       </div>
-      <div v-if="editing" class="mt-3 grid grid-cols-3 gap-2 text-xs text-slate-600">
+      <TagGroups v-if="editing" :session="session" primary />
+      <div v-if="editing" class="mt-3 grid grid-cols-3 gap-2 border-t border-slate-200 pt-3 text-xs text-slate-600">
         <label v-for="(label, key) in fields" :key="key" :class="{ 'col-span-3': key !== 'category' && key !== 'language' }">
           {{ label }}
           <input v-model="form[key]" :aria-label="label" class="field">
@@ -143,7 +150,7 @@ onMounted(load)
         <dt>目标分组</dt>
         <dd>{{ item.target_folder && item.target_folder !== '_unknown' ? item.target_folder : '未分组' }}</dd>
       </dl>
-      <TagGroups :session="session" primary @search-tag="$emit('searchTag', $event)" />
+      <TagGroups v-if="!editing" :session="session" primary @search-tag="$emit('searchTag', $event)" />
       <dl class="metadata">
         <template v-if="!editing">
           <template v-if="item.title && item.final_title && item.final_title !== item.title"><dt>原标题</dt><dd>{{ item.title }}</dd></template>

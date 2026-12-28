@@ -265,6 +265,7 @@ const viewsKey: InjectionKey<{
   hasTarget: () => boolean
   singlePack: ReturnType<typeof createSinglePack>
   editor: (gid: string) => Editor
+  hasDraft: (gid: string) => boolean
   saveChapter: (id: number, gid: string) => Promise<void>
   removeMember: typeof series.removeMember
   deleteSeries: typeof series.deleteSeries
@@ -279,6 +280,7 @@ export function provideLibraryViews(writable: boolean, reloadPage: () => Promise
   const canWrite = computed(() => writable && !(tasks?.running.value ?? singlePack.busy))
   // App remounts LibraryBrowser when switching databases.
   const drafts = shallowReactive(new Map<string, Editor>())
+  const hasDraft = (gid: string) => drafts.get(gid)?.hasDraft.value ?? false
   const draftCount = computed(() => Array.from(drafts.values()).filter(s => s.hasDraft.value || s.saving.value).length)
   let active: { session: Editor } | undefined
   let reloadTree: (() => Promise<void>) | undefined
@@ -339,7 +341,7 @@ export function provideLibraryViews(writable: boolean, reloadPage: () => Promise
     return session
   }
 
-  const views = { writable, canWrite, hasTarget, singlePack, editor, draftCount, saveChapter, removeMember, deleteSeries, registerTree, refresh: () => refresh() }
+  const views = { writable, canWrite, hasTarget, singlePack, editor, hasDraft, draftCount, saveChapter, removeMember, deleteSeries, registerTree, refresh: () => refresh() }
   provide(viewsKey, views)
   return views
 }
