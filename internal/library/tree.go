@@ -243,10 +243,7 @@ type seriesCover struct {
 // and are visited in tree order. Other ties use the stored membership order.
 func (c seriesCover) consider(book *TreeNode, rank int) seriesCover {
 	if c.book != nil {
-		order := compareChapter(book, c.book)
-		if book.IsSpecial && c.book.IsSpecial {
-			order = cmp.Compare(book.specialOrder, c.book.specialOrder)
-		}
+		order := compareSeriesChapter(book, c.book)
 		if order > 0 || order == 0 && rank >= c.rank {
 			return c
 		}
