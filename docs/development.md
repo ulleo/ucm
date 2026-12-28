@@ -19,6 +19,8 @@
 
 [`appBuild`](../internal/library/activity.go) 为设置和启动日志提供同一个版本，直接运行开发代码时从 Go 构建信息读取提交号和修改状态。打包、双平台验收和标签发布见 [版本与发布](../README.md#版本与发布) 和 [Desktop 工作流](../.github/workflows/desktop.yml)。
 
+手动构建和标签构建按架构输出 macOS 镜像。启动与重开测试只运行构建机的原生架构。`package.mjs` 总是写入 `build/ucm.app`，因此先把验收过的应用封装成 DMG，再复用前端产物交叉编译。两份应用分别用 `lipo -archs` 核对唯一架构（`arm64` 对应 Apple 芯片，Go 的 `amd64` 对应 Intel 的 `x86_64` 和文件名中的 `x64`），用 `codesign --verify --strict` 校验签名，再用 `hdiutil verify` 校验各自的镜像。发布前检查两份 DMG 和 Windows ZIP 均非空，按最终文件名生成三条 SHA-256 校验记录。
+
 ## 状态和分组
 
 [列表筛选](../frontend/src/LibraryBrowser.vue)用成功返回的页码、来源、状态和关键词标识[漫画列表](../frontend/src/MangaList.vue)。条件变化后重建列表以显示首条结果，输入中、查询失败和原条件刷新不重置滚动。进入目录树前记录列表滚动位置，返回时等列表渲染后恢复。换页、条件变化或切换标签时清除记录。切换标签时先隐藏旧列表，失败可重试。列表错误只在列表视图显示。验证见[浏览测试](../frontend/src/browse.test.ts)。
