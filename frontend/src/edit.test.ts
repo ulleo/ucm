@@ -37,14 +37,14 @@ function value(wrapper: VueWrapper, label: string) {
   return wrapper.get<HTMLInputElement>('[aria-label="' + label + '"]')
 }
 
-async function open(writable = true, detail = book) {
+async function open(writable = true, detail = book, attachTo?: HTMLElement) {
   const initial: library.Page = {
     name: 'work.db', writable, total: 2, page: 1, page_size: 20, items: [book, other],
     stats: { total: 2, pending: 0, organized: 0, packed: 2, error: 0 },
   }
   vi.mocked(library.searchManga).mockResolvedValue(initial)
   vi.mocked(library.getDetail).mockImplementation(async gid => gid === book.gid ? detail : other)
-  const wrapper = mount(LibraryBrowser, { props: { initial } })
+  const wrapper = mount(LibraryBrowser, { props: { initial }, attachTo })
   await click(wrapper, '原题')
   return wrapper
 }
@@ -54,6 +54,22 @@ async function openEditor(detail = book) {
   await click(view, '编辑')
   return view
 }
+
+test('主动编辑时聚焦整理后标题，作者入口排在其他资料之前，切回草稿不抢焦点', async () => {
+  const view = await open(true, book, document.body)
+  await click(view, '编辑')
+  const title = value(view, '整理后标题')
+  expect(document.activeElement === title.element).toBe(true)
+  const add = view.get('[aria-label="添加作者"]').element
+  expect(add.compareDocumentPosition(value(view, '备注').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  await title.setValue('整理名')
+  await click(view, '另一册')
+  const first = view.get<HTMLButtonElement>('button[title="原题"]').element
+  first.focus()
+  await click(view, '原题')
+  expect(document.activeElement === first).toBe(true)
+  expect(value(view, '整理后标题').element.value).toBe('整理名')
+})
 
 test('工作库默认浏览，保存后回到浏览并更新列表、统计和当前详情，保留旧路径', async () => {
   const readonly = await open(false)
@@ -75,6 +91,7 @@ test('工作库默认浏览，保存后回到浏览并更新列表、统计和�
   await value(view, '备注').setValue('')
   await click(view, '保存')
   expect(view.find('[aria-label="漫画列表"]').text()).toContain('整理名')
+  expect(view.get('[aria-label="漫画列表"]').text()).not.toContain('草稿')
   expect(view.find('[aria-label="仪表盘"]').text()).toMatch(/已整理\s*1/)
   expect(view.get('aside').text()).toContain('待重打')
   expect(view.get('aside').text()).toContain('作者/原题.cbz')
@@ -149,10 +166,11 @@ test.each([false, true])('详情分组展示作者、社团、Cosplayer、语言
   if (writable) {
     await click(view, '编辑')
     expect(detail.find('[aria-label^="查找 "]').exists()).toBe(false)
-    expect(authors.findAll('button[aria-label^="移除 "]')).toHaveLength(2)
-    expect(authors.find('[aria-label="添加作者"]').exists()).toBe(true)
+    const editingAuthors = detail.get('[aria-label="作者"]')
+    expect(editingAuthors.findAll('button[aria-label^="移除 "]')).toHaveLength(2)
+    expect(editingAuthors.find('[aria-label="添加作者"]').exists()).toBe(true)
     await click(view, '返回浏览')
-    expect(authors.findAll('button[aria-label^="查找 "]')).toHaveLength(2)
+    expect(detail.get('[aria-label="作者"]').findAll('button[aria-label^="查找 "]')).toHaveLength(2)
   }
 })
 
@@ -648,6 +666,23 @@ test('点击整行查看未打包作品，支持复制整理后的文件名，�
   await click(view, '复制文件名')
   expect(Clipboard.SetText).toHaveBeenCalledWith('另一部.cbz')
   expect(view.text()).toContain('已复制文件名')
+})
+
+test('列表只标记有草稿的作品，切书、关闭和草稿清除后状态同步', async () => {
+  const view = await openEditor()
+  const rows = () => view.findAll('tbody tr').map(row => row.text().includes('草稿'))
+  expect(rows()).toEqual([false, false])
+  await value(view, '备注').setValue('稍后再改')
+  await click(view, '另一册')
+  expect(rows()).toEqual([true, false])
+  await click(view, '编辑')
+  await view.get('[aria-label="添加作者"]').trigger('click')
+  await value(view, '作者名称').setValue('未提交')
+  await click(view, '关闭详情')
+  expect(rows()).toEqual([true, true])
+  await click(view, '原题')
+  await click(view, '放弃修改')
+  expect(rows()).toEqual([false, true])
 })
 
 test('从列表定位再返回同一本，刷新详情和切换作品仍保留编辑器草稿', async () => {

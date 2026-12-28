@@ -104,6 +104,8 @@
 | [从 CBZ 新建记录](../internal/library/target_description.go) | `cbz` | `NULL` | 从 XML 的 `Tags` 恢复词条，无法恢复原来的手动标记 |
 | [同步标签翻译](../internal/library/translations.go) | `ehtagtranslation` | 无 | 按 `namespace:name` 更新共享译名，不给漫画新增标签 |
 
+**编辑顺序**　[详情面板](../frontend/src/MangaDetail.vue) 进入编辑时回到顶部，聚焦封面旁的整理后标题，常用标签排在其余资料之前。重开已有草稿时不抢焦点，浏览时仍优先展示目标分组。列表按 GID 读取现有编辑会话的 `hasDraft`，标出未保存的资料、未添加的标签输入和待更新的章节，不为列表行创建编辑器。
+
 **保存时点**　[详情编辑器](../frontend/src/editor.ts) 把资料和标签增删放入草稿。保存时以 `original_tags` 为基准合并修改，避免覆盖后台新加的标签。省略 `tags` 时不改关联。已保存标签切换手动或自动时立即调用 `SetTagManual`，取消手动时本地漫画写入 `local`，其余写入 `NULL`，放弃草稿不会撤销这次切换。
 
 **批量设置**　[目录树](../frontend/src/DirectoryPanel.vue)把勾选的 GID 交给 [`BatchSetTags`](../internal/library/batch_tags.go) 去重后整批写入。[扫描预览](../frontend/src/LocalScan.vue)只为筛选内已勾选的导入和重用项暂存操作，确认时在同一事务内先应用单本修正，再按顺序执行批量设置。两处均按命名空间追加或替换，语言和分类分别补空或覆盖，未填的字段不动。验证见[目录批量设置](../internal/library/batch_tags_test.go)和[本地扫描批量设置](../internal/library/local_batch_tags_test.go)。

@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { states } from './status'
+import { useLibraryViews } from './editor'
 import UiIcon from './UiIcon.vue'
 import type { Page } from './library'
 
 const props = defineProps<{ data: Page; busy: boolean; filtered: boolean; canAdd?: boolean; selected?: string }>()
 defineEmits<{ sources: []; changePage: [page: number]; select: [gid: string] }>()
 const pages = computed(() => Math.ceil(props.data.total / props.data.page_size) || 1)
+const { hasDraft } = useLibraryViews()
 const scroller = ref<HTMLElement>()
 defineExpose({ scroller })
 
@@ -45,6 +47,8 @@ function formatDate(value?: string) {
                 <button class="title" :disabled="busy" :title="item.final_title || item.title" :aria-pressed="selected === item.gid">
                   <span class="truncate">{{ item.final_title || item.title || item.gid }}</span>
                 </button>
+                <span v-if="hasDraft(item.gid)" class="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-800"
+                      title="有未保存的修改，点击作品继续编辑">草稿</span>
                 <span v-if="item.gid.startsWith('local:')" :title="item.source_name || '未关联本地来源'"
                       class="max-w-1/3 shrink-0 truncate rounded bg-teal-50 px-1.5 py-0.5 text-xs text-teal-800">
                   {{ item.source_name || '本地 · 无源' }}
