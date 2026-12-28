@@ -1,0 +1,179 @@
+package pagecodec
+
+import (
+	"bytes"
+	"compress/zlib"
+	"encoding/binary"
+	"errors"
+	"hash/crc32"
+	"image"
+	"image/draw"
+	"image/png"
+	"io"
+)
+
+type pngFrame struct {
+	area    image.Rectangle
+	delay   int
+	dispose disposal
+	blend   draw.Op
+	pixels  []byte
+}
+
+func (m *metadata) convertPNG(data []byte, w, h int) ([]byte, error) {
+	var frames []pngFrame
+	var palette []byte
+	var count, plays, seq int
+	var idat, ended, nonSRGB bool
+	be := binary.BigEndian
+	for b := data[8:]; len(b) > 0; {
+		if len(b) < 12 {
+			return nil, errFrames
+		}
+		n := int(be.Uint32(b))
+		if n > len(b)-12 || be.Uint32(b[n+8:]) != crc32.ChecksumIEEE(b[4:n+8]) {
+			return nil, errors.New("PNG 数据校验失败")
+		}
+		p := b[8 : n+8]
+		switch string(b[4:8]) {
+		case "eXIf":
+			if err := m.tiff(p, false); err != nil {
+				return nil, err
+			}
+		case "iCCP":
+			i := bytes.IndexByte(p, 0)
+			if i <= 0 || i+2 >= len(p) || p[i+1] != 0 {
+				return nil, errColor
+			}
+			r, err := zlib.NewReader(bytes.NewReader(p[i+2:]))
+			if err != nil {
+				return nil, errColor
+			}
+			m.icc, err = io.ReadAll(io.LimitReader(r, maxICC+1))
+			r.Close()
+			if err != nil || len(m.icc) == 0 || len(m.icc) > maxICC {
+				return nil, errColor
+			}
+		case "gAMA":
+			if n != 4 || be.Uint32(p) != 45455 {
+				nonSRGB = true
+			}
+		case "cHRM":
+			if n != 32 {
+				return nil, errColor
+			}
+			for i, v := range []uint32{31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000} {
+				if be.Uint32(p[i*4:]) != v {
+					nonSRGB = true
+				}
+			}
+		case "cICP":
+			if !bytes.Equal(p, []byte{1, 13, 0, 1}) {
+				return nil, errColor
+			}
+		case "PLTE", "tRNS":
+			if len(palette)+n > 2048 {
+				return nil, errColor
+			}
+			palette = append(palette, b[:12+n]...)
+		case "acTL":
+			if n != 8 || idat || count != 0 {
+				return nil, errFrames
+			}
+			count, plays = int(be.Uint32(p)), int(be.Uint32(p[4:]))
+			if err := checkAnimation(w, h, count, plays); err != nil {
+				return nil, err
+			}
+		case "fcTL":
+			if len(frames) >= count || n != 26 || int(be.Uint32(p)) != seq || p[24] > 2 || p[25] > 1 {
+				return nil, errFrames
+			}
+			seq++
+			x, y := int(be.Uint32(p[12:])), int(be.Uint32(p[16:]))
+			r := image.Rect(x, y, x+int(be.Uint32(p[4:])), y+int(be.Uint32(p[8:])))
+			canvas := image.Rect(0, 0, w, h)
+			if r.Empty() || !r.In(canvas) || (!idat && r != canvas) {
+				return nil, errFrames
+			}
+			num, den := int(be.Uint16(p[20:]))*1000, int(be.Uint16(p[22:]))
+			if den == 0 {
+				den = 100
+			}
+			if num%den != 0 {
+				return nil, errors.New("WebP 无法精确表示此动画帧时长")
+			}
+			blend := draw.Src
+			if p[25] == 1 {
+				blend = draw.Over
+			}
+			frames = append(frames, pngFrame{area: r, dispose: disposal(p[24]), delay: num / den, blend: blend})
+		case "IDAT":
+			idat = true
+			// IDAT is a separate poster if the first fcTL has not arrived.
+			if len(frames) == 1 {
+				frames[0].pixels = append(frames[0].pixels, p...)
+			} else if len(frames) > 1 {
+				return nil, errFrames
+			}
+		case "fdAT":
+			if !idat || len(frames) == 0 || n < 4 || int(be.Uint32(p)) != seq {
+				return nil, errFrames
+			}
+			seq++
+			f := &frames[len(frames)-1]
+			f.pixels = append(f.pixels, p[4:]...)
+		case "IEND":
+			if n != 0 || len(b) != 12 {
+				return nil, errFrames
+			}
+			ended = true
+		}
+		b = b[12+n:]
+	}
+	if !ended || !idat || len(frames) != count {
+		return nil, errFrames
+	}
+	if nonSRGB && len(m.icc) == 0 {
+		return nil, errColor
+	}
+	if count == 0 {
+		img, err := png.Decode(bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		return m.encode(img, true)
+	}
+	a, err := m.animation(w, h, count, plays)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range frames {
+		img, err := f.decode(data, palette)
+		if err != nil {
+			return nil, err
+		}
+		if _, paletted := img.(*image.Paletted); paletted {
+			img = (&metadata{}).image(img)
+		}
+		if err := a.frame(img, f.area, f.blend, f.dispose, f.delay); err != nil {
+			return nil, err
+		}
+	}
+	return finishWebP(a.data), nil
+}
+
+func (f pngFrame) decode(data, palette []byte) (image.Image, error) {
+	// Each frame uses PNG filters and its own zlib stream. Give the standard
+	// decoder a frame-sized IHDR with the original palette/transparency.
+	b := bytes.Clone(data[:33])
+	be := binary.BigEndian
+	be.PutUint32(b[16:], uint32(f.area.Dx()))
+	be.PutUint32(b[20:], uint32(f.area.Dy()))
+	be.PutUint32(b[29:], crc32.ChecksumIEEE(b[12:29]))
+	b = append(b, palette...)
+	b = be.AppendUint32(b, uint32(len(f.pixels)))
+	crc := crc32.Update(crc32.ChecksumIEEE([]byte("IDAT")), crc32.IEEETable, f.pixels)
+	b = append(b, "IDAT"...)
+	tail := append(be.AppendUint32(nil, crc), data[len(data)-12:]...)
+	return png.Decode(io.MultiReader(bytes.NewReader(b), bytes.NewReader(f.pixels), bytes.NewReader(tail)))
+}

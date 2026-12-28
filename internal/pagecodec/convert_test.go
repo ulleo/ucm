@@ -1,0 +1,255 @@
+package pagecodec_test
+
+import (
+	"bytes"
+	"encoding/base64"
+	"encoding/binary"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"slices"
+	"testing"
+
+	libwebp "github.com/gen2brain/webp"
+	"github.com/ulleo/ucm/internal/pagecodec"
+	"golang.org/x/image/bmp"
+	"golang.org/x/image/tiff"
+	"golang.org/x/image/webp"
+)
+
+func TestAlreadyWebP(t *testing.T) {
+	src, err := base64.StdEncoding.DecodeString("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := webp.Decode(bytes.NewReader(src)); err != nil {
+		t.Fatal(err)
+	}
+	got, ext, warning := pagecodec.Convert(src)
+	if !bytes.Equal(src, got) || ext != ".webp" || warning != "" {
+		t.Fatalf("已有 WebP 被改写或警告 %q %q", ext, warning)
+	}
+}
+
+func TestActualImageExtension(t *testing.T) {
+	for magic, want := range map[string]string{
+		"RIFF....WEBP":      ".webp",
+		"RIFF....WAVE":      "",
+		"\xff\xd8\xff":      ".jpg",
+		"\x89PNG\r\n\x1a\n": ".png",
+		"GIF89a":            ".gif", "GIF87a": ".gif",
+		"BM....\x00\x00\x00\x00": ".bmp",
+		"II*\x00":                ".tiff", "MM\x00*": ".tiff",
+		"....ftypavif": ".avif", "....ftypavis": ".avif",
+		"....ftypheic": ".heic", "....ftypmif1": ".heif",
+		"\xff\x0a": ".jxl", "\x00\x00\x00\x0cJXL \r\n\x87\n": ".jxl",
+		"BM notes": "", "": "",
+	} {
+		if got := pagecodec.Extension([]byte(magic)); got != want {
+			t.Errorf("%q: %s want %s", magic, got, want)
+		}
+	}
+}
+
+func TestStaticPage(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 24, 11))
+	for y := range 11 {
+		for x := range 24 {
+			src.SetNRGBA(x, y, color.NRGBA{R: 120, G: 140, B: 154, A: uint8(x * 11)})
+		}
+	}
+	var in bytes.Buffer
+	if err := png.Encode(&in, src); err != nil {
+		t.Fatal(err)
+	}
+	got := convert(t, in.Bytes())
+	for y := range 11 {
+		for x := range 24 {
+			if color.NRGBAModel.Convert(got.At(x, y)) != src.NRGBAAt(x, y) {
+				t.Errorf("(%d,%d) %v want %v", x, y, got.At(x, y), src.NRGBAAt(x, y))
+				return
+			}
+		}
+	}
+	in.Reset()
+	if err := jpeg.Encode(&in, src, nil); err != nil {
+		t.Fatal(err)
+	}
+	converted, _, _ := pagecodec.Convert(in.Bytes())
+	if !bytes.Contains(converted, []byte("VP8 ")) || convert(t, in.Bytes()).Bounds() != src.Bounds() {
+		t.Fatal("JPEG 应按原尺寸有损转换")
+	}
+}
+
+func convert(t *testing.T, in []byte) image.Image {
+	t.Helper()
+	out, ext, warning := pagecodec.Convert(in)
+	if ext != ".webp" || warning != "" {
+		t.Fatalf("转换失败 %q %q", ext, warning)
+	}
+	img, err := webp.Decode(bytes.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return img
+}
+
+func TestBitmapAndTIFF(t *testing.T) {
+	src := image.NewGray(image.Rect(0, 0, 4, 3))
+	src.SetGray(1, 2, color.Gray{Y: 47})
+	for _, encode := range []func(io.Writer, image.Image) error{bmp.Encode, func(w io.Writer, m image.Image) error { return tiff.Encode(w, m, nil) }} {
+		var in bytes.Buffer
+		if err := encode(&in, src); err != nil {
+			t.Fatal(err)
+		}
+		img := convert(t, in.Bytes())
+		if img.Bounds() != src.Bounds() || color.GrayModel.Convert(img.At(1, 2)) != (color.Gray{Y: 47}) {
+			t.Fatal("BMP/TIFF 无损转换失败")
+		}
+	}
+}
+
+func TestJPEGOrientationColorAndPrivacy(t *testing.T) {
+	src := image.NewGray(image.Rect(0, 0, 32, 16))
+	for y := range 16 {
+		for x := range 16 {
+			src.SetGray(x, y, color.Gray{Y: 255})
+		}
+	}
+	var in bytes.Buffer
+	if err := jpeg.Encode(&in, src, nil); err != nil {
+		t.Fatal(err)
+	}
+	app := func(tag byte, payload []byte) {
+		raw := in.Bytes()
+		chunk := binary.BigEndian.AppendUint16([]byte{255, tag}, uint16(2+len(payload)))
+		var next bytes.Buffer
+		next.Write(raw[:2])
+		next.Write(chunk)
+		next.Write(payload)
+		next.Write(raw[2:])
+		in = next
+	}
+	app(0xe1, []byte("Exif\x00\x00II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00private-gps"))
+	icc := make([]byte, 132)
+	binary.BigEndian.PutUint32(icc, 132)
+	copy(icc[16:], "RGB ")
+	copy(icc[36:], "acsp")
+	app(0xe2, append([]byte("ICC_PROFILE\x00\x02\x02"), icc[64:]...))
+	app(0xe2, append([]byte("ICC_PROFILE\x00\x01\x02"), icc[:64]...))
+	out, _, _ := pagecodec.Convert(in.Bytes())
+	img := convert(t, in.Bytes())
+	if img.Bounds() != image.Rect(0, 0, 16, 32) || color.GrayModel.Convert(img.At(4, 4)).(color.Gray).Y < 230 || color.GrayModel.Convert(img.At(4, 28)).(color.Gray).Y > 25 {
+		t.Fatal("未按 EXIF 方向顺时针旋转")
+	}
+	if bytes.Contains(out, []byte("private-gps")) || !bytes.Contains(out, append([]byte("ICCP\x84\x00\x00\x00"), icc...)) {
+		t.Fatal("设备信息未清除或 ICC 丢失")
+	}
+}
+
+func TestFallbackKeepsEveryByte(t *testing.T) {
+	for _, src := range []image.Image{image.NewGray16(image.Rect(0, 0, 2, 2)), image.NewGray(image.Rect(0, 0, 2, 16384)), image.NewGray(image.Rect(0, 0, 5800, 5800))} {
+		var in bytes.Buffer
+		if err := png.Encode(&in, src); err != nil {
+			t.Fatal(err)
+		}
+		keep(t, in.Bytes(), ".png")
+	}
+	keep(t, []byte("RIFFabcdWAVE"), "")
+	keep(t, []byte("GIF89a"), ".gif")
+	keep(t, []byte("\xff\xd8\xff"), ".jpg")
+}
+
+func keep(t *testing.T, in []byte, ext string) {
+	t.Helper()
+	out, got, warning := pagecodec.Convert(in)
+	if warning == "" || ext != got || !bytes.Equal(in, out) {
+		t.Fatalf("应原样保留 %s，实际返回 %q %q", ext, got, warning)
+	}
+}
+
+func TestGIFCompositionAndLoop(t *testing.T) {
+	palette := color.Palette{color.Transparent, color.RGBA{255, 0, 0, 255}, color.RGBA{0, 255, 0, 255}}
+	frames := []*image.Paletted{
+		image.NewPaletted(image.Rect(0, 0, 3, 1), palette),
+		image.NewPaletted(image.Rect(0, 0, 1, 1), palette),
+		image.NewPaletted(image.Rect(1, 0, 2, 1), palette),
+		image.NewPaletted(image.Rect(2, 0, 3, 1), palette),
+	}
+	frames[0].SetColorIndex(0, 0, 1)
+	frames[1].SetColorIndex(0, 0, 2)
+	frames[2].SetColorIndex(1, 0, 2)
+	frames[3].SetColorIndex(2, 0, 1)
+	for _, loop := range []int{-1, 0, 2, 65535} {
+		var in bytes.Buffer
+		err := gif.EncodeAll(&in, &gif.GIF{Image: frames, Delay: []int{5, 10, 20, 40}, Disposal: []byte{1, 3, 2, 1}, LoopCount: loop})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if loop == 65535 {
+			keep(t, in.Bytes(), ".gif")
+			continue
+		}
+		checkAnimation(t, in.Bytes(), map[int]int{-1: 1, 0: 0, 2: 3}[loop], []int{50, 100, 200, 400}, []string{"R..", "G..", "RG.", "R.R"})
+	}
+}
+
+func checkAnimation(t *testing.T, src []byte, plays int, ms []int, want []string) {
+	t.Helper()
+	out, ext, warning := pagecodec.Convert(src)
+	if ext != ".webp" || warning != "" {
+		t.Fatalf("动图转换失败 %q %q", ext, warning)
+	}
+	anim, err := libwebp.DecodeAll(bytes.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := bytes.Index(out, []byte("ANIM"))
+	if i < 0 || int(binary.LittleEndian.Uint16(out[i+12:])) != plays || !slices.Equal(anim.Delay, ms) || len(anim.Image) != len(want) {
+		t.Fatalf("循环或时长不符，帧数 %d 耗时 %v", len(anim.Image), anim.Delay)
+	}
+	for i, img := range anim.Image {
+		got := ""
+		for x := range img.Bounds().Dx() {
+			r, g, _, a := img.At(x, 0).RGBA()
+			switch {
+			case a == 0:
+				got += "."
+			case r == 65535 && g == 0:
+				got += "R"
+			case g == 65535 && r == 0:
+				got += "G"
+			default:
+				got += "?"
+			}
+		}
+		if got != want[i] {
+			t.Fatalf("第 %d 帧得到 %s，预期 %s", i, got, want[i])
+		}
+	}
+	if got, _, warning := pagecodec.Convert(out); warning != "" || !bytes.Equal(got, out) {
+		t.Fatal("动态 WebP 被改写")
+	}
+}
+
+func TestAmbiguousAndMultipleImagesKeepOriginal(t *testing.T) {
+	var in bytes.Buffer
+	src := image.NewNRGBA(image.Rect(0, 0, 2, 1))
+	src.SetNRGBA(1, 0, color.NRGBA{A: 100})
+	if err := bmp.Encode(&in, src); err != nil {
+		t.Fatal(err)
+	}
+	keep(t, in.Bytes(), ".bmp") // RGBX or RGBA, with no alpha mask
+	in.Reset()
+	if err := tiff.Encode(&in, src, nil); err != nil {
+		t.Fatal(err)
+	}
+	data := in.Bytes()
+	start := binary.LittleEndian.Uint32(data[4:])
+	end := start + 2 + 12*uint32(binary.LittleEndian.Uint16(data[start:]))
+	binary.LittleEndian.PutUint32(data[end:], uint32(len(data)))
+	keep(t, append(bytes.Clone(data), data[start:]...), ".tiff")
+}

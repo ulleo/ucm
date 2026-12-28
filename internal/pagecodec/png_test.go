@@ -1,0 +1,121 @@
+package pagecodec_test
+
+import (
+	"bytes"
+	"compress/zlib"
+	"encoding/binary"
+	"hash/crc32"
+	"image"
+	"image/color"
+	"image/png"
+	"testing"
+
+	"github.com/ulleo/ucm/internal/pagecodec"
+	"golang.org/x/image/vp8l"
+)
+
+func chunk(name string, p []byte) []byte {
+	b := binary.BigEndian.AppendUint32(nil, uint32(len(p)))
+	b = append(append(b, name...), p...)
+	return binary.BigEndian.AppendUint32(b, crc32.ChecksumIEEE(b[4:]))
+}
+
+func scanline(pixels string) []byte {
+	var out bytes.Buffer
+	w := zlib.NewWriter(&out)
+	w.Write([]byte{0})
+	for _, p := range pixels {
+		switch p {
+		case 'T':
+			w.Write([]byte{15, 92, 131, 1})
+		case 'R':
+			w.Write([]byte{255, 0, 0, 255})
+		case 'G':
+			w.Write([]byte{0, 255, 0, 255})
+		case '.':
+			w.Write([]byte{0, 0, 0, 0})
+		}
+	}
+	w.Close()
+	return out.Bytes()
+}
+
+func apng(separatePoster bool) []byte {
+	b := []byte("\x89PNG\r\n\x1a\n")
+	add := func(name string, p []byte) { b = append(b, chunk(name, p)...) }
+	add("IHDR", []byte{0, 0, 0, 3, 0, 0, 0, 1, 8, 6, 0, 0, 0})
+	add("acTL", []byte{0, 0, 0, 4, 0, 0, 0, 1})
+	var seq byte
+	if separatePoster {
+		add("IDAT", scanline("GGG"))
+	}
+	frame := func(pixels string, x, delay, dispose, blend byte) {
+		add("fcTL", []byte{0, 0, 0, seq, 0, 0, 0, byte(len(pixels)), 0, 0, 0, 1, 0, 0, 0, x, 0, 0, 0, 0, 0, delay, 0, 0, dispose, blend})
+		seq++
+		if seq == 1 && !separatePoster {
+			add("IDAT", scanline(pixels))
+		} else {
+			add("fdAT", append([]byte{0, 0, 0, seq}, scanline(pixels)...))
+			seq++
+		}
+	}
+	frame("RR.", 0, 2, 0, 0)
+	frame(".G", 0, 3, 2, 1)
+	frame(".", 0, 4, 1, 0)
+	frame("G", 2, 5, 0, 1)
+	add("IEND", nil)
+	return b
+}
+
+func TestAPNGCompositionAndPoster(t *testing.T) {
+	for _, poster := range []bool{false, true} {
+		src := apng(poster)
+		checkAnimation(t, src, 1, []int{20, 30, 40, 50}, []string{"RR.", "RG.", ".R.", ".RG"})
+		src[bytes.LastIndex(src, []byte("fdAT"))+9] ^= 0x20
+		keep(t, src, ".png")
+	}
+}
+
+func TestPNGPaletteRetainsUnassociatedAlpha(t *testing.T) {
+	colors := color.Palette{color.NRGBA{15, 92, 131, 1}, color.NRGBA{7, 90, 12, 71}, color.NRGBA{210, 180, 120, 255}}
+	src := image.NewPaletted(image.Rect(0, 0, len(colors), 1), colors)
+	for i := range colors {
+		src.SetColorIndex(i, 0, uint8(i))
+	}
+	var in bytes.Buffer
+	if err := png.Encode(&in, src); err != nil {
+		t.Fatal(err)
+	}
+	img := convert(t, in.Bytes())
+	for i, want := range colors {
+		if got := color.NRGBAModel.Convert(img.At(i, 0)); got != want {
+			t.Errorf("透明调色板 %v 应为 %v", got, want)
+		}
+	}
+}
+
+func TestAPNGTransparentBlend(t *testing.T) {
+	b := []byte("\x89PNG\r\n\x1a\n")
+	add := func(name string, p []byte) { b = append(b, chunk(name, p)...) }
+	add("IHDR", []byte{0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0})
+	add("acTL", []byte{0, 0, 0, 2, 0, 0, 0, 0})
+	control := []byte{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 10, 0, 1}
+	add("fcTL", control)
+	add("IDAT", scanline("T"))
+	control[3] = 1
+	add("fcTL", control)
+	add("fdAT", append([]byte{0, 0, 0, 2}, scanline("G")...))
+	add("IEND", nil)
+	out, _, warning := pagecodec.Convert(b)
+	pos := bytes.Index(out, []byte("ANMF"))
+	if pos < 0 {
+		t.Fatal(warning)
+	}
+	img, err := vp8l.Decode(bytes.NewReader(out[pos+32:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := img.At(0, 0); got != (color.NRGBA{15, 92, 131, 1}) {
+		t.Fatalf("与透明画布合成改变了像素 %v", got)
+	}
+}
