@@ -4,7 +4,7 @@ import BatchTags from './BatchTags.vue'
 import type { BatchTagEdit } from './library'
 import { batchTagHeading } from './editor'
 import LocalMetadata from './LocalMetadata.vue'
-import { kinds, type LocalCandidate, type LocalChoice, type LocalPreview } from './local'
+import { kinds, type LocalCandidate, type LocalChoice, type LocalPreview, type Metadata } from './local'
 
 const props = defineProps<{ preview: LocalPreview; busy: string; error: string }>()
 const emit = defineEmits<{ cancel: []; apply: [choices: LocalChoice[]] }>()
@@ -28,7 +28,8 @@ function review(c: LocalCandidate) {
   const options = optionsByState[c.state]
   const choice = reactive<LocalChoice>({ path: c.item.path, action: options[0], gid: c.gid })
   const unique = (c.state === 'moved' || c.state === 'reconnect') && !!c.gid
-  return { ...c, options, choice, selected: !c.item.mixed && (c.state === 'new' || unique) }
+  const initiallySelected = !c.item.mixed && (c.state === 'new' || unique)
+  return { ...c, options, choice, initiallySelected, selected: initiallySelected }
 }
 
 const rows = props.preview.items.map(c => shallowReactive(review(c)))
@@ -108,6 +109,32 @@ const cleanup = computed(() => selected.value.filter(c => c.action === 'cleanup'
 const confirming = ref(false)
 watch(selected, () => { confirming.value = false })
 
+const discard = ref<HTMLDialogElement>()
+
+function metadataChanged(detected: Metadata, edit?: Metadata) {
+  if (!edit) return false
+  const { tags, ...fields } = detected
+  if ((Object.keys(fields) as (keyof typeof fields)[]).some(key => fields[key] !== edit[key])) return true
+  const before = tags ?? []
+  const after = edit.tags ?? []
+  return before.length !== after.length || before.some((tag, i) =>
+    tag.namespace !== after[i].namespace || tag.name !== after[i].name)
+}
+
+function cancel() {
+  if (props.busy) return
+  if (confirming.value) {
+    confirming.value = false
+    return
+  }
+  const edited = rows.some(row => row.selected !== row.initiallySelected || row.choice.action !== row.options[0]
+    || row.choice.gid !== row.gid || row.choice.batch?.length || metadataChanged(row.item.metadata, row.choice.metadata))
+  if (edited) discard.value?.showModal()
+  else emit('cancel')
+}
+
+defineExpose({ cancel })
+
 function submit() {
   if (cleanup.value.length && !confirming.value) {
     confirming.value = true
@@ -120,15 +147,19 @@ function submit() {
 
 <template>
   <section class="flex max-h-[calc(100dvh-3rem)] flex-col">
-    <header class="shrink-0 border-b border-slate-200 px-6 py-4">
-      <h2 id="local-heading" tabindex="-1" class="outline-none truncate text-lg font-semibold">扫描预览 · {{ preview.source.name }}</h2>
-      <p class="mt-1 truncate text-xs text-slate-500" :title="preview.source.root">{{ preview.source.root }}</p>
-      <p class="mt-2 text-slate-600">确认后会在后台重读并核对原件。新书导入后为「待整理」、未分组。</p>
-      <p class="mt-1 text-xs text-slate-500">取消勾选只跳过本次。「持续忽略」会一直跳过，直到图片内容改变。</p>
-      <fieldset v-if="rows.length" :disabled="!!busy" class="mt-3 flex flex-wrap items-center gap-2 text-xs">
+    <header class="shrink-0 border-b border-slate-200">
+      <div class="px-5 py-3">
+        <div class="flex items-baseline gap-3">
+          <h2 id="local-heading" tabindex="-1" class="max-w-2/3 truncate text-lg font-semibold outline-none!"
+              :title="preview.source.name">扫描预览 · {{ preview.source.name }}</h2>
+          <p class="truncate text-xs text-slate-500" :title="preview.source.root">{{ preview.source.root }}</p>
+        </div>
+        <p class="mt-1 text-xs leading-5 text-slate-600">确认后后台复核原件，新书导入后为「待整理」、未分组。取消勾选只跳过本次，「持续忽略」会跳过直到图片内容改变。</p>
+      </div>
+      <fieldset v-if="rows.length" :disabled="!!busy" class="filters flex min-w-0 flex-wrap items-center gap-2 border-t border-slate-100 bg-slate-50 px-5 py-2 text-xs">
         <input v-model="keyword" type="search" aria-label="筛选候选" placeholder="原件路径、标题或 GID"
-               class="min-w-36 flex-1 rounded-lg border border-slate-300 px-2 py-2">
-        <select v-model="filter" aria-label="候选状态" class="rounded-lg border border-slate-300 px-2 py-2">
+               class="min-w-36 flex-1 rounded-lg border border-slate-300 bg-white px-2 py-2">
+        <select v-model="filter" aria-label="候选状态" class="rounded-lg border border-slate-300 bg-white px-2 py-2">
           <option value="">全部 {{ rows.length }}</option>
           <option v-for="[key, count] in counts" :key="key" :value="key">{{ states[key] }} {{ count }}</option>
         </select>
@@ -202,12 +233,27 @@ function submit() {
         {{ page }} / {{ pages }}
         <button :disabled="!!busy || page === pages" @click="page++">下一页</button>
       </nav>
-      <button v-if="confirming" class="secondary shrink-0" @click="confirming = false">返回选择</button>
-      <button v-else class="secondary shrink-0" :disabled="!!busy" @click="emit('cancel')">取消</button>
+      <button class="secondary shrink-0" :disabled="!!busy" @click="cancel">{{ confirming ? '返回选择' : '取消' }}</button>
       <button class="shrink-0" :class="confirming ? 'bg-rose-700 text-white' : 'primary'"
               :disabled="!!busy || !!conflict || !selected.length" @click="submit">
         {{ confirming ? '确认清理并处理' : newOnly ? '导入 ' + selected.length + ' 本' : '确认处理' }}
       </button>
     </footer>
   </section>
+  <dialog ref="discard" aria-labelledby="discard-heading" @cancel.stop
+          class="m-auto max-w-sm rounded-2xl bg-white p-6 text-slate-800 shadow-xl backdrop:bg-slate-950/30">
+    <h2 id="discard-heading" class="text-lg font-semibold">放弃本次预览更改？</h2>
+    <p class="my-3 leading-6 text-slate-600">关闭后不会导入漫画。再次打开预览时，勾选、处理方式和资料会恢复到扫描时的状态。</p>
+    <div class="flex justify-end gap-3">
+      <button class="secondary" autofocus @click="discard?.close()">继续核对</button>
+      <button class="bg-rose-700 text-white hover:bg-rose-800" @click="discard?.close(); emit('cancel')">放弃更改</button>
+    </div>
+  </dialog>
 </template>
+
+<style scoped>
+@media (max-width: 960px) {
+  .filters { gap: 0.375rem; padding-inline: 1rem; }
+  .filters :deep(button.secondary) { padding-inline: 0.5rem; font-size: 0.75rem; }
+}
+</style>
