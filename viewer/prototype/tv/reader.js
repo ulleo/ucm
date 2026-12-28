@@ -1,4 +1,4 @@
-const variants={A:'整页',B:'适宽',C:'自由放大'}
+const variants={A:'整页',B:'适宽'}
 let modeKey=new URL(location.href).searchParams.get('variant')
 if(!Object.hasOwn(variants,modeKey))modeKey='A'
 let reading,failedOnce=false,delayTimer
@@ -8,29 +8,32 @@ function setVariantLabel(){
  $('#box').disabled=!['standby','shelf'].includes(view)
  compare.querySelectorAll('button:not(#box)').forEach(btn=>btn.disabled=['demo','standby'].includes(view))
 }
-function cycleMode(d){
- const keys=Object.keys(variants)
- changeMode(keys[(keys.indexOf(modeKey)+d+3)%3])
+function cycleMode(){
+ changeMode(modeKey==='A'?'B':'A',true)
 }
-function changeMode(id){
+function changeMode(id,compareOnly=false){
  clearNotice()
  modeKey=id
- const u=new URL(location.href)
- u.searchParams.set('variant',id)
- history.replaceState({},'',u)
+ if(compareOnly){
+  const u=new URL(location.href)
+  u.searchParams.set('variant',id)
+  history.replaceState({},'',u)
+ }
  setVariantLabel()
  if(view==='reader'&&!reading.failed){
-  reading.x=reading.y=0
+  reading.y=reading.offset=0
   reading.panel=false
   renderPage()
  }else focusItem()
 }
-function startReading(i,n,backwards=false){
- if(!book.chapters[i]?.ok)return notify('未入库，暂不可读')
+function startReading(i,n,backwards=false,offset=0,preview=false){
+ const chapter=book.chapters[i]
+ if(!chapter?.ok)return notify('未入库，暂不可读')
+ if(!preview&&(view!=='reader'||reading.strip!==chapter.strip))modeKey=chapter.strip?'B':'A'
  view='reader'
  const fail=book.id===1&&n===2&&!failedOnce
  if(fail)failedOnce=true
- reading={i,n,x:0,y:0,failed:fail,panel:false,control:0,wide:n%3===2}
+ reading={i,n,revision:0,y:0,offset,failed:fail,panel:false,control:0,strip:chapter.strip,wide:chapter.ratios[n-1]===.5}
  setVariantLabel()
  renderPage(backwards)
 }
@@ -71,26 +74,19 @@ function renderPage(backwards=false){
    <div class="commands">${['重试','跳过此页','返回详情'].map((label,j)=>action('fail:'+j,label,'',r.control===j)).join('')}</div></div></div>`
   return focusItem()
  }
- const guide=modeKey==='A'?'← →　翻页':modeKey==='B'?'↑ ↓　滚动　　← →　翻页':'方向键　平移'
+ r.frames=null
+ const content=r.strip?(modeKey==='B'?stripColumn():stripArt(r.i,r.n)):story()
+ const guide=modeKey==='A'?'↑ ← 上一页　↓ → 下一页':r.strip?'↑ ← 上滚　↓ → 下滚':'上下滚动　左右翻页'
  ui.innerHTML=`<div class="screen reading" tabindex="-1">
-  <div class="pageSheet">${story()}</div>
+  <div class="pageSheet">${content}</div>
   <div class="reader-info ${modeKey==='A'&&!r.wide?'side':''}">
    <div class="readhead">${title}</div>
-   <div class="readfoot"><span>${r.n} / ${c.pages}　·　${variants[modeKey]}</span><span>${guide}　　确认　工具　　返回　${modeKey==='A'?'详情':'整页'}</span></div>
+   <div class="readfoot"><span>${r.n} / ${c.pages}　·　${variants[modeKey]}</span><span>${guide}　　确认 / ☰　工具　　返回　详情</span></div>
   </div><div id="panel"></div></div>`
  $('.reading').focus({preventScroll:true})
  positionPage(backwards)
  if(modeKey!=='A'||r.wide)delayTimer=setTimeout(()=>$('.reader-info')?.classList.add('fade'),2300)
- // 只有已加载并实际展示的页才变更历史。换缩放方式不再记一次。
- if(!r.recorded){
-  const assets=r.wide?['spread']:['spread',...new Set([(book.id+r.i+r.n-1)%14,(book.id+r.i+r.n)%14].map(k=>k<6?'covers':'more'))]
-  Promise.all(assets.map(loadArt)).then(()=>requestAnimationFrame(()=>{
-   if(view==='reader'&&reading===r&&!r.recorded){
-    r.recorded=true
-    progress.set(book.id,{i:r.i,n:r.n,tick:++tick})
-   }
-  })).catch(()=>{if(view==='reader'&&reading===r){r.failed=true;r.control=0;renderPage()}})
- }
+ remember()
 }
 const images=new Map()
 function loadArt(name){
@@ -101,30 +97,88 @@ function loadArt(name){
  }
  return images.get(name)
 }
+function stripArt(i,n){
+ const count=book.chapters[i].ratios[n-1]/1.5
+ return Array.from({length:count},(_,k)=>`<div class="stripFrame">${pic((book.id+3*(n-1)+i+4*k)%14)}</div>`).join('')
+}
+// 相邻的可读条漫共享一条连续画面，图内偏移用相对高度表示。
+function stripColumn(){
+ const r=reading,chapters=book.chapters
+ let begin=r.i,total=0
+ for(let i=begin-1;i>=0;i--){
+  if(!chapters[i].ok)continue
+  if(!chapters[i].strip)break
+  begin=i
+ }
+ r.frames=[]
+ for(let i=begin;i<chapters.length;i++){
+  const c=chapters[i]
+  if(!c.ok)continue
+  if(!c.strip)break
+  c.ratios.forEach((height,j)=>{
+   r.frames.push({i,n:j+1,start:total,height})
+   total+=height
+  })
+ }
+ r.total=total
+ return r.frames.map(({i,n})=>`<div class="stripPart">${n===1&&i!==begin?`<b>${chapters[i].name}</b>`:''}${stripArt(i,n)}</div>`).join('')
+}
+function remember(){
+ const r=reading,c=book.chapters[r.i],w=tv.clientWidth,h=tv.clientHeight
+ const last=r.frames?.find(f=>f.i===r.i&&f.n===c.pages)
+ const end=r.n===c.pages&&(last?r.y+h>=(last.start+last.height)*w-1:r.y>=r.maxY-1)
+ const token=++r.revision
+ const assets=r.strip?['covers','more']:r.wide?['spread']:['spread',...new Set([(book.id+r.i+r.n-1)%14,(book.id+r.i+r.n)%14].map(k=>k<6?'covers':'more'))]
+ Promise.all(assets.map(loadArt)).then(()=>requestAnimationFrame(()=>{
+  if(view==='reader'&&reading===r&&r.revision===token){
+   progress.set(c,{i:r.i,n:r.n,offset:r.offset,end,tick:++tick})
+  }
+ })).catch(()=>{if(view==='reader'&&reading===r){r.failed=true;r.control=0;renderPage()}})
+}
 function positionPage(backwards=false){
  const r=reading,w=tv.clientWidth,h=tv.clientHeight,el=$('.pageSheet')
- const ratio=r.wide ? 0.5 : 1.5
- const width=modeKey==='A'?Math.min(w,h/ratio):modeKey==='B'?w:w*1.38
+ const ratio=r.frames?r.total:book.chapters[r.i].ratios[r.n-1]
+ const width=modeKey==='A'?Math.min(w,h/ratio):w
  const height=width*ratio
- r.maxX=Math.max(0,width-w)
  r.maxY=Math.max(0,height-h)
- if(backwards)r.y=r.maxY
- r.x=Math.max(0,Math.min(r.maxX,r.x))
- r.y=Math.max(0,Math.min(r.maxY,r.y))
- el.style.cssText=`width:${width}px;height:${height}px;left:${Math.max(0,(w-width)/2)}px;top:${Math.max(0,(h-height)/2)}px;transform:translate(${-r.x}px,${-r.y}px)`
+ const page=r.frames?.find(f=>f.i===r.i&&f.n===r.n)
+ const top=page?page.start*width:0,part=page?page.height*width:height
+ r.y=Math.max(0,Math.min(r.maxY,backwards?top+part-h:top+r.offset*part))
+ el.style.cssText=`width:${width}px;height:${height}px;left:${Math.max(0,(w-width)/2)}px;top:${Math.max(0,(h-height)/2)}px;transform:translateY(${-r.y}px)`
+ r.offset=Math.max(0,(r.y-top)/part)
 }
 function pan(k){
- const r=reading,oldX=r.x,oldY=r.y
- if(k==='ArrowUp')r.y-=tv.clientHeight*.78
- if(k==='ArrowDown')r.y+=tv.clientHeight*.78
- if(k==='ArrowLeft')r.x-=tv.clientWidth*.6
- if(k==='ArrowRight')r.x+=tv.clientWidth*.6
- $('.pageSheet').classList.add('moving')
- positionPage()
- if(oldX===r.x&&oldY===r.y)notify(modeKey==='C'?'已到边缘，按确认选择翻页':'已到边缘，按左右键翻页')
+ const r=reading,d=k==='ArrowUp'||k==='ArrowLeft'?-1:1
+ const w=tv.clientWidth,h=tv.clientHeight
+ const nextY=Math.min(r.maxY,Math.max(0,r.y+d*h*.8))
+ if(Math.abs(nextY-r.y)<1)return advance(d)
+ r.y=nextY
+ const page=r.frames?.find(f=>(f.start+f.height)*w>r.y+1)
+ if(page){
+  if(r.i!==page.i)notify(book.chapters[page.i].name)
+  r.i=page.i
+  r.n=page.n
+  r.offset=Math.max(0,(r.y/w-page.start)/page.height)
+  const c=book.chapters[r.i]
+  $('.readhead').textContent=book.title+(book.series?' · '+c.name:'')
+  $('.readfoot span').textContent=`${r.n} / ${c.pages}　·　适宽`
+ }else r.offset=r.y/(r.maxY+h)
+ const sheet=$('.pageSheet')
+ sheet.classList.add('moving')
+ sheet.style.transform=`translateY(${-r.y}px)`
+ remember()
+}
+function scrollKey(k){
+ return modeKey==='B'&&(reading.strip||k==='ArrowUp'||k==='ArrowDown')
+}
+function canRepeatPan(k){
+ const r=reading
+ if(r.failed||r.panel||!scrollKey(k))return false
+ // 长按可滚到图片边缘，但必须再按一次才翻到另一页。
+ return k==='ArrowUp'||k==='ArrowLeft'?r.y>=1:r.y<r.maxY-1
 }
 function controls(){
- const choices=[['A','整页'],['B','适宽'],['C','自由放大'],['prev','上一页'],['next','下一页']]
+ const choices=[['A','整页'],['B','适宽'],['prev','上一页'],['next','下一页']]
  if(book.series)choices.push(['before','上一章'],['after','下一章'])
  choices.push(['exit','回详情'])
  return choices
@@ -134,7 +188,7 @@ function showPanel(){
  $('.reader-info').classList.add('fade')
  const r=reading
  r.panel=true
- const text=modeKey==='A'?'左右键翻页，上下键可快速放大。':modeKey==='B'?'上下键滚动，左右键翻页。':'方向键只平移，翻页请在这里选择。'
+ const text=modeKey==='A'?'上或左翻上一页，下或右翻下一页。':r.strip?'上或左向上滚，下或右向下滚。':'上下分屏，到边缘再按一次换页。左右直接翻页。'
  $('#panel').innerHTML=`<div class="read-panel"><div class="modeHint">${text}　　${r.n} / ${book.chapters[r.i].pages}</div><div class="commands">${controls().map(([id,label],j)=>action(id,label,id===modeKey?'enabled':'',j===r.control)).join('')}</div></div>`
  focusItem()
 }
@@ -154,9 +208,6 @@ function readerAction(id){
  if(id==='after')return advance(1,true)
  if(Object.hasOwn(variants,id))return changeMode(id)
 }
-function canRepeatPan(k){
- return !reading.failed&&!reading.panel&&(modeKey==='C'||modeKey==='B'&&['ArrowUp','ArrowDown'].includes(k))
-}
 function readerKey(k){
  const r=reading
  if(r.failed||r.panel){
@@ -166,13 +217,12 @@ function readerKey(k){
   r.control=Math.max(0,Math.min(r.failed?2:controls().length-1,r.control+delta))
   return r.failed?renderPage():showPanel()
  }
- if(k==='Escape')return modeKey==='A'?detail():changeMode('A')
+ if(k==='Escape')return detail()
  if(k==='Enter'){
-  r.control=modeKey==='C'?4:modeKey==='A'?1:0
+  r.control=modeKey==='A'?1:0
   return showPanel()
  }
- if(canRepeatPan(k))return pan(k)
- if(k==='ArrowLeft'||k==='ArrowRight')return advance(k==='ArrowLeft'?-1:1)
- if(k==='ArrowUp'||k==='ArrowDown')return changeMode('B')
+ if(scrollKey(k))return pan(k)
+ advance(k==='ArrowLeft'||k==='ArrowUp'?-1:1)
 }
 window.addEventListener('resize',()=>{if(view==='reader'&&!reading.failed)positionPage()})
