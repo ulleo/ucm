@@ -15,6 +15,7 @@ const paths = {
   search: 'M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0zM15.5 15.5 21 21',
   close: 'm6 6 12 12M6 18 18 6',
   previous: 'm15 6-6 6 6 6',
+  restore: 'M3 4v6h6M3 10a9 9 0 1 1 2 8M12 7v5l3 2',
   next: 'm9 6 6 6-6 6',
 }
 defineProps<{ name: keyof typeof paths }>()

@@ -7,6 +7,7 @@ export interface Paths {
   ehviewer_database: string
   kavita_library: string
   translations: string
+  disable_webp?: boolean
 }
 
 export interface NetworkSettings {

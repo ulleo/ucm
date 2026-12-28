@@ -4,7 +4,7 @@ import FetchTagsButton from './FetchTagsButton.vue'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ disabled: boolean; noTarget?: boolean; noDownload?: boolean }>()
-defineEmits<{ verify: []; open: []; restore: [] }>()
+defineEmits<{ verify: []; open: []; restore: []; webp: []; restoreWebp: [] }>()
 const expanded = ref(false)
 const tools = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
@@ -33,15 +33,23 @@ watch(() => props.disabled, () => { expanded.value = false })
 <template>
   <div ref="tools" class="relative" @keydown.esc="show(false)">
     <button ref="trigger" :disabled="disabled" aria-controls="library-tools" :aria-expanded="expanded"
-            title="从 CBZ 恢复、深度校验、补全标签、只读打开" class="hover:bg-slate-100 aria-expanded:bg-slate-100"
+            title="从 CBZ 恢复、WebP 转换与还原、深度校验、补全标签、只读打开" class="hover:bg-slate-100 aria-expanded:bg-slate-100"
             @click="show(!expanded)">
       更多工具 <UiIcon name="down" class="size-3.5" />
     </button>
     <div v-show="expanded" id="library-tools" role="group" aria-label="更多工具"
-         class="absolute top-full right-0 z-30 mt-2 w-60 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
+         class="absolute top-full right-0 z-30 mt-2 max-h-[calc(100dvh-5rem)] w-60 overflow-auto rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
          @click.capture="show(false)">
       <button :disabled="disabled || noTarget" @click="$emit('restore')">
         <UiIcon name="library" /><span>从 CBZ 恢复<span class="mt-0.5 block text-xs font-normal text-slate-500">{{ noTarget ? '请先在设置中选择目标目录' : '扫描目标书库，补录工作库记录' }}</span></span>
+      </button>
+      <button :disabled="disabled || noTarget" @click="$emit('webp')"
+              :title="noTarget ? '请先在设置中选择目标目录' : '盘点已登记的 CBZ，可先试转再确认替换'">
+        <UiIcon name="box" />转换为 WebP
+      </button>
+      <button :disabled="disabled || noTarget" aria-haspopup="dialog" @click="$emit('restoreWebp')"
+              :title="noTarget ? '请先在设置中选择目标目录' : '选择 .cbz.bak 备份，还原单本 CBZ 和工作库登记'">
+        <UiIcon name="restore" />还原 WebP 转换备份
       </button>
       <hr class="my-1 border-slate-100">
       <button :disabled="disabled || noDownload" aria-haspopup="dialog"

@@ -487,10 +487,11 @@ test('单本重打失败刷新详情和列表，保留未提交修改，重试�
   expect(value(view, '备注').element.value).toBe('未提交')
 
   vi.mocked(library.packManga).mockResolvedValueOnce({
-    path: book.packed_path, pages: 2, skipped: ['旧件清理失败'],
+    path: book.packed_path, pages: 2, skipped: ['第 2 页 02.gif 已保留原图：动画超限', '旧件清理失败'],
   })
   await click(view, '重新打包')
   expect(view.get('aside').text()).toContain('已打包')
+  expect(view.get('aside').text()).toContain('第 2 页 02.gif 已保留原图：动画超限')
   expect(view.get('aside').text()).toContain('旧件清理失败')
   expect(view.get('aside').text()).not.toContain('旧件归属冲突')
   expect(value(view, '整理状态').element.value).toBe('packed')

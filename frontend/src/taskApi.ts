@@ -9,6 +9,15 @@ export interface SourceCandidate {
 }
 
 export interface TaskResult {
+  webp?: {
+    before_bytes: number
+    after_bytes: number
+    backup_bytes: number
+    backup_dir: string
+    elapsed_ms: number
+    retained_pages: number
+    stopped: boolean
+  }
   source_id?: string
   source_name?: string
   preview_warnings?: number
