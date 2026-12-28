@@ -245,7 +245,7 @@ function resume(b){
  const p=latest(b), l=b.chapters
  const first=l.findIndex(c=>c.ok)
  if(first<0)return {note:'未入库，暂不可读',i:-1}
- if(!p)return {note:b.series?'从'+l[first].label+'开始':'从第 1 页开始',i:first}
+ if(!p)return {i:first}
  const next=l.findIndex((c,k)=>k>p.i&&c.ok), current=l[p.i]
  if(p.end&&p.i===l.length-1)return {note:'已读完 · 从头开始',i:first}
  if((!current.ok||p.end)&&next>=0)return {note:'从'+l[next].label+'开始',i:next}
@@ -253,6 +253,7 @@ function resume(b){
  return {note:p.end?'等待更新 · 回到末页':(b.series?current.label+' · ':'')+'第 '+p.n+' 页',i:p.i,n:p.n,offset:p.offset}
 }
 function actions(b,d){
+ if(!latest(b))return '<button class="primary" data-act="first" '+(b.ok?'':'disabled')+'>'+icon('book')+(b.ok?'开始阅读':'未入库，暂不可读')+'</button>'
  return '<div class="actions"><button class="primary secondary" data-act="first" '+(b.ok?'':'disabled')+'>从头阅读</button>'+
  '<button class="primary resume" data-act="resume" '+(d.i<0?'disabled':'')+'>'+icon('book')+'<span>继续阅读<small>'+d.note+'</small></span></button></div>'
 }
