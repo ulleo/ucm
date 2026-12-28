@@ -168,6 +168,8 @@
 
 ### 阅读回归验证
 
+[阅读窗口](../frontend/src/ReaderWindow.vue)将按钮上的回车交给原生按钮处理，拦截长按的重复事件。其他位置的回车仍切换全屏。坏页时可用键盘选择重试或跳过。
+
 | 核对行为 | 测试入口 |
 | --- | --- |
 | 单本与系列封面、只读库跨目录首本、多系列归属和旧库空章号 | [详情与目录树](../frontend/src/browse.test.ts)、[连读章序](../internal/library/reader_series_test.go) |

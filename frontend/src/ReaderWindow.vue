@@ -48,6 +48,10 @@ async function adjacent(direction: -1 | 1) {
 
 async function keydown(event: KeyboardEvent) {
   if ((event.key !== 'Escape' && event.key !== 'Enter') || event.defaultPrevented || !plainReaderKey(event)) return
+  if (event.key === 'Enter' && event.target instanceof HTMLButtonElement) {
+    if (event.repeat) event.preventDefault()
+    return
+  }
   if (event.key === 'Enter' && !book.value) return
   event.preventDefault()
   if (event.repeat) return
