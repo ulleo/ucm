@@ -81,6 +81,24 @@ test('待整理目录只为勾选的作品追加作者，刷新目录和列表�
   expect(view.text()).not.toContain('已更新 1 本漫画的资料')
 })
 
+test('部分勾选时可直接全选或清除，全选按目录顺序提交且不受树筛选影响', async () => {
+  await open()
+  await view.get('[aria-label="搜索目录树"]').setValue('秋')
+  await view.get('button[title="待整理"]').trigger('click')
+  expect(button('清除选择').element.disabled).toBe(true)
+  await view.get('[aria-label="选择秋"]').setValue(true)
+  expect(button('清除选择').element.disabled).toBe(false)
+  await click('全选')
+  expect(button('全选').element.disabled).toBe(true)
+  expect(view.text()).toContain('已选 3 本')
+  await click('跳到批量操作')
+  expect(document.activeElement).toBe(view.get('footer[aria-label="批量操作"]').element)
+  await click(action)
+  await view.get('dialog[open] [aria-label="语言"]').setValue('中文')
+  await click('应用到 3 本')
+  expect(invoke).toHaveBeenCalledWith(batch, ['local:1', 'local:2', 'ehv:3'], expect.anything())
+})
+
 test('待整理全选后取消再勾选按操作顺序提交，刷新后可清除选择', async () => {
   await open()
   await view.get('button[title="待整理"]').trigger('click')
