@@ -1,6 +1,12 @@
 # AGENTS.md
 
-项目用于整理本地图片目录、ZIP 和 EhViewer 下载的漫画，编辑元数据、标签和系列，向 Kavita 书库写入 CBZ。界面和项目文档以中文为主。AI 对话和分类建议暂缓。
+项目用于整理和阅读本地图片目录、ZIP 和 EhViewer 下载的漫画，编辑元数据、标签和系列，向 Kavita 书库写入 CBZ。界面和项目文档以中文为主。AI 对话和分类建议暂缓。
+
+## 决策与文档同步
+
+- 需求或实现决策确定、变更时，及时在对应项目文档记录结论、原因和适用边界，替换已失效的说明。将待讨论的设想与已实现行为分开。
+- 在同一项改动中同步更新受影响的文档。用户操作、默认值和限制写入 [README](README.md)，实现流程、代码入口和验证方法写入[开发速查](docs/development.md)，领域规则与关键取舍写入[领域文档](docs/agents/domain.md)。
+- 交付前对照实际差异、界面文案和测试核对文档，确认相关说明一致、链接有效。
 
 ## 安装与验证
 
@@ -19,9 +25,9 @@ go vet ./...
 
 ## 代码入口
 
-查已实现的扫描、标签、整理、系列、打包与恢复行为时，先看[开发速查](docs/development.md)。各节列出写入条件、例外和对应测试。
+查已实现的扫描、标签、整理、系列、阅读、打包与恢复行为时，先看[开发速查](docs/development.md)。各节列出写入条件、例外和对应测试。
 
-- `main.go` 注册 Wails 服务和任务事件。服务包路径与 `frontend/src/bridge.ts` 的绑定名称必须一致。Vue 入口是 `frontend/src/App.vue`。
+- `main.go` 注册 Wails 服务和任务事件。服务包路径与 `frontend/src/bridge.ts` 的绑定名称必须一致。`frontend/src/main.ts` 挂载主窗口 `App.vue` 或独立阅读窗口 `ReaderWindow.vue`，`reader.go` 管理阅读会话和按页取图。
 - `internal/library/` 负责工作库、扫描、编辑、分组、标签、系列和打包流程。`internal/cbz/` 生成目标路径和 ComicInfo，核验已有包。`internal/safepath/` 保护路径边界。
 - `internal/tasks/` 管理后台任务，`frontend/src/tasks.ts` 接收事件和快照。
 - [工作库验收测试](acceptance/workflow_test.go)使用隔离的合成数据验证导入、整理、打包与备份恢复。设置 `EHV_TEST_LAUNCH=1` 后还会验证应用启动和重开。

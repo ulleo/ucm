@@ -1,6 +1,6 @@
 # ucm 开发速查
 
-本文记录桌面版已实现的行为，以 [`281a870`](https://github.com/ulleo/ucm/tree/281a8700a98142ebcac6b98c5689c06de0931326) 为基准，补充了[本地来源 #33](https://github.com/ulleo/ucm/issues/33) 的实现。操作步骤和构建命令见 [README](../README.md)，数据保护约定见 [AGENTS.md](../AGENTS.md)。
+本文随桌面版实现更新，列出处理流程、写入条件和回归测试。操作步骤和构建命令见 [README](../README.md)，关键决策见[领域文档](agents/domain.md)，数据保护约定见 [AGENTS.md](../AGENTS.md)。
 
 | 要查的问题 | 阅读入口 |
 | --- | --- |
@@ -54,6 +54,8 @@
 入口验证见[首次添加与复扫](../frontend/src/LocalSources.test.ts)、[工作库设置](../frontend/src/Settings.test.ts)、[恢复与目标切换](../frontend/src/TargetScan.test.ts)和[任务与切库草稿](../frontend/src/tasks.test.ts)。
 
 ### 本地来源首扫和复扫
+
+需求背景见[本地来源 #33](https://github.com/ulleo/ucm/issues/33)。
 
 1. [来源设置](../internal/library/local_sources.go)按来源 ID 保存根目录和规则。[扫描](../internal/local/scan.go)默认每层图片一本、每个含图 ZIP 一本。导入前可合并目录图片，ZIP 仍单列。已导入作品不能改为合并或拆分。单本忽略按相对路径和图片内容生效，目录忽略跳过整棵子树。
 2. [预览](../frontend/src/LocalScan.vue)可修正资料。自动识别优先取[原件 XML](../internal/local/metadata.go)，缺项参考规则和原件名称。确认导入新书时生成 `local:<UUID>`，不沿用外来编号，不分组或加入系列。已有作品仅在勾选「重用资料规则」时重新应用，保留手改字段和单本标签排除记录。
@@ -134,18 +136,34 @@
 - [系列目录](../internal/library/series.go) 由成员实际分组决定，只有空系列使用 `series.target_folder`。一本漫画可加入多个系列，打包按 `manga_series.sort_order, series_id` 取第一条。界面按章序展示不改变该选择。
 - [系列详情](../frontend/src/SeriesPanel.vue)按全系列章序取首本封面。只读工作库用[目录树](../internal/library/tree.go)的 `cover_gid` 定位首本，包含其他目录和待整理成员。树中只传编号，打开详情才[读取封面](../internal/library/cover.go)。
 - [成员关系](../internal/library/series_members.go) 按作品和系列保存。单章 `1`、范围 `2-3` 均存为 `chapter` 字符串。特典标志 `manga.is_special` 属于作品，编号 `4` 输出为 `SP04`。退出最后一个系列才自动清除此标志。
-- [界面改章](../frontend/src/series.ts) 只提交作品编号和章节，不改变排序。章节实际变化、增删成员关系、系列改名会让相关的已入库作品待重打。仅改排序时，打包选中的系列发生变化才回退。移出成员或删除系列会保留作品和原 CBZ。
+- [界面改章](../frontend/src/series.ts)只提交作品编号和章节，保留 `manga_series.sort_order`。章号参与详情展示和连读排序。章节实际变化、增删成员关系、系列改名会让相关的已入库作品待重打。仅改排序时，打包选中的系列发生变化才回退。移出成员或删除系列会保留作品和原 CBZ。
 
 验证见 [自动整理与移动](../internal/library/organize_test.go)、[预览失效与同名候选](../internal/library/detect_test.go)、[系列成员变更](../internal/library/series_test.go) 和 [界面章序与草稿](../frontend/src/series.test.ts)。
 
 ## 浏览漫画
 
-- 单本与系列详情共用[封面按钮](../frontend/src/MangaCover.vue)，点击缩略图或占位图时传入 GID 和所在系列编号。系列封面打开全系列首本。[阅读顺序](../internal/library/reader_series.go)按系列详情的完整章序读取，未指定系列时沿用打包的首条归属。见[系列顺序测试](../internal/library/reader_series_test.go)。
-- [桌面窗口](../reader.go)只在点击封面时记录系列顺序。跨册时校验会话和方向，按需打开相邻一本，成功后才释放原书。[窗口组件](../frontend/src/ReaderWindow.vue)订阅换书事件后读取当前会话，处理原生全屏和关闭。
-- [单页阅读组件](../frontend/src/MangaReader.vue)换书时重置为第 1 页，保留工具栏的隐藏状态和横划手势状态，防止触控板的滚动惯性跳过首页。当前页加载后最多预读相邻两页。
-- 左右两侧单击翻页，中间单击或按空格切换工具栏。页码和进度条分别记住位置，工具栏随进度条收起，只有常显的页码会保留。拖动进度条只预览页码，松开后才加载。
-- [OpenBook](../internal/library/reader.go)与封面共享来源定位和 CBZ 归属校验，释放数据库快照后再建[页索引](../internal/local/reader.go)。原件按打包范围和自然序枚举当前文件，未逐页比对导入时的指纹。CBZ 保留包内顺序。整本只选一个来源，单页损坏不拼接其他版本。
-- 页码从 1 开始。桌面端通过 Wails 内置资源处理器按会话编号和页码返回长边不超过 3840 像素的 JPEG。换书、关窗或切换工作库后旧地址失效。验证见[读取](../internal/library/reader_test.go)、[资源访问](../reader_test.go)、[窗口](../frontend/src/ReaderWindow.test.ts)和[翻页](../frontend/src/MangaReader.test.ts)测试。
+操作见[独立窗口浏览漫画](../README.md#独立窗口浏览漫画)。关于选书、来源和章序的取舍见[阅读与整理](agents/domain.md#阅读与整理)。
+
+### 打开与跨章
+
+1. 单本与系列详情共用[封面按钮](../frontend/src/MangaCover.vue)。[目录树](../frontend/src/tree.ts)保留用户选中的系列编号，点击封面或占位图时将它和 GID 传给 `OpenReader`。系列封面取全系列首本，即使只读库的当前分支只显示部分成员。
+2. [ReadingOrder](../internal/library/reader_series.go)在打开时记录全系列的 GID 和书名。未指定系列时采用打包的首条归属。指定的归属失效或旧库缺少系列表时按单本阅读。[章序比较](../internal/library/chapters.go)将旧库的空字符串和 `NULL` 都视为未编号。
+3. [桌面窗口](../reader.go)复用同一窗口。[前端入口](../frontend/src/main.ts)根据 `?reader` 加载[窗口组件](../frontend/src/ReaderWindow.vue)，先订阅 `ucm:reader-changed` 再调用 `CurrentBook`。跨章时 `Adjacent` 校验当前会话和方向，只打开相邻一本。成功后释放原书，失败时保留原页供重试。重新点封面或切库会使未完成的换章请求失效。
+
+### 按页读取
+
+- [OpenBook](../internal/library/reader.go)与[封面](../internal/library/cover.go)共享来源定位和 CBZ 归属校验。释放数据库快照后再建[页索引](../internal/local/reader.go)。目录与 ZIP 按原件范围和自然序枚举当前图片，CBZ 保留包内顺序。浏览不逐页比对导入指纹，单页损坏不切换来源。
+- [页面请求](../frontend/src/reader.ts)通过 Wails 内置资源处理器读取 `GET /reader-pages/{会话编号}/{页码}`。页码从 1 开始，前端无需传文件路径。仅接受当前会话和有效页码，返回长边不超过 3840 像素的 JPEG。换书、关窗或切库后旧地址失效。
+- [单页阅读组件](../frontend/src/MangaReader.vue)在当前页加载成功后预读相邻页，拖动进度条只预览页码，松手才跳页。换章回到第 1 页，保留工具栏的隐藏状态，并阻止按键重复和触控板惯性跳过首页。页码常显、页码位置和进度条位置保存在 `localStorage`，存储不可用时仍可在当前窗口调整。
+
+### 阅读回归验证
+
+| 核对行为 | 测试入口 |
+| --- | --- |
+| 单本与系列封面、只读库跨目录首本、多系列归属和旧库空章号 | [详情与目录树](../frontend/src/browse.test.ts)、[连读章序](../internal/library/reader_series_test.go) |
+| 目录边界、ZIP 与 CBZ 页序、按需校验、坏页保留位置和文件归属 | [页索引](../internal/local/reader_test.go)、[来源选择](../internal/library/reader_test.go) |
+| 过期地址、换章失败、切库和重复打开 | [会话与资源](../reader_test.go)、[窗口事件](../frontend/src/ReaderWindow.test.ts) |
+| 两侧单击、横划、跨章首页、跳页、工具栏显隐和四种位置组合 | [翻页与阅读设置](../frontend/src/MangaReader.test.ts) |
 
 ## 打包和恢复
 
@@ -190,7 +208,7 @@
 
 写入、回滚和清理都要保护[当前与历史来源](../internal/library/sources.go)，包括 EhViewer 下载源和本地来源。通过[路径检查](../internal/safepath/)解析物理路径和别名，防止目标与来源相同或互相包含。测试仅用隔离的合成数据。
 
-**服务调用**　[桌面入口](../main.go) 注册 `library.Service` 和 `library.Dialogs`，名称与 [Wails 绑定](../frontend/src/bridge.ts) 一致。前端从[作品操作](../frontend/src/library.ts)和[后台任务](../frontend/src/taskApi.ts)调用对应方法。
+**服务调用**　[桌面入口](../main.go) 注册 `library.Service`、`library.Dialogs` 和 `main.Reader`，名称与 [Wails 绑定](../frontend/src/bridge.ts) 一致。前端从[作品操作](../frontend/src/library.ts)、[后台任务](../frontend/src/taskApi.ts)和[阅读窗口](../frontend/src/reader.ts)调用对应方法。
 
 **事务与进度**　[前台写入](../internal/library/write.go)与[后台任务](../internal/library/tasks.go)共用写锁。任务期间其他写入和切库请求会被拒绝，浏览通过 `readSnapshot` 读取已提交数据。扫描整批提交，批量整理、网络刷新和打包逐本提交。前端[接收任务事件](../frontend/src/tasks.ts)，按任务编号和序号过滤过期消息，静默 5 秒后补查快照。正常退出等待写入完成，重开可恢复最近一次未读结果。
 
