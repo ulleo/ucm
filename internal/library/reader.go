@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/ulleo/ucm/internal/local"
+	"github.com/ulleo/ucm/internal/pagecodec"
 )
 
 // Book pins the page order and a single edition for one reading session.
@@ -47,9 +48,9 @@ func OpenBook(s *Service, gid string) (*Book, error) {
 	return nil, errors.New("找不到可浏览的图片，请检查漫画原件或上次打包的 CBZ。")
 }
 
-// Page returns a display JPEG for a one-based page number. Bound memory
+// Page returns a display image for a one-based page number. Bound memory
 // across covers, rapid page turns and speculative adjacent-page requests.
-func (b *Book) Page(ctx context.Context, number int) ([]byte, error) {
+func (b *Book) Page(ctx context.Context, number int, play bool) (*pagecodec.Display, error) {
 	if number < 1 || number > b.Total {
 		return nil, errors.New("页码超出范围")
 	}
@@ -75,8 +76,8 @@ func (b *Book) Page(ctx context.Context, number int) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	result := pageJPEG(data, 3840, 92)
-	if len(result) == 0 {
+	result := pagecodec.Preview(data, 3840, 92, play)
+	if result == nil {
 		return nil, errors.New("图片损坏、过大或格式不受支持")
 	}
 	return result, nil

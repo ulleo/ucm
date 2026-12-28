@@ -20,10 +20,18 @@ type pngFrame struct {
 	pixels  []byte
 }
 
-func (m *metadata) convertPNG(data []byte, w, h int) ([]byte, error) {
+type pngFile struct {
+	frames       []pngFrame
+	palette      []byte
+	count, plays int
+}
+
+// For previews (m == nil), count and check all frames but only collect the
+// first. Reading the original does not require WebP-compatible metadata or timing.
+func readPNG(data []byte, w, h int, m *metadata) (*pngFile, error) {
 	var frames []pngFrame
 	var palette []byte
-	var count, plays, seq int
+	var count, plays, seq, seen int
 	var idat, ended, nonSRGB bool
 	be := binary.BigEndian
 	for b := data[8:]; len(b) > 0; {
@@ -35,7 +43,15 @@ func (m *metadata) convertPNG(data []byte, w, h int) ([]byte, error) {
 			return nil, errors.New("PNG 数据校验失败")
 		}
 		p := b[8 : n+8]
-		switch string(b[4:8]) {
+		name := string(b[4:8])
+		if m == nil {
+			switch name {
+			case "eXIf", "iCCP", "gAMA", "cHRM", "cICP":
+				b = b[12+n:]
+				continue
+			}
+		}
+		switch name {
 		case "eXIf":
 			if err := m.tiff(p, false); err != nil {
 				return nil, err
@@ -81,11 +97,16 @@ func (m *metadata) convertPNG(data []byte, w, h int) ([]byte, error) {
 				return nil, errFrames
 			}
 			count, plays = int(be.Uint32(p)), int(be.Uint32(p[4:]))
-			if err := checkAnimation(w, h, count, plays); err != nil {
-				return nil, err
+			if count == 0 {
+				return nil, errFrames
+			}
+			if m != nil {
+				if err := checkAnimation(w, h, count, plays); err != nil {
+					return nil, err
+				}
 			}
 		case "fcTL":
-			if len(frames) >= count || n != 26 || int(be.Uint32(p)) != seq || p[24] > 2 || p[25] > 1 {
+			if seen >= count || n != 26 || int(be.Uint32(p)) != seq || p[24] > 2 || p[25] > 1 {
 				return nil, errFrames
 			}
 			seq++
@@ -95,11 +116,15 @@ func (m *metadata) convertPNG(data []byte, w, h int) ([]byte, error) {
 			if r.Empty() || !r.In(canvas) || (!idat && r != canvas) {
 				return nil, errFrames
 			}
+			seen++
+			if m == nil && seen > 1 {
+				break
+			}
 			num, den := int(be.Uint16(p[20:]))*1000, int(be.Uint16(p[22:]))
 			if den == 0 {
 				den = 100
 			}
-			if num%den != 0 {
+			if m != nil && num%den != 0 {
 				return nil, errors.New("WebP 无法精确表示此动画帧时长")
 			}
 			blend := draw.Src
@@ -110,9 +135,9 @@ func (m *metadata) convertPNG(data []byte, w, h int) ([]byte, error) {
 		case "IDAT":
 			idat = true
 			// IDAT is a separate poster if the first fcTL has not arrived.
-			if len(frames) == 1 {
+			if seen == 1 {
 				frames[0].pixels = append(frames[0].pixels, p...)
-			} else if len(frames) > 1 {
+			} else if seen > 1 {
 				return nil, errFrames
 			}
 		case "fdAT":
@@ -120,6 +145,9 @@ func (m *metadata) convertPNG(data []byte, w, h int) ([]byte, error) {
 				return nil, errFrames
 			}
 			seq++
+			if m == nil && seen > 1 {
+				break
+			}
 			f := &frames[len(frames)-1]
 			f.pixels = append(f.pixels, p[4:]...)
 		case "IEND":
@@ -130,25 +158,33 @@ func (m *metadata) convertPNG(data []byte, w, h int) ([]byte, error) {
 		}
 		b = b[12+n:]
 	}
-	if !ended || !idat || len(frames) != count {
+	if !ended || !idat || seen != count {
 		return nil, errFrames
 	}
 	if nonSRGB && len(m.icc) == 0 {
 		return nil, errColor
 	}
-	if count == 0 {
+	return &pngFile{frames, palette, count, plays}, nil
+}
+
+func (m *metadata) convertPNG(data []byte, w, h int) ([]byte, error) {
+	p, err := readPNG(data, w, h, m)
+	if err != nil {
+		return nil, err
+	}
+	if p.count == 0 {
 		img, err := png.Decode(bytes.NewReader(data))
 		if err != nil {
 			return nil, err
 		}
 		return m.encode(img, true)
 	}
-	a, err := m.animation(w, h, count, plays)
+	a, err := m.animation(w, h, p.count, p.plays)
 	if err != nil {
 		return nil, err
 	}
-	for _, f := range frames {
-		img, err := f.decode(data, palette)
+	for _, f := range p.frames {
+		img, err := f.decode(data, p.palette)
 		if err != nil {
 			return nil, err
 		}

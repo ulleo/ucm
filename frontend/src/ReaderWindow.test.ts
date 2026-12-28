@@ -2,6 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import ReaderWindow from './ReaderWindow.vue'
 import { openReader, type Reading } from './reader'
+import { readerAssets } from './test/readerAssets'
 
 const { invoke, events, native } = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -18,8 +19,10 @@ vi.mock('@wailsio/runtime', () => ({
     return () => events.delete(name)
   } },
 }))
+afterEach(() => vi.unstubAllGlobals())
 enableAutoUnmount(afterEach)
 beforeEach(() => {
+  readerAssets()
   vi.clearAllMocks()
   invoke.mockReset()
 })
