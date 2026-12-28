@@ -68,9 +68,14 @@ func reconcile(tx *sql.Tx, p Paths, available bool, conflicts map[string]bool, m
 	}
 
 	var lib *cbz.Library
+	var hasTriggers bool
 	if available {
 		lib, err = cbz.NewLibrary(tx, p.Kavita, p.Download, p.Export)
 		if err != nil {
+			return err
+		}
+		// A legacy trigger may register a later book while we process an earlier one.
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='trigger')").Scan(&hasTriggers); err != nil {
 			return err
 		}
 	}
@@ -107,7 +112,9 @@ func reconcile(tx *sql.Tx, p Paths, available bool, conflicts map[string]bool, m
 			continue
 		}
 		book := cbz.Book{GID: r.gid, Status: r.status}
-		if lib != nil {
+		// An empty path fails verification before any metadata is needed.
+		// Keep the review so a packed row without a path still becomes stale.
+		if lib != nil && (r.archive != "" || hasTriggers) {
 			book, err = cbz.Load(tx, r.gid)
 			if err != nil {
 				return err

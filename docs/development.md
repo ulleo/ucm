@@ -82,7 +82,7 @@
 
 **哪些记录会消失？** 离线扫描和深度校验的 [`reconcile`](../internal/library/reconcile.go) 跳过本地漫画。原先登记了来源路径、现确认该路径不存在，且当前没有登记包或同一书库中的登记包也确认缺失，才清理作品及其标签、系列关联。空来源路径不算丢源。书库不可访问或登记书库不同都不能证明旧包已丢失。
 
-**哪些书会核验 CBZ？** 清理判断之后，`reconcile` 只核验 `packed` 和 `organized`。即使留有路径，`pending` 和 `error` 也会跳过这一步。接回原件另行比对内容，离线扫描也可能读完整个包。
+**哪些书会核验 CBZ？** 清理判断之后，`reconcile` 只核验 `packed` 和 `organized`。没有登记路径时省去读取标签、系列和生成 XML 的步骤，异常的 `packed` 仍会回退。旧库触发器可能在核对前一本时改动后一本的路径，有触发器且书库可用时仍逐本重读。即使留有路径，`pending` 和 `error` 也会跳过核验。接回原件另行比对内容，离线扫描也可能读完整个包。
 
 验证见 [下载源扫描与清理](../internal/library/scan_test.go)、[目标书库复扫和冲突保护](../internal/library/target_scan_test.go) 和 [目标扫描界面](../frontend/src/TargetScan.test.ts)。
 
