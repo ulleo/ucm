@@ -5,6 +5,7 @@
 ## 领域规则与验证入口
 
 - **工作库**是保存整理记录的 SQLite 数据库，按 `gid` 关联原件和目标 CBZ。可配置一个 EhViewer 下载源和多个本地来源，均可留空。导入时先备份原库，从备份恢复到新文件，核对路径对应关系后只升级副本。见 [工作库测试](../../internal/library/setup_test.go) 和 [导入与恢复验收](../../acceptance/workflow_test.go)。
+- **标签关联**按作品查询，按关联 ID 读取。ComicInfo 的 `Tags` 按命名空间首次出现的顺序分组，组内保留读取顺序。只在新建工作库或导入副本时建立查询索引，保留旧库的重复关联和手动标记。见[标签输出测试](../../internal/cbz/book_test.go)和[工作库和后台任务](../development.md#工作库和后台任务)。
 - **下载源**是 EhViewer 的只读目录，文件夹开头的数字转换为 `ehv:<数字>`。有导出库时读取其中的元数据，缺少导出库时仍可从文件夹名建档。离线扫描、深度校验和网络补全跳过本地漫画。打包只收录作品目录顶层非隐藏普通文件，含附件，已有的 `ComicInfo.xml` 由系统重新生成。见 `internal/library/scan_test.go` 和 `internal/library/protection_test.go`。
 - **分组和系列**决定目标目录。未分组或 `_unknown` 的漫画不能打包。系列目录以现有成员为准，空系列使用保存的目录。跨目录系列可保留，不参与自动匹配。同目录有多个候选时必须选择具体系列或改名新建。普通章节、章节范围和特典（SP）分别处理。改章会影响显示和连读顺序，保留成员关系中的 `sort_order`。见 `internal/library/series_test.go` 和 `internal/cbz/book_test.go`。
 - **状态**包括待整理（`pending`）、已整理（`organized`）、已入库（`packed`）和有错误（`error`）。待重打使用 `organized` 并保留旧路径。仅打包成功或扫描核验通过能授予已入库状态。见 `internal/library/edit_test.go` 和 `internal/library/scan_test.go`。
