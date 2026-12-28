@@ -65,6 +65,7 @@ func TestPackLocalImagesInReadingOrder(t *testing.T) {
 	for _, kind := range []string{"zip", "merge", "dir"} {
 		t.Run(kind, func(t *testing.T) {
 			s, src := newLocalSource(t, local.Rule{Path: "四季", Merge: kind == "merge"})
+			legacyPacking(t, s)
 			pages := []oldEntry{{"10.jpg", "十", zip.Deflate}, {"2.jpg", "二", zip.Store}, {"说明.txt", "附件", zip.Store}, {"__MACOSX/2.jpg", "残留", zip.Store}, {"ComicInfo.xml", "<ComicInfo><Gid>ehv:42</Gid></ComicInfo>", zip.Store}, {".cover.jpg", "隐藏", zip.Store}}
 			want := []oldEntry{{"2.jpg", "二", zip.Store}, {"10.jpg", "十", zip.Store}}
 			if kind != "dir" {
@@ -144,6 +145,7 @@ func TestLocalTargetRecoveryAndRemovalUseProjectedPages(t *testing.T) {
 
 func TestLocalReplacementRequiresConfirmationAndNewPack(t *testing.T) {
 	s, src := newLocalSource(t)
+	legacyPacking(t, s)
 	localPage(t, src.Root, "四季", "原版")
 	gid := groupedLocalBook(t, s, src, "四季")
 	r, err := s.Pack(gid)
@@ -199,6 +201,7 @@ func TestLocalReplacementRequiresConfirmationAndNewPack(t *testing.T) {
 
 func TestLocalBatchReplacementKeepsEachPackedBook(t *testing.T) {
 	s, src := newLocalSource(t)
+	legacyPacking(t, s)
 	localPage(t, src.Root, "春", "春原版")
 	localPage(t, src.Root, "夏", "夏原版")
 	applyLocal(t, s, src, localPreview(t, s, src), library.LocalChoice{Path: "春", Action: "import"}, library.LocalChoice{Path: "夏", Action: "import"})
@@ -264,6 +267,7 @@ func TestLocalBatchReplacementKeepsEachPackedBook(t *testing.T) {
 
 func TestLocalImportAtOccupiedPathPreservesRegisteredBook(t *testing.T) {
 	s, src := newLocalSource(t)
+	legacyPacking(t, s)
 	localPage(t, src.Root, "原件", "旧作")
 	gid := groupedLocalBook(t, s, src, "原件")
 	packed, err := s.Pack(gid)
@@ -318,6 +322,7 @@ func TestLocalReattachByImagesAfterArchiveOnlyRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	recovered := emptyTargetLibrary(t, s.Settings().Kavita)
+	legacyPacking(t, recovered)
 	if got := targetScan(t, recovered); got.New != 1 {
 		t.Fatal(got)
 	}
@@ -358,6 +363,7 @@ func TestLocalDetachedReplacementMustReconnectBeforeRepack(t *testing.T) {
 	for _, detach := range []string{"移除来源", "同址另建新书"} {
 		t.Run(detach, func(t *testing.T) {
 			s, src := newLocalSource(t)
+			legacyPacking(t, s)
 			localPage(t, src.Root, "书", "原版")
 			gid := groupedLocalBook(t, s, src, "书")
 			packed, err := s.Pack(gid)

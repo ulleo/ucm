@@ -50,5 +50,12 @@ func Fingerprints(z *zip.Reader) (hash, payload string, err error) {
 		content.AddDigest("", digest)
 		files.AddDigest(entry.Name, digest)
 	}
-	return content.Fingerprint(), files.Fingerprint(), nil
+	proof, err := cbz.CheckOrigin(z, files.Fingerprint())
+	if err != nil {
+		return "", "", err
+	}
+	if proof.Source != "" {
+		return proof.Source, proof.Payload, nil
+	}
+	return content.Fingerprint(), proof.Payload, nil
 }

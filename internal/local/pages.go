@@ -155,22 +155,23 @@ func (s *scanner) fingerprint(item *Item, pages []file) error {
 			name = fmt.Sprintf("%04d%s", i+1, path.Ext(name))
 		}
 		page.Reset()
-		var dest io.Writer = page
-		if s.out != nil {
-			w, err := s.out.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
-			if err != nil {
+		read := func(src io.Reader, size uint64) error {
+			if s.out == nil {
+				_, err := io.Copy(page, src)
 				return err
 			}
-			dest = io.MultiWriter(dest, w)
+			return s.out(name, size, io.TeeReader(src, page))
 		}
 		if p.entry != nil {
-			if err := cbz.CopyVerifiedEntry(dest, p.entry); err != nil {
+			if err := cbz.ReadVerifiedEntry(p.entry, func(src io.Reader) error {
+				return read(src, p.entry.UncompressedSize64)
+			}); err != nil {
 				return err
 			}
 			page.Sum(digest[:0])
 		} else {
 			var err error
-			digest, err = s.readImage(p.name, page, dest)
+			digest, err = s.readImage(p.name, page, read)
 			if err != nil {
 				return err
 			}

@@ -17,6 +17,7 @@ type Paths struct {
 	Download     string  `json:"ehviewer_download" yaml:"ehviewer_download"`
 	Export       string  `json:"ehviewer_database" yaml:"ehviewer_database"`
 	Kavita       string  `json:"kavita_library" yaml:"kavita_library"`
+	DisableWebP  bool    `json:"disable_webp" yaml:"disable_webp,omitempty"`
 }
 
 type Setup struct {
@@ -66,6 +67,10 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 			return nil, err
 		}
 	}
+	// Opening or importing another catalog must preserve desktop preferences.
+	if req.Mode != "save" && saved.Database != "" {
+		p.DisableWebP = saved.DisableWebP
+	}
 	var expected os.FileInfo
 	switch req.Mode {
 	case "create":
@@ -83,7 +88,7 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 		}
 	case "open":
 		if saved.Database == p.Database {
-			if p == (Paths{Database: p.Database}) {
+			if p == (Paths{Database: p.Database, DisableWebP: p.DisableWebP}) {
 				p = saved
 			}
 			p.Network, p.CookieFile = saved.Network, saved.CookieFile

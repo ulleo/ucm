@@ -15,6 +15,7 @@ import (
 func packedRemoval(t *testing.T) (*library.Service, library.Paths, string, string) {
 	t.Helper()
 	s, p := packSetup(t)
+	legacyPacking(t, s)
 	if _, err := s.Pack("ehv:42"); err != nil {
 		t.Fatal(err)
 	}

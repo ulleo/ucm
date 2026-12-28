@@ -140,6 +140,7 @@ func importLegacy(t *testing.T, s *library.Service, root string) {
 	check(t, err)
 	req.Paths.Database = filepath.Join(root, "work.db")
 	req.Paths.Kavita = filepath.Join(root, "work-library")
+	req.Paths.DisableWebP = true // 与旧版归档逐字节对照。
 	imported, err := s.Configure(req)
 	check(t, err)
 	if !imported.Writable || imported.Stats != page.Stats || imported.Stats.Packed != 6 {

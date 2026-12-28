@@ -132,8 +132,12 @@ func recheckPack(db *packSession, p Paths, gid string) error {
 type packJob struct {
 	publication
 	payload      cbz.Payload
+	webp         bool
+	number       int
 	local        *localInput
 	digest       string
+	source       string
+	previous     string
 	book         cbz.Book
 	requirePages bool
 	result       PackResult
@@ -189,8 +193,17 @@ func (disk packStorage) plan(db *packSession, p Paths, book cbz.Book) (*packJob,
 	if err != nil {
 		return nil, err
 	}
+	var previous string
+	if old.info != nil || target.info != nil {
+		previous, err = archivePayload(db, book.GID)
+		if err != nil {
+			return nil, err
+		}
+	}
 	return &packJob{
+		previous:     previous,
 		local:        input,
+		webp:         !p.DisableWebP,
 		publication:  publication{packStorage: disk.defaults(), old: old, target: target, originalRoot: root, targetRoot: lib.Root()},
 		book:         book,
 		requirePages: book.PackedPath != "" && root != lib.Root() && old.info == nil && target.info == nil,
@@ -350,8 +363,8 @@ func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err erro
 			return nil, fmt.Errorf("打包期间旧 CBZ 已变化，请核对后重试")
 		}
 	}
-	if j.local != nil {
-		if err := j.verifyLocalOutput(); err != nil {
+	if j.local != nil || j.source != "" || j.previous != "" {
+		if err := j.verifyOutput(tx); err != nil {
 			return nil, err
 		}
 	}
