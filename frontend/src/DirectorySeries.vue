@@ -69,11 +69,13 @@ async function submit() {
       <button class="primary" :disabled="!target || !gids.length" @click="submit">确认加入</button>
     </template>
     <template v-else>
-      <input v-model.trim="name" aria-label="系列名称" placeholder="系列名称" class="w-full rounded-lg border border-slate-300 px-3 py-2">
-      <input v-model="description" aria-label="系列描述" placeholder="描述（可选）" class="w-full rounded-lg border border-slate-300 px-3 py-2">
-      <p class="mr-auto text-xs text-slate-600">{{ gids.length ? '将加入所选漫画' : '将创建空系列' }}</p>
-      <button class="secondary" @click="reset">取消</button>
-      <button class="primary" :disabled="!name" @click="submit">确认创建</button>
+      <input v-model.trim="name" aria-label="系列名称" placeholder="系列名称" class="min-w-0 grow basis-32 rounded-lg border border-slate-300 bg-white px-3 py-2">
+      <input v-model="description" aria-label="系列描述" placeholder="描述（可选）" class="min-w-0 grow basis-32 rounded-lg border border-slate-300 bg-white px-3 py-2">
+      <div class="flex w-full flex-wrap items-center gap-2">
+        <p class="mr-auto text-xs text-slate-600">{{ gids.length ? '将加入所选漫画' : '将创建空系列' }}</p>
+        <button class="secondary" @click="reset">取消</button>
+        <button class="primary" :disabled="!name" @click="submit">确认创建</button>
+      </div>
     </template>
     <p v-if="error" role="alert" class="w-full text-rose-800">{{ error }}</p>
   </fieldset>

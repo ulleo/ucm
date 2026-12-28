@@ -215,16 +215,10 @@ onUnmounted(endDrag)
   <SeriesPanel v-else-if="selected?.series_id" :key="selected.series_id" :node="selected" :id="selected.series_id"
                :roots="roots ?? []" @select="showManga" />
   <section v-else :key="selected?.name"
-           class="min-w-0 flex-1 overflow-auto rounded-xl border border-slate-200 bg-white p-4 wrap-anywhere">
-    <p v-if="tagNotice" role="status" class="mb-2 text-sm text-teal-800">{{ tagNotice }}</p>
-    <template v-if="selected">
-      <h2 class="flex items-start gap-2 text-lg font-semibold">
-        <span class="mt-1 shrink-0 rounded-md bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800">目录</span>
-        <span class="wrap-anywhere">{{ selected.name === '_unknown' ? '未分组' : selected.name }}</span>
-      </h2>
-      <DirectoryPanel :node="selected" :apply-tags="applyTags" @open-tags="tagNotice = ''" />
-    </template>
-    <div v-else class="flex min-h-full flex-col items-center justify-center gap-2 text-center text-sm text-slate-600">
+           class="@container flex min-w-0 flex-1 flex-col overflow-auto rounded-xl border border-slate-200 bg-white text-sm wrap-anywhere">
+    <p v-if="tagNotice" role="status" class="shrink-0 bg-teal-50 px-4 py-2 text-teal-900">{{ tagNotice }}</p>
+    <DirectoryPanel v-if="selected" :node="selected" :apply-tags="applyTags" @open-tags="tagNotice = ''" />
+    <div v-else class="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-slate-600">
       <UiIcon name="folder" class="mb-1 size-12 rounded-xl bg-teal-50 p-2.5 text-teal-700" />
       <h2 class="text-base font-semibold text-slate-800">从左侧选择目录、系列或漫画</h2>
       <p>{{ writable ? '选择目录可批量整理，选择漫画可编辑详情。' : '选择后可在这里查看详情。' }}</p>
