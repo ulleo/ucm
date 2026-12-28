@@ -208,6 +208,8 @@
 
 ## 工作库和后台任务
 
+[设置弹窗](../frontend/src/Settings.vue)的取消事件和页脚按钮共用返回逻辑。从切换页先退回当前工作库的设置草稿，首次选择或只读模式直接关闭。验证见[设置测试](../frontend/src/Settings.test.ts)。
+
 **工作库与书库**　SQLite 工作库以 `manga.gid` 关联来源、标签、系列和入库记录。目标书库存放 CBZ。[`archiveRoot`](../internal/library/archive_root.go) 优先取单本登记的书库根目录，再回退到工作库的初始书库。解析 `packed_path` 时要使用所属书库。
 
 [新建工作库](../internal/library/schema.go)和[升级导入副本](../internal/library/upgrade.go)时为 `tags(manga_gid)` 建立非唯一索引，避免扫描导入、详情和生成 ComicInfo 时按作品反复遍历所有标签。导入时参考 SQLite 查询计划复用可用索引，遇到同名对象就为新索引加序号。保留已有重复关联，读取仍按标签关联 ID 排序。直接打开或重开工作库不改表结构。验证见[新建与副本升级](../internal/library/setup_test.go)。

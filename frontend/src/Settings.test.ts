@@ -104,7 +104,7 @@ it('未设置翻译文件或路径已修改时禁止同步，保存设置也不�
   }
 })
 
-it('日常设置收起工作库操作，切换时默认打开已有库，返回后保留路径和网络草稿', async () => {
+it.each(['返回设置', 'Esc'])('切换时默认打开已有库，通过 %s 返回保留路径和网络草稿', async action => {
   currentNetwork.mockResolvedValue({ cookie: 'sample', proxy: '', delay: 1 })
   const panel = mount(Settings, { props: { writable: true } })
   await flushPromises()
@@ -130,7 +130,8 @@ it('日常设置收起工作库操作，切换时默认打开已有库，返回�
   await paths.get('summary').trigger('click')
   expect(input('下载源').element.value).toBe('')
   await input('下载源').setValue('/sample/other')
-  await button('返回设置').trigger('click')
+  if (action === 'Esc') await panel.get('dialog').trigger('cancel')
+  else await button('返回设置').trigger('click')
   expect(panel.emitted('cancel')).toBeUndefined()
   expect(saved).not.toHaveBeenCalled()
   expect(currentPaths).toHaveBeenCalledTimes(1)
