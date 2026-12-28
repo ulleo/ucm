@@ -65,6 +65,90 @@ test('从全库统计筛选后回到第一页，搜索无结果时仍可清除�
   expect(wrapper.text()).toContain('另一册')
 })
 
+function listScroller(view: VueWrapper) {
+  return view.get('table').element.parentElement!
+}
+
+test('从目录树返回同一页时保留列表位置，改按标签查找则从首条开始', async () => {
+  vi.mocked(library.loadTree).mockResolvedValue([{ name: '春', status: a.status, children: [{ gid: a.gid, name: a.title, status: a.status }] }])
+  vi.mocked(library.getDetail).mockResolvedValue(detail)
+  vi.mocked(library.searchByTag).mockResolvedValue(page)
+  const view = mount(LibraryBrowser, { props: { initial: page } })
+  await click(view, '四季')
+  listScroller(view).scrollTop = 260
+  await click(view, '在树中定位')
+  expect(view.find('[aria-label="漫画列表"]').exists()).toBe(false)
+  await click(view, '漫画列表')
+  expect(listScroller(view).scrollTop).toBe(260)
+  await click(view, '在树中定位')
+  await view.get('button[aria-label="查找 artist:alpha"]').trigger('click')
+  await flushPromises()
+  expect(listScroller(view).scrollTop).toBe(0)
+  view.unmount()
+})
+
+test('同页更换条件成功后从首条开始，刷新和失败保留原滚动位置', async () => {
+  const api = vi.mocked(library.searchManga).mockResolvedValue(page)
+  vi.mocked(library.searchSource).mockResolvedValue(page)
+  const view = mount(LibraryBrowser, { props: { initial: page } })
+  const list = () => listScroller(view)
+  list().scrollTop = 220
+  await view.vm.refresh()
+  expect(list().scrollTop).toBe(220)
+  api.mockRejectedValueOnce(new Error('读取失败'))
+  await click(view, '已整理')
+  expect(list().scrollTop).toBe(220)
+  await click(view, '已整理')
+  expect(list().scrollTop).toBe(0)
+  list().scrollTop = 140
+  await view.get('[aria-label="搜索标题"]').setValue('四季')
+  await view.get('form').trigger('submit')
+  await flushPromises()
+  expect(list().scrollTop).toBe(0)
+  list().scrollTop = 120
+  await view.get('[aria-label="漫画来源"]').setValue('local')
+  await flushPromises()
+  expect(list().scrollTop).toBe(0)
+  list().scrollTop = 110
+  await click(view, '清除筛选')
+  expect(list().scrollTop).toBe(0)
+  view.unmount()
+})
+
+test.each(['清除筛选', '下一页'])('移除来源刷新失败保留原页，点「%s」从全库第一页开始', async action => {
+  const view = mount(LibraryBrowser, { props: { initial: page } })
+  const api = vi.mocked(library.searchManga).mockResolvedValue(page)
+  await view.vm.refreshSources([{ id: 'disk', name: '移动硬盘', root: '/漫画', disabled: false, rules: [], ignored: [] }])
+  vi.mocked(library.searchSource).mockImplementation(async number => ({ ...page, page: number, page_size: 1, total: 3 }))
+  await view.get('[aria-label="漫画来源"]').setValue('disk')
+  await flushPromises()
+  await click(view, '下一页')
+  expect(view.get('footer').text()).toContain('2 / 3')
+  const list = () => listScroller(view)
+  list().scrollTop = 180
+  const pending = deferred<void>()
+  api.mockImplementationOnce(async () => {
+    await pending.promise
+    throw new Error('读取失败')
+  })
+  const refresh = view.vm.refreshSources([])
+  await flushPromises()
+  expect(api).toHaveBeenLastCalledWith(1, '', '')
+  expect(list().scrollTop).toBe(180)
+  pending.resolve()
+  await refresh
+  expect(list().scrollTop).toBe(180)
+  expect(view.get<HTMLSelectElement>('[aria-label="漫画来源"]').element.value).toBe('')
+  expect(view.get('footer').text()).toContain('筛选结果')
+  expect(view.get('footer').text()).toContain('2 / 3')
+  expect(view.text()).toContain('清除筛选')
+  await click(view, action)
+  expect(api).toHaveBeenLastCalledWith(1, '', '')
+  expect(view.get('footer').text()).toContain('共 2 本')
+  expect(list().scrollTop).toBe(0)
+  view.unmount()
+})
+
 test('状态筛选或清除失败时，页脚和选中状态仍对应上次成功返回的列表', async () => {
   const api = vi.mocked(library.searchManga)
   const first = deferred<library.Page>()
@@ -365,6 +449,15 @@ test('列表内可改查语言、Cosplayer 和其他标签，查询失败时不�
   }
   expect(view.get('[role="alert"]').text()).toContain('无法读取整理库')
   expect(view.find('[aria-label="漫画列表"]').exists()).toBe(false)
+  vi.mocked(library.loadTree).mockResolvedValue(folders)
+  await click(view, '目录树')
+  expect(view.find('[role="alert"]').exists()).toBe(false)
+  await click(view, '漫画列表')
+  await click(view, '重试')
+  expect(exact).toHaveBeenCalledTimes(4)
+  expect(exact).toHaveBeenLastCalledWith(1, { namespace: 'character', name: tags[2].name }, '')
+  expect(view.find('[role="alert"]').exists()).toBe(false)
+  expect(view.get('[aria-label="漫画列表"]').text()).toContain('四季')
   await click(view, '清除筛选')
   expect(view.get('[aria-label="漫画列表"]').text()).toContain('四季')
   view.unmount()
