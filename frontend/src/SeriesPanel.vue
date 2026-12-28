@@ -84,7 +84,8 @@ const cover = computed(() => {
 <template>
   <section aria-label="系列详情" class="@container flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-sm wrap-anywhere">
     <header class="flex max-h-[50%] shrink-0 items-start gap-3 overflow-auto border-b border-slate-200 px-4 py-3">
-      <MangaCover v-if="cover" :book="cover" :name="node.name" :series-id="id" @reader-error="readerError = $event" />
+      <MangaCover v-if="cover" :book="cover" :name="node.name" :series-id="id" @reader-error="readerError = $event"
+                  :aria-describedby="!writable ? 'series-reading' : undefined" />
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="flex min-w-0 flex-1 basis-36 items-start gap-2 text-lg font-semibold">
@@ -108,9 +109,10 @@ const cover = computed(() => {
             {{ series.cross_folder ? '跨目录' : series.target_folder || '未分组' }}
           </span>
           <span class="text-slate-500">#{{ id }}</span>
-          <span class="border-l border-slate-200 pl-3">共 {{ members.length }} 本</span>
+          <span class="border-l border-slate-200 pl-3">{{ writable ? '共' : '本目录' }} {{ members.length }} 本</span>
           <span v-if="packed" class="text-emerald-800">{{ packed }} 本已入库</span>
         </div>
+        <p v-if="!writable && cover" id="series-reading" class="mt-2 text-xs text-teal-800">点封面从全系列第一本开始阅读</p>
         <p v-if="series?.description" class="mt-2 whitespace-pre-wrap text-slate-600">{{ series.description }}</p>
         <p v-if="readerError" role="alert" class="mt-1 text-xs text-rose-800">{{ readerError }}</p>
       </div>

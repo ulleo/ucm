@@ -775,7 +775,7 @@ test('只读系列取全系列首本封面，不把其他目录的书加入当�
   vi.mocked(getSeries).mockClear()
   vi.mocked(library.loadTree).mockResolvedValue([{ name: '社团', status: 'organized', children: [
     { name: '合集', series_id: 43, status: 'organized', cover_gid: a.gid,
-      children: [{ name: 'Ch.2 冬', gid: b.gid, status: 'organized' }] },
+      children: [{ name: 'Ch.2 冬', gid: b.gid, status: 'packed' }] },
     { name: '番外', series_id: 44, status: '', cover_gid: 'local:3' },
   ] }])
   const view = mount(LibraryBrowser, { props: { initial: page } })
@@ -785,6 +785,9 @@ test('只读系列取全系列首本封面，不把其他目录的书加入当�
   await click(view, '合集')
   expect(cover).toHaveBeenCalledExactlyOnceWith(a.gid)
   const panel = view.get('[aria-label="系列详情"]')
+  expect(panel.text()).toContain('本目录 1 本')
+  expect(panel.text()).toContain('1 本已入库')
+  expect(panel.text()).toContain('点封面从全系列第一本开始阅读')
   await click(view, '暂无封面')
   expect(open).toHaveBeenCalledExactlyOnceWith(a.gid, 43)
   expect(panel.get('[role="alert"]').text()).toBe('无法打开首本')
@@ -794,6 +797,7 @@ test('只读系列取全系列首本封面，不把其他目录的书加入当�
   expect(panel.find('[role="alert"]').exists()).toBe(false)
   await click(view, '番外')
   expect(cover).toHaveBeenLastCalledWith('local:3')
+  expect(view.get('[aria-label="系列详情"]').text()).toContain('本目录 0 本')
   expect(view.get('[aria-label="系列详情"]').text()).toContain('本目录下没有系列成员')
   await click(view, '暂无封面')
   expect(open).toHaveBeenLastCalledWith('local:3', 44)
