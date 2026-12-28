@@ -157,6 +157,39 @@ func TestTargetScanRejectsEveryConflictingCandidateBeforePackAll(t *testing.T) {
 	}
 }
 
+func TestTargetScanFindsDuplicateGIDAfterBadDescription(t *testing.T) {
+	good := oldEntry{"ComicInfo.xml", currentXML, zip.Store}
+	broken := oldEntry{"COMICINFO.XML", "<broken", zip.Store}
+	page := oldEntry{"1.jpg", "page", zip.Store}
+	for _, tc := range []struct {
+		name          string
+		first, second oldEntry
+	}{
+		{"坏描述在前", broken, good},
+		{"坏描述在后", good, broken},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			s := emptyTargetLibrary(t, root)
+			writeLegacy(t, filepath.Join(root, ordinary), good, page)
+			other := filepath.Join(root, "其他", "Book.cbz")
+			writeLegacy(t, other, tc.first, tc.second, page)
+			got := targetScan(t, s)
+			warnings := strings.Join(got.Warnings, " ")
+			if got.Review != 2 || got.New != 0 || got.Verified != 0 ||
+				!strings.Contains(warnings, "格式不正确") || !strings.Contains(warnings, "ehv:42 对应多份 CBZ") {
+				t.Fatal(got)
+			}
+			if err := os.Rename(other, other+".bak"); err != nil {
+				t.Fatal(err)
+			}
+			if got := targetScan(t, s); got.New != 1 || got.Verified != 1 || got.Review != 0 {
+				t.Fatal(got)
+			}
+		})
+	}
+}
+
 func TestTargetScanFollowsOnlyProvenMoves(t *testing.T) {
 	for _, mode := range []string{"packed", "recovered", "edited", "regrouped", "changed", "copy", "unproven", "deep"} {
 		t.Run(mode, func(t *testing.T) {
