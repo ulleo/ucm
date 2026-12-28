@@ -73,6 +73,23 @@ it('主窗口传漫画编号与可选系列，重用窗口时忽略上一本的�
   expect(events.size).toBe(0)
 })
 
+it('阅读设置和坏页操作保留按钮的回车激活，长按不会重复触发', async () => {
+  invoke.mockResolvedValueOnce(book)
+  const view = mount(ReaderWindow, { attachTo: document.body })
+  await flushPromises()
+  await view.get('img').trigger('error')
+  for (const label of ['阅读设置', '重试', '跳过此页']) {
+    const button = view.findAll('button').find(b => b.text() === label)!.element
+    button.focus()
+    const enter = (repeat: boolean) => button.dispatchEvent(new KeyboardEvent('keydown', {
+      key: 'Enter', bubbles: true, cancelable: true, repeat,
+    }))
+    expect(enter(false)).toBe(true)
+    expect(enter(true)).toBe(false)
+  }
+  expect(native.ToggleFullscreen).not.toHaveBeenCalled()
+})
+
 it('回车切换原生全屏，焦点停在全屏按钮时不重复点击，忽略长按和组合键', async () => {
   invoke.mockResolvedValueOnce(book)
   const view = mount(ReaderWindow, { attachTo: document.body })
@@ -82,13 +99,15 @@ it('回车切换原生全屏，焦点停在全屏按钮时不重复点击，忽�
   const enter = (options: KeyboardEventInit = {}) => fullscreen.dispatchEvent(new KeyboardEvent('keydown', {
     key: 'Enter', bubbles: true, cancelable: true, ...options,
   }))
-  expect(enter()).toBe(false)
+  expect(enter()).toBe(true)
+  expect(native.ToggleFullscreen).not.toHaveBeenCalled()
+  fullscreen.click()
   expect(enter({ repeat: true })).toBe(false)
   enter({ metaKey: true })
   enter({ isComposing: true })
   expect(native.ToggleFullscreen).toHaveBeenCalledOnce()
   events.get('common:WindowFullscreen')!()
-  enter()
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
   await flushPromises()
   expect(native.ToggleFullscreen).toHaveBeenCalledTimes(2)
   expect(native.Close).not.toHaveBeenCalled()
