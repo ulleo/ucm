@@ -66,7 +66,7 @@ func TestRemovalAndReplacementRemainIndependent(t *testing.T) {
 	for _, mode := range []string{"首次单本", "已带编号", "手工移走", "旧版有源"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
-			p := library.Paths{Database: filepath.Join(root, "旧工作库.db"), Kavita: filepath.Join(root, "书库"), Download: filepath.Join(root, "旧下载")}
+			p := library.Paths{DisableWebP: true, Database: filepath.Join(root, "旧工作库.db"), Kavita: filepath.Join(root, "书库"), Download: filepath.Join(root, "旧下载")}
 			next := filepath.Join(root, "新下载")
 			for path, content := range map[string]string{
 				filepath.Join(p.Download, "42-旧版"): "旧页",

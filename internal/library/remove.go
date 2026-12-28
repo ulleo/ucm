@@ -104,13 +104,13 @@ func inspectRemoval(tx *sql.Tx, p Paths, gid string) (*removalPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	digest, payloadErr := cbz.PayloadFingerprint(z)
-	if prior != "" && prior != digest {
+	proof, payloadErr := cbz.PayloadContents(z)
+	if prior != "" && prior != proof.Payload {
 		return nil, fmt.Errorf("无法确认登记包归属，请核对 %s。%w", path, errors.Join(errPayloadChanged, payloadErr))
 	}
 	r := Removal{GID: gid, Title: cmp.Or(d.FinalTitle, d.Title, "未命名"), Root: root, Path: path}
 	plan := &removalPlan{Removal: r, archive: a, source: d.SourcePath}
-	plan.sourceDigest, plan.Warning = removalRisk(tx, lib, d, digest, payloadErr)
+	plan.sourceDigest, plan.Warning = removalRisk(tx, lib, d, proof, payloadErr)
 	hash := sha256.New()
 	if _, err := io.Copy(hash, f); err != nil {
 		return nil, err
@@ -121,11 +121,11 @@ func inspectRemoval(tx *sql.Tx, p Paths, gid string) (*removalPlan, error) {
 
 // A valid archive and a readable directory say nothing about whether all
 // pages, attachments and saved metadata can be recreated from this source.
-func removalRisk(tx *sql.Tx, lib *cbz.Library, d *Detail, packed string, payloadErr error) (string, string) {
+func removalRisk(tx *sql.Tx, lib *cbz.Library, d *Detail, packed cbz.Contents, payloadErr error) (string, string) {
 	if d.SourcePath == "" {
 		return "", "未登记原件位置。"
 	}
-	var digest string
+	var digest, source string
 	var err error
 	if strings.HasPrefix(d.GID, "local:") {
 		input, loadErr := localOriginal(tx, d.GID)
@@ -133,7 +133,7 @@ func removalRisk(tx *sql.Tx, lib *cbz.Library, d *Detail, packed string, payload
 			return "", fmt.Sprintf("无法核对原件（%v）。", loadErr)
 		}
 		item, readErr := local.Stream(input.src, input.record, nil)
-		digest, err = item.Payload, readErr
+		digest, source, err = item.Payload, item.Hash, readErr
 		if err == nil && item.Pages == 0 {
 			return "", "找不到原件，来源可能已离线。"
 		}
@@ -142,6 +142,7 @@ func removalRisk(tx *sql.Tx, lib *cbz.Library, d *Detail, packed string, payload
 		}
 	} else {
 		digest, err = sourceFingerprint(d.SourcePath)
+		source = digest
 	}
 	if os.IsNotExist(err) {
 		return "", "找不到原件，下载盘可能已离线。"
@@ -152,11 +153,14 @@ func removalRisk(tx *sql.Tx, lib *cbz.Library, d *Detail, packed string, payload
 	if payloadErr != nil {
 		return digest, fmt.Sprintf("无法核对包内内容（%v）。", payloadErr)
 	}
-	if packed != digest {
+	if (packed.Source != "" && packed.Source != source) || (packed.Source == "" && packed.Actual != digest) {
 		return digest, "原件与包内图片或附件的名称、顺序或内容不一致。"
 	}
 	if book, err := cbz.Load(tx, d.GID); err != nil || lib.VerifyMetadata(book) != nil {
 		return digest, "当前整理信息与旧包无法核对一致。"
+	}
+	if packed.Actual != digest {
+		return digest, "原件指纹相符，但转换后的页名或内容不同，移除后可能无法原样恢复 CBZ。"
 	}
 	return digest, ""
 }

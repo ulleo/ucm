@@ -44,6 +44,7 @@ func editPack(t *testing.T, s *library.Service, query string, args ...any) {
 
 func TestPackDownloadAndReopen(t *testing.T) {
 	s, p := packSetup(t)
+	legacyPacking(t, s)
 	r, err := s.Pack("ehv:42")
 	if err != nil || r.Rebuild || r.Path != "Artist/Book.cbz" || r.Pages != 3 || len(r.Skipped) != 2 {
 		t.Fatalf("单本打包 %v %v", r, err)
@@ -336,6 +337,7 @@ func TestPackSortsMixedDecimalWidths(t *testing.T) {
 		}
 	}
 	s, p := packSetup(t)
+	legacyPacking(t, s)
 	editPack(t, s, "UPDATE manga SET source_path=?", src)
 	r, err := s.Pack("ehv:42")
 	if err != nil {

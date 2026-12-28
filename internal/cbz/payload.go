@@ -68,15 +68,20 @@ func (p *Payload) Fingerprint() string {
 // PayloadFingerprint checks every page and attachment while reading its bytes.
 // The caller is responsible for checking ComicInfo and ownership separately.
 func PayloadFingerprint(z *zip.Reader) (string, error) {
+	proof, err := PayloadContents(z)
+	return proof.Payload, err
+}
+
+func PayloadContents(z *zip.Reader) (Contents, error) {
 	var p Payload
 	image, err := verifyPayload(z, &p)
 	if err != nil {
-		return "", err
+		return Contents{}, err
 	}
 	if !image {
-		return "", errors.New("CBZ 中没有图片")
+		return Contents{}, errors.New("CBZ 中没有图片")
 	}
-	return p.Fingerprint(), nil
+	return CheckOrigin(z, p.Fingerprint())
 }
 
 // Legacy archives may contain directories. Only regular files contribute to

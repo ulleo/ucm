@@ -1,8 +1,8 @@
 package local
 
 import (
-	"archive/zip"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -15,7 +15,7 @@ import (
 type scanner struct {
 	root        *os.Root
 	selected    bool
-	out         *zip.Writer
+	out         PageWriter
 	index       *Pages
 	rules       RuleIndex
 	progress    scanProgress
@@ -171,10 +171,13 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 	return childImages || images, nil
 }
 
+// PageWriter consumes the complete original under its projected archive name.
+type PageWriter func(name string, size uint64, src io.Reader) error
+
 // Stream reads just one accepted original, using the same projection as the
 // preview. With a nil output it checks the current pages for removal review.
 // An empty result means the original was missing before copying any pages.
-func Stream(src Source, rec Record, out *zip.Writer) (Item, error) {
+func Stream(src Source, rec Record, out PageWriter) (Item, error) {
 	s := scanner{out: out}
 	return s.stream(src, rec)
 }

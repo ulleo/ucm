@@ -34,14 +34,14 @@ func (b Book) MatchesPath(path string) bool {
 // VerifiedFingerprint retains evidence for later checks while reading the
 // same stream used for CRC verification.
 func (l *Library) VerifiedFingerprint(b Book) (string, error) {
-	var payload Payload
+	var payload string
 	if err := l.verify(b, true, &payload); err != nil {
 		return "", err
 	}
-	return payload.Fingerprint(), nil
+	return payload, nil
 }
 
-func (l *Library) verify(b Book, checkPages bool, payload *Payload) error {
+func (l *Library) verify(b Book, checkPages bool, payload *string) error {
 	missing := errors.New("CBZ 不存在")
 	if b.PackedPath == "" {
 		return missing
@@ -95,7 +95,14 @@ func (l *Library) verify(b Book, checkPages bool, payload *Payload) error {
 	if !checkPages {
 		return nil
 	}
-	_, err = verifyPayload(&z.Reader, payload)
+	var p Payload
+	if _, err = verifyPayload(&z.Reader, &p); err != nil {
+		return err
+	}
+	proof, err := CheckOrigin(&z.Reader, p.Fingerprint())
+	if payload != nil {
+		*payload = proof.Payload
+	}
 	return err
 }
 
@@ -103,6 +110,15 @@ func (l *Library) verify(b Book, checkPages bool, payload *Payload) error {
 // archive/zip treats a zero CRC as unspecified in ZIPs without a
 // data descriptor, including Python's output.
 func CopyVerifiedEntry(dst io.Writer, entry *zip.File) error {
+	return ReadVerifiedEntry(entry, func(r io.Reader) error {
+		_, err := io.Copy(dst, r)
+		return err
+	})
+}
+
+// ReadVerifiedEntry streams a ZIP entry to a page consumer. A successful
+// consumer must read the entire entry, including the CRC check at EOF.
+func ReadVerifiedEntry(entry *zip.File, read func(io.Reader) error) error {
 	r, err := entry.Open()
 	if err != nil {
 		return fmt.Errorf("无法打开 CBZ 条目 %s：%w", entry.Name, err)
@@ -110,12 +126,12 @@ func CopyVerifiedEntry(dst io.Writer, entry *zip.File) error {
 	defer r.Close()
 	if entry.CRC32 == 0 {
 		h := crc32.NewIEEE()
-		_, err = io.Copy(io.MultiWriter(dst, h), r)
+		err = read(io.TeeReader(r, h))
 		if err == nil && h.Sum32() != 0 {
 			err = zip.ErrChecksum
 		}
 	} else {
-		_, err = io.Copy(dst, r)
+		err = read(r)
 	}
 	if errors.Is(err, zip.ErrChecksum) {
 		return fmt.Errorf("CBZ 条目 %s 的 CRC 校验失败：%w", entry.Name, err)

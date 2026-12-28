@@ -199,6 +199,7 @@ func TestLocalPreviewUsesComicInfoWithPerFieldFallback(t *testing.T) {
 
 func TestLocalZipIgnoresDotComponentsWithoutAcceptingUnsafePaths(t *testing.T) {
 	s, src := newLocalSource(t)
+	legacyPacking(t, s)
 	const rel = "卷.zip"
 	file := filepath.Join(src.Root, rel)
 	const xml = "<ComicInfo><Title>四季</Title></ComicInfo>"

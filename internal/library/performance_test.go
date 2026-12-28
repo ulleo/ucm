@@ -121,7 +121,7 @@ func benchmarkLibrary(b testing.TB, download string, size int) *Service {
 	b.Helper()
 	root := b.TempDir()
 	s := NewDesktop(nil, filepath.Join(root, "desktop.yaml"))
-	p := Paths{Database: filepath.Join(root, "work.db"), Download: download, Kavita: filepath.Join(root, "books")}
+	p := Paths{DisableWebP: true, Database: filepath.Join(root, "work.db"), Download: download, Kavita: filepath.Join(root, "books")}
 	if _, err := s.Configure(Setup{Mode: "create", Paths: p}); err != nil {
 		b.Fatal(err)
 	}

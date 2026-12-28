@@ -5,10 +5,12 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 
 	"github.com/ulleo/ucm/internal/cbz"
+	"github.com/ulleo/ucm/internal/local"
 )
 
 func (j *packJob) writeArchive(out io.Writer, prior archivePath) error {
@@ -27,7 +29,10 @@ func (j *packJob) writeArchive(out io.Writer, prior archivePath) error {
 		return errors.New("源目录没有可打包的文件，且没有可重建的 CBZ 内容")
 	}
 	if j.digest == "" {
-		j.digest = j.payload.Fingerprint()
+		j.digest, err = cbz.SetOrigin(z, j.source, j.payload.Fingerprint(), j.book.ComicInfo)
+		if err != nil {
+			return err
+		}
 	}
 	return z.Close()
 }
@@ -69,22 +74,27 @@ func (j *packJob) writePayload(z *zip.Writer, prior archivePath) error {
 		return err
 	}
 	defer source.Close()
+	var original cbz.Payload
 	for _, name := range files {
-		page, err := z.CreateHeader(&zip.FileHeader{Name: name, Method: zip.Store})
-		if err != nil {
-			return err
-		}
 		f, err := source.Open(name)
 		if err != nil {
 			return err
 		}
-		_, err = io.Copy(io.MultiWriter(page, j.payload.Entry(name)), f)
+		info, err := f.Stat()
+		if err == nil {
+			var src io.Reader = f
+			if j.webp {
+				src = io.TeeReader(src, original.Entry(name))
+			}
+			err = j.writePage(z, name, uint64(info.Size()), src)
+		}
 		f.Close()
 		if err != nil {
 			return err
 		}
 		result.Pages++
 	}
+	j.source = original.Fingerprint()
 	return nil
 }
 
@@ -118,7 +128,16 @@ func (j *packJob) rebuildArchive(z *zip.Writer, previous *zip.Reader) error {
 		}
 		j.result.Pages++
 	}
-	return nil
+	proof, err := cbz.CheckOrigin(previous, j.payload.Fingerprint())
+	if err != nil {
+		return err
+	}
+	if j.previous != "" && proof.Payload != j.previous {
+		return errPayloadChanged
+	}
+	j.source = proof.Source
+	j.digest, err = cbz.SetOrigin(z, j.source, proof.Actual, j.book.ComicInfo)
+	return err
 }
 
 func sourceFiles(path string, result *PackResult, meter *archiveMeter) ([]string, error) {
@@ -148,4 +167,60 @@ func sourceFiles(path string, result *PackResult, meter *archiveMeter) ([]string
 	}
 
 	return files, nil
+}
+
+// Validate the staged ZIP before publication, including the projected page
+// names. A matching GID alone never permits replacing someone else's pages.
+func (j *packJob) verifyOutput(db sqliteReader) error {
+	staged := archivePath{dest: filepath.Join(j.dir.Name(), j.tmp), info: j.prepared}
+	f, z, err := staged.openOwned(j.book.GID, false)
+	if err != nil {
+		return err
+	}
+	var hash, digest string
+	if j.local != nil {
+		hash, digest, err = local.Fingerprints(z)
+	} else {
+		digest, err = cbz.PayloadFingerprint(z)
+	}
+	f.Close()
+	if err != nil {
+		return err
+	}
+	if digest != j.digest {
+		return errors.New("CBZ 写入结果与预期页序或内容不一致。")
+	}
+	if j.local != nil && localImagesChanged(j.local.record, hash) {
+		return errors.New("旧 CBZ 与已确认的新版图片不一致，请接回新版原件后重打。")
+	}
+	prior := j.old
+	if prior.info == nil {
+		prior = j.target
+	}
+	if prior.info == nil {
+		return nil
+	}
+	previous, err := archivePayload(db, j.book.GID)
+	if err != nil {
+		return err
+	}
+	if j.previous != previous {
+		return errPayloadChanged
+	}
+	if j.result.Rebuild || (previous == "" && j.local == nil) {
+		return nil
+	}
+	f, z, err = prior.openArchive()
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	previous, err = cbz.PayloadFingerprint(z)
+	if err != nil {
+		return err
+	}
+	if previous != j.previous {
+		return errPayloadChanged
+	}
+	return nil
 }

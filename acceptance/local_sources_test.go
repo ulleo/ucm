@@ -66,6 +66,7 @@ func TestFourSeasonsAcrossSources(t *testing.T) {
 	req, err := s.Preview(filepath.Join(originals, "config.yaml"))
 	check(t, err)
 	req.Paths.Database, req.Paths.Kavita = filepath.Join(root, "work.db"), shelf
+	req.Paths.DisableWebP = true // 保留跨来源历史页名校验。
 	page, err := s.Configure(req)
 	check(t, err)
 	if !page.Writable || page.Total != 1 || page.Stats.Packed != 1 || !bytes.Equal(read(t, req.Paths.Database+".backup"), read(t, req.LegacyDatabase)) {

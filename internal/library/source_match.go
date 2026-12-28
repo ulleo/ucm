@@ -95,7 +95,7 @@ func registeredPayload(tx *sql.Tx, lib *cbz.Library, gid, path string) (string, 
 	if doc.IDs[0] != gid {
 		return "", errUnknownArchive
 	}
-	digest, err := cbz.PayloadFingerprint(z)
+	proof, err := cbz.PayloadContents(z)
 	if err != nil {
 		return "", err
 	}
@@ -103,10 +103,13 @@ func registeredPayload(tx *sql.Tx, lib *cbz.Library, gid, path string) (string, 
 	if err != nil {
 		return "", err
 	}
-	if prior != "" && prior != digest {
+	if prior != "" && prior != proof.Payload {
 		return "", errPayloadChanged
 	}
-	return digest, nil
+	if proof.Source != "" {
+		return proof.Source, nil
+	}
+	return proof.Actual, nil
 }
 
 func reconnectSource(tx *sql.Tx, lib *cbz.Library, folder scanFolder, path string, result *tasks.Result) error {

@@ -74,9 +74,6 @@ func reviewArchive(db cbz.Reader, lib *cbz.Library, book cbz.Book, registeredRoo
 }
 
 func verifyForPacking(db cbz.Reader, lib *cbz.Library, book cbz.Book) error {
-	if !strings.HasPrefix(book.GID, "local:") {
-		return lib.Verify(book)
-	}
 	previous, err := archivePayload(db, book.GID)
 	if err != nil {
 		return err
@@ -85,7 +82,7 @@ func verifyForPacking(db cbz.Reader, lib *cbz.Library, book cbz.Book) error {
 	if err != nil {
 		return err
 	}
-	if current != previous {
+	if current != previous && (previous != "" || strings.HasPrefix(book.GID, "local:")) {
 		return errPayloadChanged
 	}
 	return nil
