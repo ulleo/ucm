@@ -4,6 +4,7 @@
 
 | 要查的问题 | 阅读入口 |
 | --- | --- |
+| 独立阅读窗口如何选原件、翻页和换书？ | [浏览漫画](#浏览漫画) |
 | 为什么待整理的书会参与全库打包，已整理的书却可能无法打包？ | [状态和分组](#状态和分组) |
 | 首扫写什么，复扫覆盖什么，什么时候会清理记录？ | [扫描和建档](#扫描和建档) |
 | 标签从哪里来，哪些会被刷新，译名改动影响哪些书？ | [标签和编辑](#标签和编辑) |
@@ -136,6 +137,15 @@
 - [界面改章](../frontend/src/series.ts) 只提交作品编号和章节，不改变排序。章节实际变化、增删成员关系、系列改名会让相关的已入库作品待重打。仅改排序时，打包选中的系列发生变化才回退。移出成员或删除系列会保留作品和原 CBZ。
 
 验证见 [自动整理与移动](../internal/library/organize_test.go)、[预览失效与同名候选](../internal/library/detect_test.go)、[系列成员变更](../internal/library/series_test.go) 和 [界面章序与草稿](../frontend/src/series.test.ts)。
+
+## 浏览漫画
+
+- 单本与系列详情共用[封面按钮](../frontend/src/MangaCover.vue)，点击缩略图或占位图时传入 GID 和所在系列编号。系列封面打开全系列首本。[阅读顺序](../internal/library/reader_series.go)按系列详情的完整章序读取，未指定系列时沿用打包的首条归属。见[系列顺序测试](../internal/library/reader_series_test.go)。
+- [桌面窗口](../reader.go)只在点击封面时记录系列顺序。跨册时校验会话和方向，按需打开相邻一本，成功后才释放原书。[窗口组件](../frontend/src/ReaderWindow.vue)订阅换书事件后读取当前会话，处理原生全屏和关闭。
+- [单页阅读组件](../frontend/src/MangaReader.vue)换书时重置为第 1 页，保留工具栏的隐藏状态和横划手势状态，防止触控板的滚动惯性跳过首页。当前页加载后最多预读相邻两页。
+- 左右两侧单击翻页，中间单击或按空格切换工具栏。页码和进度条分别记住位置，工具栏随进度条收起，只有常显的页码会保留。拖动进度条只预览页码，松开后才加载。
+- [OpenBook](../internal/library/reader.go)与封面共享来源定位和 CBZ 归属校验，释放数据库快照后再建[页索引](../internal/local/reader.go)。原件按打包范围和自然序枚举当前文件，未逐页比对导入时的指纹。CBZ 保留包内顺序。整本只选一个来源，单页损坏不拼接其他版本。
+- 页码从 1 开始。桌面端通过 Wails 内置资源处理器按会话编号和页码返回长边不超过 3840 像素的 JPEG。换书、关窗或切换工作库后旧地址失效。验证见[读取](../internal/library/reader_test.go)、[资源访问](../reader_test.go)、[窗口](../frontend/src/ReaderWindow.test.ts)和[翻页](../frontend/src/MangaReader.test.ts)测试。
 
 ## 打包和恢复
 
