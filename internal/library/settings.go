@@ -14,6 +14,7 @@ import (
 )
 
 type profile struct {
+	WebPBackup    string   `yaml:"webp_backup,omitempty"`
 	ResolvedRoots bool     `yaml:"resolved_download_roots,omitempty"`
 	Downloads     []string `yaml:"protected_downloads,omitempty"`
 	Sources       []string `yaml:"protected_sources,omitempty"`
@@ -75,6 +76,7 @@ func (s *Service) savedPaths() (Paths, error) {
 		return Paths{}, errors.New("无法读取桌面设置，不能确认历史下载源。请保留当前文件并从备份恢复 desktop.yaml。")
 	}
 	s.restore(saved)
+	s.webPBackup = saved.WebPBackup
 	// Activation and scans persist all known sources here. The selected
 	// database is checked again in checkWorking. Reopening a different
 	// catalog must not require recovery of the previous SQLite file.
@@ -83,7 +85,7 @@ func (s *Service) savedPaths() (Paths, error) {
 
 func (s *Service) saveProfile(path string, p Paths) error {
 	data, err := yaml.Marshal(profile{
-		Desktop: true, Paths: p, Sources: slices.Sorted(maps.Keys(s.sources)),
+		Desktop: true, Paths: p, WebPBackup: s.webPBackup, Sources: slices.Sorted(maps.Keys(s.sources)),
 		ResolvedRoots: len(s.pendingRoots) == 0, Downloads: s.downloads,
 	})
 	if err != nil {

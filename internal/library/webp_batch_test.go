@@ -1,0 +1,484 @@
+package library_test
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/ulleo/ucm/internal/library"
+	"github.com/ulleo/ucm/internal/tasks"
+)
+
+func webPBooks(t *testing.T, titles ...string) (*library.Service, library.Paths) {
+	t.Helper()
+	root := t.TempDir()
+	p := library.Paths{Database: filepath.Join(root, "work.db"), Download: filepath.Join(root, "下载"), Kavita: filepath.Join(root, "书库"), DisableWebP: true}
+	s := scanLibrary(t, p)
+	for i, title := range titles {
+		id := string(rune('1' + i))
+		src := filepath.Join(p.Download, id+"-"+title)
+		if err := os.MkdirAll(src, 0700); err != nil {
+			t.Fatal(err)
+		}
+		for name, data := range map[string]string{"page.png": coverPNG(t, 12+i, 9), "notes.txt": "笔记"} {
+			if err := os.WriteFile(filepath.Join(src, name), []byte(data), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		editPack(t, s, "INSERT INTO manga(gid,title,source_path,target_folder,status,created_at,updated_at) VALUES(?,?,?,'画师','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)", "ehv:"+id, title, src)
+		if _, err := s.Pack("ehv:" + id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return s, p
+}
+
+func webPInventory(t *testing.T, s *library.Service) (string, library.WebPInventory) {
+	t.Helper()
+	progress := runScan(t, s, "webp_inventory", s.StartWebPInventory)
+	if progress.Status != "completed" {
+		t.Fatal(progress)
+	}
+	result, err := s.WebPInventoryResult(progress.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return progress.ID, result
+}
+
+func TestWebPInventoryChecksOriginalsAndConflicts(t *testing.T) {
+	s, p := webPBooks(t, "春", "夏", "秋", "冬")
+	if err := os.Rename(p.Download+"/2-夏", p.Download+"/离线"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.Download+"/3-秋/notes.txt", []byte("改版"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	priorCBZ(t, p.Kavita, "其他/同编号.cbz", "ehv:4")
+	priorCBZ(t, p.Kavita, "其他/未登记.cbz", "ehv:5")
+	_, inv := webPInventory(t, s)
+	if len(inv.Items) != 4 {
+		t.Fatal(inv)
+	}
+	for i, item := range inv.Items {
+		if i == 3 {
+			if item.Status != "error" || item.Problem == "" {
+				t.Fatal(item)
+			}
+			continue
+		}
+		if item.Status != "ready" || item.Backup != (i > 0) || item.Bytes != int64(len(readBytes(t, filepath.Join(p.Kavita, item.Path)))) {
+			t.Fatal(item)
+		}
+	}
+}
+
+func TestWebPTrialUsesSelectedArchiveWithoutPublishing(t *testing.T) {
+	s, p := webPBooks(t, "春", "夏")
+	if err := os.Rename(p.Download, p.Download+"离线"); err != nil {
+		t.Fatal(err)
+	}
+	id, inv := webPInventory(t, s)
+	path := filepath.Join(p.Kavita, inv.Items[1].Path)
+	before := readBytes(t, path)
+	prior, err := s.Detail("ehv:2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := runScan(t, s, "webp_trial", func() (string, error) { return s.StartWebPTrial(id, []string{"ehv:2"}) })
+	r := out.Result
+	if out.Status != "completed" || r == nil || r.Total != 1 || r.Success != 1 || r.WebP == nil || r.WebP.BeforeBytes != int64(len(before)) || r.WebP.AfterBytes <= 0 || r.WebP.BackupBytes != 0 || r.WebP.BackupDir != "" {
+		t.Fatal(out, r)
+	}
+	after, err := s.Detail("ehv:2")
+	if err != nil || prior.UpdatedAt != after.UpdatedAt || prior.PackedPath != after.PackedPath || after.Status != "packed" || !bytes.Equal(readBytes(t, path), before) {
+		t.Fatal(prior, after, err)
+	}
+	if files, err := os.ReadDir(filepath.Dir(path)); err != nil || len(files) != 2 {
+		t.Fatal(files, err)
+	}
+}
+
+func TestWebPConversionRechecksArchiveAndOriginalBeforePublishing(t *testing.T) {
+	s, p := webPBooks(t, "春", "夏", "秋")
+	id, inv := webPInventory(t, s)
+	spring := filepath.Join(p.Kavita, inv.Items[0].Path)
+	summer := filepath.Join(p.Kavita, inv.Items[1].Path)
+	autumn := filepath.Join(p.Kavita, inv.Items[2].Path)
+	// A ZIP comment changes only the container. Even a fully verified payload
+	// must no longer be eligible under the old confirmation.
+	archive := readBytes(t, spring)
+	archive[len(archive)-2] = 1
+	archive = append(archive, '!')
+	if err := os.WriteFile(spring, archive, 0600); err != nil {
+		t.Fatal(err)
+	}
+	prev := readBytes(t, summer)
+	if err := os.Rename(p.Download+"/2-夏", p.Download+"/离线"); err != nil {
+		t.Fatal(err)
+	}
+	conversion := runScan(t, s, "webp_convert", func() (string, error) { return s.StartWebPConversion(id, []string{"ehv:1", "ehv:2", "ehv:3"}, "") })
+	r := conversion.Result
+	if r == nil || r.Failed != 2 || r.Success != 1 || r.WebP.AfterBytes != int64(len(readBytes(t, autumn))) || r.WebP.BackupBytes != 0 || len(r.Errors) != 2 {
+		t.Fatal(conversion, r)
+	}
+	if !bytes.Equal(readBytes(t, spring), archive) || !bytes.Equal(readBytes(t, summer), prev) {
+		t.Fatal("替换了确认范围外的文件")
+	}
+	_, recheck := webPInventory(t, s)
+	if recheck.Items[2].Status != "skip" {
+		t.Fatal(recheck)
+	}
+}
+
+func TestWebPConversionBacksUpOfflineBookAndRemembersDirectory(t *testing.T) {
+	s, p := webPBooks(t, "春")
+	if err := os.Rename(p.Download, p.Download+"离线"); err != nil {
+		t.Fatal(err)
+	}
+	id, inv := webPInventory(t, s)
+	backups := t.TempDir()
+	item := inv.Items[0]
+	path := filepath.Join(p.Kavita, item.Path)
+	before := readBytes(t, path)
+	convert := func(dir string) tasks.Progress {
+		return runScan(t, s, "webp_convert", func() (string, error) { return s.StartWebPConversion(id, []string{item.GID}, dir) })
+	}
+	for _, dir := range []string{"", p.Kavita, filepath.Dir(p.Kavita), filepath.Dir(path)} {
+		if p := convert(dir); p.Status != "failed" || !bytes.Equal(readBytes(t, path), before) {
+			t.Fatal(p)
+		}
+	}
+	progress := convert(backups)
+	r := progress.Result
+	if r == nil || r.Success != 1 || r.WebP.BeforeBytes != item.Bytes || r.WebP.BackupBytes != item.Bytes || r.WebP.AfterBytes != int64(len(readBytes(t, path))) {
+		t.Fatal(progress, r)
+	}
+	batch := r.WebP.BackupDir
+	bak := filepath.Join(batch, item.Path+".bak")
+	if filepath.Dir(batch) != backups || !bytes.Equal(readBytes(t, bak), before) {
+		t.Fatal(bak)
+	}
+	for _, dir := range []string{backups, batch, filepath.Dir(bak)} {
+		changed := p
+		changed.Kavita = dir
+		if _, err := s.Configure(library.Setup{Mode: "save", Paths: changed}); err == nil || s.Settings() != p {
+			t.Fatal(dir, err)
+		}
+	}
+	s = desktop(t, filepath.Dir(p.Database))
+	if _, err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	_, next := webPInventory(t, s)
+	if next.BackupDir != backups || next.Items[0].Status != "skip" {
+		t.Fatal(next)
+	}
+}
+
+func TestWebPRestoreRejectsConflictsAndRecoversExactBytes(t *testing.T) {
+	for _, change := range []string{"none", "backup", "converted", "edited"} {
+		t.Run(change, func(t *testing.T) {
+			s, p := webPBooks(t, "春")
+			if err := os.Rename(p.Download, p.Download+"离线"); err != nil {
+				t.Fatal(err)
+			}
+			id, inv := webPInventory(t, s)
+			item := inv.Items[0]
+			path := filepath.Join(p.Kavita, item.Path)
+			before := readBytes(t, path)
+			backups := t.TempDir()
+			converted := runScan(t, s, "webp_convert", func() (string, error) { return s.StartWebPConversion(id, []string{item.GID}, backups) })
+			if converted.Result == nil || converted.Result.Success != 1 {
+				t.Fatal(converted, converted.Result)
+			}
+			bak := filepath.Join(converted.Result.WebP.BackupDir, item.Path+".bak")
+			switch change {
+			case "backup", "converted":
+				dest := bak
+				if change == "converted" {
+					dest = path
+				}
+				data := readBytes(t, dest)
+				data[len(data)-2] = 1
+				if err := os.WriteFile(dest, append(data, '!'), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "edited":
+				folder := "其他"
+				if err := s.MoveManga(item.GID, library.MangaMove{TargetFolder: &folder}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			forRestore := readBytes(t, path)
+			oldBackup := readBytes(t, bak)
+			s = desktop(t, filepath.Dir(p.Database))
+			if _, err := s.Resume(); err != nil {
+				t.Fatal(err)
+			}
+			restored := runScan(t, s, "webp_restore", func() (string, error) { return s.StartWebPRestore(bak) })
+			if !bytes.Equal(readBytes(t, bak), oldBackup) {
+				t.Fatal("还原操作修改了备份")
+			}
+			if change != "none" {
+				if restored.Status != "failed" || !bytes.Equal(readBytes(t, path), forRestore) {
+					t.Fatal(restored)
+				}
+				return
+			}
+			if restored.Result == nil || restored.Result.Success != 1 || !bytes.Equal(readBytes(t, path), before) {
+				t.Fatal(restored)
+			}
+			s = desktop(t, filepath.Dir(p.Database))
+			if _, err := s.Resume(); err != nil {
+				t.Fatal(err)
+			}
+			_, next := webPInventory(t, s)
+			if len(next.Items) != 1 || next.Items[0].Status != "ready" {
+				t.Fatal(next)
+			}
+		})
+	}
+}
+
+func TestWebPBatchFailuresPreserveCopiesAndStopOnSystemErrors(t *testing.T) {
+	for _, failure := range []string{"backup", "full", "commit", "offline"} {
+		t.Run(failure, func(t *testing.T) {
+			s, p := webPBooks(t, "春", "夏", "秋")
+			if err := os.Rename(p.Download, p.Download+"离线"); err != nil {
+				t.Fatal(err)
+			}
+			id, inv := webPInventory(t, s)
+			backups := t.TempDir()
+			var paths []string
+			var originals [][]byte
+			for _, item := range inv.Items {
+				path := filepath.Join(p.Kavita, item.Path)
+				paths = append(paths, path)
+				originals = append(originals, readBytes(t, path))
+			}
+			commits := 0
+			disk := library.PackStorage{
+				Commit: func(tx *sql.Tx) error {
+					commits++
+					if failure == "commit" && commits == 2 {
+						return errors.New("提交失败")
+					}
+					return tx.Commit()
+				},
+				Sync: func(file *os.File) error {
+					if commits == 1 {
+						switch failure {
+						case "full":
+							return syscall.ENOSPC
+						case "offline":
+							if err := os.Rename(backups, backups+"离线"); err != nil {
+								return syscall.ENODEV
+							}
+							return file.Sync()
+						case "backup":
+							if strings.HasSuffix(file.Name(), "夏.cbz.bak") {
+								return errors.New("单本备份失败")
+							}
+						}
+					}
+					return file.Sync()
+				},
+			}
+			result := runScan(t, s, "webp_convert", func() (string, error) { return disk.StartWebP(s, id, []string{"ehv:1", "ehv:2", "ehv:3"}, backups) })
+			r := result.Result
+			stop := failure != "backup"
+			wantSuccess := 1
+			if !stop {
+				wantSuccess = 2
+			}
+			if r == nil || r.WebP.Stopped != stop || r.Failed != 1 || len(r.Errors) != 1 || r.Success != wantSuccess {
+				t.Fatal(result, r)
+			}
+			for i, path := range paths {
+				unchanged := bytes.Equal(readBytes(t, path), originals[i])
+				if unchanged != (i == 1 || i == 2 && stop) {
+					t.Fatal("替换范围不符", path)
+				}
+			}
+			_, again := webPInventory(t, s)
+			if again.Items[0].Status != "skip" || again.Items[1].Status != "ready" {
+				t.Fatal(again)
+			}
+		})
+	}
+}
+
+func TestWebPBatchStopsAfterCurrentBook(t *testing.T) {
+	s, p := webPBooks(t, "春", "夏")
+	id, inv := webPInventory(t, s)
+	second := filepath.Join(p.Kavita, inv.Items[1].Path)
+	before := readBytes(t, second)
+	entered, release := make(chan struct{}, 1), make(chan struct{})
+	disk := library.PackStorage{Sync: func(file *os.File) error {
+		entered <- struct{}{}
+		<-release
+		return file.Sync()
+	}}
+	task, err := disk.StartWebP(s, id, []string{"ehv:1", "ehv:2"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("未开始处理")
+	}
+	if _, err := s.List(1); err != nil {
+		t.Error(err)
+	}
+	if _, err := s.Pack("ehv:2"); err == nil {
+		t.Error("转换期间未拦截并发写入")
+	}
+	if s.StopWebPTask(id) || !s.StopWebPTask(task) {
+		t.Error("停止请求未绑定当前任务")
+	}
+	close(release)
+	result := runScan(t, s, "webp_convert", func() (string, error) { return task, nil })
+	if result.Result == nil || result.Result.Success != 1 || !result.Result.WebP.Stopped || !bytes.Equal(readBytes(t, second), before) || s.StopWebPTask(task) {
+		t.Fatal(result, result.Result)
+	}
+	_, after := webPInventory(t, s)
+	if after.Items[0].Status != "skip" || after.Items[1].Status != "ready" {
+		t.Fatal(after)
+	}
+}
+
+func TestWebPRetryLocalMixedArchiveDoesNotRewriteOrBackUpUnchangedPages(t *testing.T) {
+	s, src := newLocalSource(t)
+	p := s.Settings()
+	p.DisableWebP = true
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(src.Root, "四季.zip")
+	writeLegacy(t, path, oldEntry{"1.png", coverPNG(t, 8, 11), 0}, oldEntry{"2.png", coverPNG(t, 1, 18000), 0})
+	gid := groupedLocalBook(t, s, src, "四季.zip")
+	packed, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(p.Kavita, packed.Path)
+	id, inv := webPInventory(t, s)
+	if inv.Items[0].Backup {
+		t.Fatal("本地原件已核验却要求备份", inv)
+	}
+	convert := func(id, dir string) tasks.Result {
+		t.Helper()
+		out := runScan(t, s, "webp_convert", func() (string, error) { return s.StartWebPConversion(id, []string{gid}, dir) })
+		if out.Result == nil || out.Result.WebP.RetainedPages != 1 || len(out.Result.Warnings) != 1 || !strings.Contains(out.Result.Warnings[0], "2.png") {
+			t.Fatal(out, out.Result)
+		}
+		return *out.Result
+	}
+	if result := convert(id, ""); result.Success != 1 {
+		t.Fatal(result)
+	}
+	before := readBytes(t, dest)
+	if err := os.Rename(path, path+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	backups := t.TempDir()
+	next, inv := webPInventory(t, s)
+	if inv.Items[0].Status != "ready" || !inv.Items[0].Backup {
+		t.Fatal(inv)
+	}
+	if r := convert(next, backups); r.Skipped != 1 || r.WebP.BeforeBytes != r.WebP.AfterBytes || r.WebP.BackupBytes != 0 || !bytes.Equal(readBytes(t, dest), before) {
+		t.Fatal(r)
+	}
+	if files, err := os.ReadDir(backups); err != nil || len(files) != 0 {
+		t.Fatal(files, err)
+	}
+}
+
+func TestWebPBatchRechecksBackupAliasBeforeWriting(t *testing.T) {
+	s, p := webPBooks(t, "春")
+	if err := os.WriteFile(filepath.Join(p.Download, "1-春", "notes.txt"), []byte("换版"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	id, inv := webPInventory(t, s)
+	dest := filepath.Join(p.Kavita, inv.Items[0].Path)
+	before := readBytes(t, dest)
+	backups := t.TempDir()
+	alias := filepath.Join(t.TempDir(), "备份")
+	if err := os.Symlink(backups, alias); err != nil {
+		t.Skip(err)
+	}
+	disk := library.PackStorage{Sync: func(file *os.File) error {
+		if strings.HasSuffix(file.Name(), ".tmp") {
+			if err := os.Rename(alias, alias+".old"); err != nil {
+				return err
+			}
+			if err := os.Symlink(p.Download, alias); err != nil {
+				return err
+			}
+		}
+		return file.Sync()
+	}}
+	out := runScan(t, s, "webp_convert", func() (string, error) { return disk.StartWebP(s, id, []string{"ehv:1"}, alias) })
+	if out.Result == nil || out.Result.Failed != 1 || !out.Result.WebP.Stopped || !bytes.Equal(readBytes(t, dest), before) {
+		t.Fatal(out, out.Result)
+	}
+	if files, err := os.ReadDir(p.Download); err != nil || len(files) != 1 {
+		t.Fatal(files, err)
+	}
+}
+
+func TestWebPBatchStopsWhenWorkingCopyReplacedDuringEncoding(t *testing.T) {
+	s, p := webPBooks(t, "春", "夏")
+	id, inv := webPInventory(t, s)
+	dest := filepath.Join(p.Kavita, inv.Items[0].Path)
+	before := readBytes(t, dest)
+	var renameErr error
+	disk := library.PackStorage{Sync: func(file *os.File) error {
+		renameErr = os.Rename(p.Database, p.Database+".offline")
+		if renameErr != nil {
+			return renameErr
+		}
+		return file.Sync()
+	}}
+	out := runScan(t, s, "webp_convert", func() (string, error) { return disk.StartWebP(s, id, []string{"ehv:1", "ehv:2"}, "") })
+	if renameErr != nil {
+		t.Skipf("系统已锁定工作库：%v", renameErr)
+	}
+	if out.Result == nil || !out.Result.WebP.Stopped || out.Result.Success != 0 || !bytes.Equal(readBytes(t, dest), before) {
+		t.Fatal(out, out.Result)
+	}
+}
+
+func TestWebPConversionOnlyRenumbersExistingWebPAndKeepsAttachments(t *testing.T) {
+	s, p := webPBooks(t, "春")
+	picture, err := base64.StdEncoding.DecodeString("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.Download, "1-春", "page.png"), picture, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pack("ehv:1"); err != nil {
+		t.Fatal(err)
+	}
+	id, inv := webPInventory(t, s)
+	out := runScan(t, s, "webp_convert", func() (string, error) { return s.StartWebPConversion(id, []string{"ehv:1"}, "") })
+	if out.Result == nil || out.Result.Success != 1 || out.Result.WebP.RetainedPages != 0 {
+		t.Fatal(out, out.Result)
+	}
+	checkLocalCBZ(t, filepath.Join(p.Kavita, inv.Items[0].Path), "ehv:1", oldEntry{"notes.txt", "笔记", 0}, oldEntry{"0001.webp", string(picture), 0})
+	_, finished := webPInventory(t, s)
+	if finished.Items[0].Status != "skip" {
+		t.Fatal(finished)
+	}
+}

@@ -16,6 +16,7 @@ type SourceCandidate struct {
 }
 
 type Result struct {
+	WebP             *WebPResult       `json:"webp,omitempty"`
 	SourceID         string            `json:"source_id,omitempty"`
 	SourceName       string            `json:"source_name,omitempty"`
 	PreviewWarnings  int               `json:"preview_warnings,omitempty"`
@@ -143,6 +144,10 @@ func (p Progress) clone() Progress {
 	}
 	if p.Result != nil {
 		result := *p.Result
+		if result.WebP != nil {
+			summary := *result.WebP
+			result.WebP = &summary
+		}
 		result.SourceCandidates = slices.Clone(result.SourceCandidates)
 		result.Errors = slices.Clone(result.Errors)
 		result.Warnings = slices.Clone(result.Warnings)
@@ -171,4 +176,14 @@ func (m *Manager) Restore(p Progress) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.current, m.recent = p.clone(), nil
+}
+
+type WebPResult struct {
+	BeforeBytes   int64  `json:"before_bytes"`
+	AfterBytes    int64  `json:"after_bytes"`
+	BackupBytes   int64  `json:"backup_bytes"`
+	BackupDir     string `json:"backup_dir"`
+	ElapsedMS     int64  `json:"elapsed_ms"`
+	RetainedPages int    `json:"retained_pages"`
+	Stopped       bool   `json:"stopped"`
 }

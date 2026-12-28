@@ -1,0 +1,190 @@
+package library
+
+import (
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ulleo/ucm/internal/safepath"
+	"github.com/ulleo/ucm/internal/tasks"
+)
+
+const webPBackupMarker = ".ucm-webp-backups"
+
+// Recognize previous backup folders even after moving them or changing profiles.
+// Ordinary .cbz.bak files copied into a library do not designate it as a backup.
+func (s *Service) rejectWebPBackup(target string) error {
+	if target == "" {
+		return nil
+	}
+	root, err := safepath.Physical(target)
+	if err != nil {
+		return err
+	}
+	conflict := errors.New("WebP 转换备份目录不能作为目标书库，请选择独立的书库。")
+	if s.webPBackup != "" && safepath.Overlaps(root, s.webPBackup) {
+		return conflict
+	}
+	for dir := root; ; dir = filepath.Dir(dir) {
+		if _, err := os.Lstat(filepath.Join(dir, webPBackupMarker)); err == nil {
+			return conflict
+		}
+		if dir == filepath.Dir(dir) {
+			return nil
+		}
+	}
+}
+
+type webPBackups struct {
+	selection string
+	dir       *os.Root
+	batch     string
+}
+
+func (s *Service) openWebPBackups(p Paths, selection string) (*webPBackups, error) {
+	if selection == "" {
+		return nil, errors.New("有作品需要备份，请选择独立的备份目录。")
+	}
+	root, err := safepath.ResolveExisting(selection)
+	if err != nil {
+		return nil, fmt.Errorf("备份目录不可用：%w", err)
+	}
+	if err := isolate([]string{root}, s.outputs(p)...); err != nil {
+		return nil, errors.New("备份目录须独立于书库、工作库和设置目录。")
+	}
+	if _, err := p.protectedSources().check(root); err != nil {
+		return nil, err
+	}
+	dir, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	if !sameDirectory(dir, root) {
+		dir.Close()
+		return nil, errors.New("备份目录已变化")
+	}
+	if previous := s.webPBackup; previous != root {
+		s.webPBackup = root
+		if err := s.saveProfile(s.settingsFile, s.current); err != nil {
+			s.webPBackup = previous
+			dir.Close()
+			return nil, err
+		}
+	}
+	return &webPBackups{dir: dir, selection: selection}, nil
+}
+
+func (b *webPBackups) check(p Paths) error {
+	root := b.dir.Name()
+	if current, err := safepath.ResolveExisting(b.selection); err != nil || current != root || !sameDirectory(b.dir, root) {
+		return errors.New("备份目录已离线或变化。")
+	}
+	if _, err := p.protectedSources().check(root); err != nil {
+		return err
+	}
+	return isolate([]string{root}, p.Kavita)
+}
+
+func (b *webPBackups) start() error {
+	if b.batch != "" {
+		return nil
+	}
+	marker, err := b.dir.OpenFile(webPBackupMarker, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err == nil {
+		if err = marker.Close(); err != nil {
+			return err
+		}
+	} else if !os.IsExist(err) {
+		return err
+	}
+	name := time.Now().Format("20060102-150405") + "-" + rand.Text()[:10]
+	if err := b.dir.Mkdir(name, 0700); err != nil {
+		return err
+	}
+	b.batch = name
+	return nil
+}
+
+func (b *webPBackups) name(old webPArchive) string {
+	return filepath.Join(b.batch, filepath.FromSlash(strings.ReplaceAll(old.file.rel, "\\", "/"))+".bak")
+}
+
+func (b *webPBackups) save(old webPArchive, p Paths, disk packStorage, r *tasks.WebPResult) error {
+	if err := b.check(p); err != nil {
+		return err
+	}
+	if err := b.start(); err != nil {
+		return err
+	}
+	r.BackupDir = filepath.Join(b.dir.Name(), b.batch)
+	name := b.name(old)
+	if err := b.dir.MkdirAll(filepath.Dir(name), 0700); err != nil {
+		return err
+	}
+	in, _, err := old.file.openArchive()
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := b.dir.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	n, err := io.Copy(out, in)
+	if err == nil {
+		err = disk.Sync(out)
+	}
+	info, statErr := out.Stat()
+	err = errors.Join(err, statErr, out.Close())
+	if err != nil {
+		if info != nil && b.check(p) == nil {
+			err = errors.Join(err, removeVerified(b.dir, name, info))
+		}
+		return err
+	}
+	r.BackupBytes += n
+	return b.verify(old, p)
+}
+
+func (b *webPBackups) verify(old webPArchive, p Paths) error {
+	if err := b.check(p); err != nil {
+		return err
+	}
+	path := filepath.Join(b.dir.Name(), b.name(old))
+	real, err := safepath.ResolveExisting(path)
+	if err != nil || real != path {
+		return errors.New("备份文件已变化或离线")
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || !singleLink(path, info) {
+		return errors.New("备份不是独立的普通文件")
+	}
+	return checkWebPFile(path, old.checksum)
+}
+
+// Bind an independently usable copy to this exact published version. Commit
+// the receipt with the registration. Failed retries cannot replace a receipt.
+func recordWebPBackup(tx *sql.Tx, old webPArchive, after, root string) error {
+	key, value := backupReceipt(old.book.GID, old.checksum, after, root, old.file.rel)
+	result, err := tx.Exec(`INSERT INTO config(key,value,updated_at)
+       SELECT ?,?,updated_at FROM manga WHERE gid=?
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, key, value, old.book.GID)
+	if err == nil {
+		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			return errors.New("备份登记失败")
+		}
+	}
+	return err
+}
+
+func backupReceipt(gid, before, after, root, rel string) (string, string) {
+	data, _ := json.Marshal([]string{after, root, rel})
+	return "desktop.webp_backup:" + gid + ":" + before, string(data)
+}
