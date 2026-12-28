@@ -91,6 +91,29 @@ func TestOfflineScanOnlyTopLevelFoldersAndFinishBeforeShutdown(t *testing.T) {
 	}
 }
 
+func TestScanWithoutRegisteredPaths(t *testing.T) {
+	s, p := rebuildSetup(t, "")
+	writeLegacy(t, filepath.Join(p.Kavita, ordinary), oldEntry{"ComicInfo.xml", currentXML, zip.Store}, oldEntry{"1.jpg", "page", zip.Store})
+	seedScanRows(t, s, `UPDATE manga SET source_path='';
+		INSERT INTO manga(gid,title,source_path,status,created_at,updated_at)
+		VALUES('ehv:1','无路径','', 'packed',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`)
+	// A matching file without a registration cannot grant packed status.
+	if got := scan(t, s); got.Status != "completed" || got.Result.StalePacked != 1 || got.Result.Verified != 0 || got.Result.RestoredPacked != 0 {
+		t.Fatal(got, got.Result)
+	}
+	if got := runScan(t, s, "deep_scanning", s.StartDeepScan); got.Status != "completed" || got.Result.StalePacked != 0 || got.Result.Verified != 0 {
+		t.Fatal(got, got.Result)
+	}
+
+	// A legacy trigger can change a later book's registration mid-scan.
+	seedScanRows(t, s, `UPDATE manga SET status='packed' WHERE gid='ehv:1';
+		CREATE TRIGGER register_next AFTER UPDATE OF status ON manga WHEN NEW.gid='ehv:1'
+		BEGIN UPDATE manga SET packed_path='Artist/Book.cbz' WHERE gid='ehv:42'; END`)
+	if got := scan(t, s); got.Status != "completed" || got.Result.StalePacked != 1 || got.Result.Verified != 1 || got.Result.RestoredPacked != 1 {
+		t.Fatal(got, got.Result)
+	}
+}
+
 func TestScanModeIsPerTaskAndChecksNewRootBeforeClaiming(t *testing.T) {
 	s, p := rebuildSetup(t, ordinary)
 	path := filepath.Join(p.Kavita, ordinary)
