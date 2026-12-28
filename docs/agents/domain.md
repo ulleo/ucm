@@ -6,9 +6,15 @@
 
 - **工作库**是保存整理记录的 SQLite 数据库，按 `gid` 关联原件和目标 CBZ。可配置一个 EhViewer 下载源和多个本地来源，均可留空。导入时先备份原库，从备份恢复到新文件，核对路径对应关系后只升级副本。见 [工作库测试](../../internal/library/setup_test.go) 和 [导入与恢复验收](../../acceptance/workflow_test.go)。
 - **下载源**是 EhViewer 的只读目录，文件夹开头的数字转换为 `ehv:<数字>`。有导出库时读取其中的元数据，缺少导出库时仍可从文件夹名建档。离线扫描、深度校验和网络补全跳过本地漫画。打包只收录作品目录顶层非隐藏普通文件，含附件，已有的 `ComicInfo.xml` 由系统重新生成。见 `internal/library/scan_test.go` 和 `internal/library/protection_test.go`。
-- **分组和系列**决定目标目录。未分组或 `_unknown` 的漫画不能打包。系列目录以现有成员为准，空系列使用保存的目录。跨目录系列可保留，不参与自动匹配。同目录有多个候选时必须选择具体系列或改名新建。普通章节、章节范围和特典（SP）分别处理，改章不改变排序。见 `internal/library/series_test.go` 和 `internal/cbz/book_test.go`。
+- **分组和系列**决定目标目录。未分组或 `_unknown` 的漫画不能打包。系列目录以现有成员为准，空系列使用保存的目录。跨目录系列可保留，不参与自动匹配。同目录有多个候选时必须选择具体系列或改名新建。普通章节、章节范围和特典（SP）分别处理。改章会影响显示和连读顺序，保留成员关系中的 `sort_order`。见 `internal/library/series_test.go` 和 `internal/cbz/book_test.go`。
 - **状态**包括待整理（`pending`）、已整理（`organized`）、已入库（`packed`）和有错误（`error`）。待重打使用 `organized` 并保留旧路径。仅打包成功或扫描核验通过能授予已入库状态。见 `internal/library/edit_test.go` 和 `internal/library/scan_test.go`。
 - **书库**中每部漫画对应一份 CBZ，根目录内含一份 `ComicInfo.xml`。路径冲突时尝试带 GID 的文件名。即使文件暂缺，数据库记录也占用原路径。重打失败应保留旧件供重试。扫描时，源已消失但旧 CBZ 仍在的作品继续保留。见 `internal/library/pack_test.go`、`internal/library/pack_rebuild_test.go` 和 `acceptance/workflow_test.go`。
+
+## 阅读与整理
+
+- **阅读独立于整理**　为便于在副屏核对图片，阅读窗口只在主动点封面或跨章时换书。主窗口改选作品、编辑资料或调整系列都不打断当前阅读。关闭主窗口或切换工作库会结束阅读，防止沿用旧库的页面地址。阅读偏好保存在本机，翻页不向工作库写入进度，也不改变入库状态。见[阅读窗口与会话](../../reader_test.go)。
+- **每册固定一个来源**　原件可列出图片时优先读原件，否则尝试已登记且归属匹配的 CBZ。封面可以单独回退，正文遇到坏页则保留页码，避免把两个版本拼在一起。浏览当前原件无需复核导入指纹，打包仍须核对已确认的图片。见[原件与登记包测试](../../internal/library/reader_test.go)。
+- **连读采用全系列章序**　系列封面和连读都覆盖跨目录及待整理成员。作品属于多个系列时，沿用户所选系列阅读。未指定系列时，按打包采用的 `sort_order, series_id` 选定一个系列。打开时固定章序，避免整理过程中跳章。向前或向后换章均从第 1 页开始。见[章序测试](../../internal/library/reader_series_test.go)和[阅读交互测试](../../frontend/src/MangaReader.test.ts)。
 
 ## 本地来源
 
