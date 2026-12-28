@@ -42,17 +42,21 @@ func (p *archivePath) openArchive() (*os.File, *zip.Reader, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	fail := func(err error) (*os.File, *zip.Reader, error) { f.Close(); return nil, nil, err }
-	info, err := f.Stat()
-	if err != nil || !sameVersion(info, p.info) || !singleLink(p.dest, info) {
-		return fail(errors.New("CBZ 已变化或存在硬链接"))
-	}
-	p.info = info // Windows resolves the file ID lazily for path-based FileInfo.
-	z, err := zip.NewReader(f, info.Size())
+	z, err := p.archiveReader(f)
 	if err != nil {
-		return fail(err)
+		f.Close()
+		return nil, nil, err
 	}
 	return f, z, nil
+}
+
+func (p *archivePath) archiveReader(f *os.File) (*zip.Reader, error) {
+	info, err := f.Stat()
+	if err != nil || !sameVersion(info, p.info) || !singleLink(p.dest, info) {
+		return nil, errors.New("CBZ 已变化或存在硬链接")
+	}
+	p.info = info // Windows resolves the file ID lazily for path-based FileInfo.
+	return zip.NewReader(f, info.Size())
 }
 
 var errUnknownArchive = errors.New("CBZ 归属不明")

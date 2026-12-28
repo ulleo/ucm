@@ -164,6 +164,9 @@ func (s *Service) activate(p Paths, previous *Paths, expected os.FileInfo) (*Pag
 	}
 	if s.identity == nil || !os.SameFile(s.identity, file) {
 		s.restoreTask(p.Database)
+		if s.onLibrarySwitch != nil {
+			s.onLibrarySwitch()
+		}
 	}
 	s.identity = file
 	page.Writable = true
