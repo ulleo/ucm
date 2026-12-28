@@ -304,6 +304,10 @@ func TestTargetScanDistinguishesMissingFromUnverifiedAndKeepsReservation(t *test
 	if got := targetScan(t, s); got.Missing != 1 || got.Unverified != 0 || got.StalePacked != 1 {
 		t.Fatal(got)
 	}
+	// The empty directory has no CBZ to verify, but one registration to check.
+	if done, err := s.TaskProgress(""); err != nil || done.Current != 1 || done.Total != 1 || done.Result == nil || done.Result.Total != 0 {
+		t.Fatal(done, err)
+	}
 	if d, err := s.Detail("ehv:42"); err != nil || d.Status != "organized" || d.PackedPath != ordinary {
 		t.Fatal(d, err)
 	}

@@ -29,6 +29,7 @@ type targetInventory struct {
 // rejected for duplicate descriptions or a bad page can conflict with another.
 func inventoryTarget(root string, report tasks.Report) (targetInventory, error) {
 	inv := targetInventory{paths: make(map[string]int), ids: make(map[string]int)}
+	seen := 0
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			inv.gaps = append(inv.gaps, fmt.Sprintf("%s 未核验：%v", path, err))
@@ -46,7 +47,9 @@ func inventoryTarget(root string, report tasks.Report) (targetInventory, error) 
 			return err
 		}
 		rel = filepath.ToSlash(rel)
-		report(len(inv.files)+1, 0, "正在盘点 "+rel)
+		// A file can disappear or become unreadable before it enters inv.files.
+		seen++
+		report(seen, 0, "正在盘点 "+rel)
 		c := targetCandidate{archivePath: archivePath{rel: rel, dest: path}}
 		inv.paths[safepath.Key(rel)]++
 		c.info, c.problem = entry.Info()

@@ -44,7 +44,7 @@ func scanTarget(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) 
 				return err
 			}
 		}
-		if err := inv.checkRegistrations(tx, lib, &result); err != nil {
+		if err := inv.checkRegistrations(tx, lib, &result, report); err != nil {
 			return err
 		}
 		if current, err := os.Stat(lib.Root()); err != nil || !os.SameFile(rootInfo, current) {
@@ -278,7 +278,8 @@ func (file targetCandidate) followMove(tx *sql.Tx, lib *cbz.Library, book cbz.Bo
 
 // Check after following moves so that the old, now vacant paths are not
 // reported as missing. An incomplete inventory cannot rule out another copy.
-func (inv targetInventory) checkRegistrations(tx *sql.Tx, lib *cbz.Library, result *tasks.Result) error {
+func (inv targetInventory) checkRegistrations(tx *sql.Tx, lib *cbz.Library, result *tasks.Result, report tasks.Report) error {
+	report(0, 0, "正在读取入库登记")
 	rows, err := tx.Query(`SELECT gid,packed_path,status,`+rootQuery+` FROM manga WHERE coalesce(packed_path,'')<>'' ORDER BY gid`, initialArchiveRoot)
 	if err != nil {
 		return err
@@ -295,7 +296,8 @@ func (inv targetInventory) checkRegistrations(tx *sql.Tx, lib *cbz.Library, resu
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, r := range records {
+	for i, r := range records {
+		report(i+1, len(records), "核对入库登记 · "+r.gid)
 		if r.root != lib.Root() {
 			result.Unverified++
 			result.Warnings = append(result.Warnings, fmt.Sprintf("%s · %s 未核验：原登记书库与当前书库不同", r.gid, r.archive))
