@@ -28,6 +28,9 @@ const source = ref('')
 const appliedSource = ref('')
 const title = ref('')
 const appliedTitle = ref('')
+const listKey = computed(() => JSON.stringify([page.value.page, appliedSource.value, appliedStatus.value, appliedTitle.value]))
+const list = ref<InstanceType<typeof MangaList>>()
+let listPosition = 0
 const tagFilter = ref<{ key: TagKey; label: string }>()
 const changingTag = ref(false)
 const tree = ref(false)
@@ -59,21 +62,30 @@ onMounted(async () => {
   }
 })
 
+function availableSource(id: string) {
+  return !id || id === 'local' || id === 'ehv' || sources.value.some(s => s.id === id) ? id : ''
+}
+
 function refreshSources(next: LocalSource[]) {
   sources.value = next
-  if (source.value && !['local', 'ehv'].includes(source.value) && !next.some(s => s.id === source.value)) {
-    source.value = appliedSource.value = ''
-  }
+  source.value = availableSource(source.value)
   return views.refresh()
 }
 
-watch(tree, active => recordView(active ? 'TreeView' : 'ListView'))
+watch([listKey, tagFilter], () => { listPosition = 0 })
+watch(tree, active => {
+  recordView(active ? 'TreeView' : 'ListView')
+  const scroller = list.value?.scroller
+  if (!active && scroller) scroller.scrollTop = listPosition
+}, { flush: 'post' })
 watch(treeFilters, (_, __, onCleanup) => {
   const timer = window.setTimeout(() => recordView('TreeFilter'), 300)
   onCleanup(() => window.clearTimeout(timer))
 }, { deep: true })
 
-async function search(number = 1, keyword = title.value, keepDetail = false) {
+async function search(requestedPage = 1, keyword = title.value, keepDetail = false) {
+  // A removed source can leave the previous page visible until a refresh succeeds.
+  const number = source.value === appliedSource.value ? requestedPage : 1
   query = { number, keyword, keepDetail }
   const current = ++request
   busy.value = true
@@ -96,7 +108,7 @@ async function search(number = 1, keyword = title.value, keepDetail = false) {
     if (current !== request) return
     if (!changingTag.value) {
       status.value = appliedStatus.value
-      source.value = appliedSource.value
+      source.value = availableSource(appliedSource.value)
       if (!keyword && !title.value) title.value = appliedTitle.value
       query = { number: page.value.page, keyword: appliedTitle.value, keepDetail: true }
     }
@@ -125,8 +137,15 @@ function filterByTag(tag?: Tag) {
   filter('total')
 }
 
+function clearFilters() {
+  if (tagFilter.value) return filterByTag()
+  title.value = source.value = ''
+  filter('total')
+}
+
 function showTree(gid = '') {
   if (tree.value) return
+  listPosition = list.value?.scroller?.scrollTop ?? 0
   focusGid.value = gid
   tree.value = true
 }
@@ -146,22 +165,20 @@ function showTree(gid = '') {
           <strong class="tabular-nums" :class="item.color">{{ page.stats[key] }}</strong>
         </button>
       </nav>
-      <select v-if="!tree" v-model="source" aria-label="漫画来源" @change="search()"
-              class="ml-auto h-9 max-w-36 shrink-0 truncate rounded-lg border border-slate-200 bg-white px-2 text-sm">
-        <option value="">全部来源</option>
-        <option value="ehv">EhViewer</option>
-        <option value="local">全部本地</option>
-        <option v-for="s in sourceChoices" :key="s.id" :value="s.id" :title="s.root">{{ s.label }}</option>
-      </select>
-      <div v-if="!tree && tagFilter" role="search" aria-label="标签筛选" class="ml-auto flex min-w-0 items-center gap-2">
-        <span class="truncate rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-sm font-medium text-teal-900"
+      <form v-if="!tree" role="search" :aria-label="tagFilter ? '标签筛选' : '漫画筛选'"
+            class="ml-auto flex min-w-0 items-center gap-2" @submit.prevent="search()">
+        <button v-if="tagFilter || title || status || source || appliedTitle || appliedSource" type="button" class="reset"
+                @click="clearFilters"><UiIcon name="close" />清除筛选</button>
+        <select v-model="source" aria-label="漫画来源" @change="search()"
+                class="h-9 max-w-36 shrink-0 truncate rounded-lg border border-slate-200 bg-white px-2 text-sm">
+          <option value="">全部来源</option>
+          <option value="ehv">EhViewer</option>
+          <option value="local">全部本地</option>
+          <option v-for="s in sourceChoices" :key="s.id" :value="s.id" :title="s.root">{{ s.label }}</option>
+        </select>
+        <span v-if="tagFilter" class="truncate rounded-lg border border-teal-200 bg-teal-50 px-3 py-1.5 text-sm font-medium text-teal-900"
               :title="tagFilter.label">{{ tagFilter.label }}</span>
-        <button type="button" class="reset" @click="filterByTag()"><UiIcon name="close" />清除筛选</button>
-      </div>
-      <form v-else-if="!tree" role="search" class="ml-auto flex min-w-0 flex-1 items-center justify-end gap-2" @submit.prevent="search()">
-        <button v-if="title || status || source || appliedTitle" type="button" class="reset"
-                @click="title = source = ''; filter('total')">清除筛选</button>
-        <div class="search-box">
+        <div v-else class="search-box">
           <UiIcon name="search" />
           <input v-model="title" type="search" aria-label="搜索标题" placeholder="GID、标题、作者、社团或标签" :title="searchHint">
           <button type="submit" class="shrink-0 text-teal-800 hover:bg-teal-50">搜索</button>
@@ -185,10 +202,13 @@ function showTree(gid = '') {
     <div v-if="tree" class="flex min-h-0 flex-1">
       <MangaTree v-model:filters="treeFilters" :focus-gid="focusGid" @search-tag="filterByTag" />
     </div>
-    <p v-if="error" role="alert" class="max-h-16 overflow-auto text-sm text-rose-800 wrap-anywhere">{{ error }}</p>
+    <div v-if="!tree && error" role="alert" class="flex items-center gap-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-900">
+      <span class="max-h-16 flex-1 overflow-auto wrap-anywhere">{{ error }}</span>
+      <button v-if="changingTag" class="secondary shrink-0" @click="search()">重试</button>
+    </div>
     <p v-if="!tree && changingTag && busy" class="m-auto text-sm text-slate-600" role="status">正在搜索…</p>
     <div v-if="!tree && !changingTag" class="flex min-h-0 flex-1 gap-3">
-      <MangaList :key="page.page" :data="page" :busy="busy" :selected="selected"
+      <MangaList ref="list" :key="listKey" :data="page" :busy="busy" :selected="selected"
                  :filtered="!!(tagFilter || appliedStatus || appliedTitle || appliedSource)"
                  :can-add="views.canWrite.value && canAddSource" @sources="$emit('sources')" @change-page="search($event, appliedTitle)" @select="selected = $event" />
       <MangaDetail v-if="selected" :key="selected" :gid="selected" class="w-[clamp(350px,42%,640px)]" locate
@@ -202,7 +222,7 @@ function showTree(gid = '') {
   gap: 0.875rem;
   padding: 0.875rem var(--gutter) 1rem;
 }
-.controls { display: flex; gap: 1rem; align-items: center; }
+.controls { display: flex; gap: 0.625rem; align-items: center; }
 .view-switch { background: #e6ebf0; }
 .view-switch button {
   color: var(--color-slate-600);
@@ -217,23 +237,24 @@ function showTree(gid = '') {
 }
 .view-switch button:hover { color: var(--color-teal-800); }
 .counters {
-  gap: 0.1rem;
-  padding-left: 0.875rem;
+  gap: 0.25rem;
+  padding-left: 0.625rem;
   border-left: 1px solid var(--color-slate-300);
 }
 .counter {
   color: var(--color-slate-600);
-  padding-inline: 0.5rem;
+  padding: 0.25rem 0.5rem;
   font-size: 0.8125rem;
   white-space: nowrap;
 }
 .counter[aria-pressed="true"] {
-  background: #d8eee9;
-  color: var(--color-teal-900);
+  background: var(--color-teal-800);
+  color: white;
   font-weight: 600;
 }
-.counter:hover { background: #e1ebe9; }
-.counter strong { background: transparent; font-weight: 600; }
+.counter[aria-pressed="false"]:hover { background: var(--color-slate-200); }
+.counter strong { min-width: 1.375rem; padding-inline: 0.375rem; border-radius: 0.375rem; font-size: 0.75rem; font-weight: 600; line-height: 1.25rem; }
+.counter[aria-pressed="true"] strong { background: #ffffff26; color: white; }
 button.reset { flex-shrink: 0; padding-inline: 0.25rem; color: var(--color-teal-800); font-size: 0.8125rem; }
 button.reset:hover { text-decoration: underline; }
 .search-box {
@@ -260,10 +281,9 @@ button.reset:hover { text-decoration: underline; }
 }
 .search-box input::placeholder { color: var(--color-slate-500); }
 .search-box button { border-left: 1px solid var(--color-slate-200); border-radius: 0 0.5rem 0.5rem 0; }
-@media (max-width: 1180px) {
+@media (max-width: 1439px) {
   .controls { flex-wrap: wrap; gap: 0.5rem; }
-  .counters { order: 1; width: 100%; padding: 0; border: 0; gap: 0.75rem; }
-  .counter { padding-block: 0.25rem; }
+  .counters { order: 1; width: 100%; padding: 0; border: 0; }
 }
 @media (max-height: 640px) {
   .browser { padding-block: 0.5rem; gap: 0.5rem; }

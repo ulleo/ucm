@@ -21,6 +21,8 @@
 
 ## 状态和分组
 
+[列表筛选](../frontend/src/LibraryBrowser.vue)用成功返回的页码、来源、状态和关键词标识[漫画列表](../frontend/src/MangaList.vue)。条件变化后重建列表以显示首条结果，输入中、查询失败和原条件刷新不重置滚动。进入目录树前记录列表滚动位置，返回时等列表渲染后恢复。换页、条件变化或切换标签时清除记录。切换标签时先隐藏旧列表，失败可重试。列表错误只在列表视图显示。验证见[浏览测试](../frontend/src/browse.test.ts)。
+
 **判断是否进入全库打包，先看 `manga.target_folder`。** [`allPackGIDs`](../internal/library/pack_batch.go) 选取目标分组非 `NULL` 且非 `_unknown` 的记录，不按 `status` 筛选。实际写包还需要有效的候选路径、可用内容和明确的文件归属。
 
 | 操作 | 整理状态 | 目标分组及入库路径 |

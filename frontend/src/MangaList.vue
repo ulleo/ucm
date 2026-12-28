@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 import { states } from './status'
 import UiIcon from './UiIcon.vue'
 import type { Page } from './library'
@@ -7,6 +7,8 @@ import type { Page } from './library'
 const props = defineProps<{ data: Page; busy: boolean; filtered: boolean; canAdd?: boolean; selected?: string }>()
 defineEmits<{ sources: []; changePage: [page: number]; select: [gid: string] }>()
 const pages = computed(() => Math.ceil(props.data.total / props.data.page_size) || 1)
+const scroller = ref<HTMLElement>()
+defineExpose({ scroller })
 
 const date = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
@@ -22,7 +24,7 @@ function formatDate(value?: string) {
 <template>
   <section aria-label="漫画列表" :aria-busy="busy"
            class="@container flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-    <div class="flex min-h-0 flex-1 flex-col overflow-auto">
+    <div ref="scroller" class="flex min-h-0 flex-1 flex-col overflow-auto">
       <table class="w-full table-fixed text-left text-sm">
         <thead class="sticky top-0 z-10 bg-slate-50 text-xs text-slate-600">
           <tr>
@@ -105,6 +107,14 @@ tr.selected { background: #e6f5f2; box-shadow: inset 3px 0 var(--color-teal-600)
 button.title { color: var(--color-slate-800); padding: 0.15rem 0; min-width: 0; text-align: left; }
 tr:hover button.title, tr.selected button.title { color: var(--color-teal-800); }
 footer button { font-size: 0.8125rem; min-height: 2rem; padding: 0.25rem 0.6rem; }
+@container (width < 896px) {
+  th, td { padding-inline: 0.5rem; }
+  th:nth-child(2) { width: 5rem; }
+  th.category { width: 4.5rem; }
+  th.language { width: 4rem; }
+  th.gid { width: 7rem; }
+  th.added { width: 8.75rem; }
+}
 @container (width < 760px) {
   .added { display: none; }
 }
