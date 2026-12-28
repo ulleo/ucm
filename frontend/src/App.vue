@@ -11,8 +11,10 @@ import { startDeepScan, startPackAll, startScan, startTargetScan } from './taskA
 import Settings from './Settings.vue'
 import MangaSources from './MangaSources.vue'
 import LocalPreviewDialog from './LocalPreviewDialog.vue'
+import WebPDialog from './WebPDialog.vue'
+import { startWebPInventory, startWebPRestore } from './webp'
 import { startLocalPreview, type LocalPreviewRef, type LocalSource } from './local'
-import { currentPaths, resume, type Paths } from './settings'
+import { currentPaths, resume, selectPath, type Paths } from './settings'
 
 const browser = ref<InstanceType<typeof LibraryBrowser>>()
 const { start, progress, running, restoreTasks } = provideTasks(() => browser.value?.refresh())
@@ -21,6 +23,8 @@ const settings = ref(false)
 const sources = ref(false)
 const review = ref<InstanceType<typeof LocalPreviewDialog>>()
 const ready = ref<LocalPreviewRef>()
+const webp = ref<InstanceType<typeof WebPDialog>>()
+const inventory = ref('')
 const paths = shallowRef<Paths>()
 const target = computed(() => paths.value?.kavita_library)
 const pathError = ref(false)
@@ -54,7 +58,13 @@ const confirmations = {
     launch: () => load(),
   },
 }
-const confirmTask = shallowRef<typeof confirmations[keyof typeof confirmations]>()
+interface Confirmation {
+  title: string
+  label: string
+  details: string[]
+  launch: () => void
+}
+const confirmTask = shallowRef<Confirmation>()
 const taskDialog = ref<HTMLDialogElement>()
 const page = ref<Page>()
 const busy = ref(false)
@@ -63,11 +73,47 @@ const error = ref('')
 // Closing the task notice shouldn't require another scan of a large source.
 watch(progress, task => {
   if (task?.status !== 'completed') return
+  if (task.phase === 'webp_inventory') inventory.value = task.task_id
+  else if (task.phase !== 'webp_trial') inventory.value = ''
   if (task.phase === 'local_preview' && task.result?.source_id) {
     ready.value = { task: task.task_id, source: task.result.source_id }
   }
   if (task.phase === 'local_apply') ready.value = undefined
 })
+
+function convertWebP(rescan = false) {
+  if (!target.value || busy.value || running.value) return
+  if (webp.value && !rescan) webp.value.open()
+  else {
+    inventory.value = ''
+    start(startWebPInventory)
+  }
+}
+
+async function restoreWebP() {
+  if (!target.value || busy.value || running.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const path = await selectPath('file')
+    if (!path) return
+    if (!path.toLowerCase().endsWith('.cbz.bak')) throw new Error('请选择完整的 .cbz.bak 备份文件。')
+    await askToStart({
+      title: '还原 WebP 转换备份',
+      label: '确认还原',
+      details: [
+        '备份文件 · ' + path,
+        '目标书库 · ' + target.value,
+        '核验通过后会替换对应的 CBZ、恢复工作库登记并保留备份。若转换后文件或整理资料有变化，将停止还原。',
+      ],
+      launch: () => start(() => startWebPRestore(path)),
+    })
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '无法选择备份文件。'
+  } finally {
+    busy.value = false
+  }
+}
 
 function changeSources(list: LocalSource[], id: string) {
   if (ready.value?.source === id) {
@@ -106,6 +152,7 @@ async function readPaths() {
 
 function opened(result: Page) {
   generation.value++
+  inventory.value = ''
   ready.value = undefined
   restoreTasks(!!result.writable)
   page.value = result
@@ -117,6 +164,8 @@ function opened(result: Page) {
 
 function saved(changed: boolean) {
   settings.value = false
+  inventory.value = ''
+  if (progress.value?.phase === 'webp_inventory') progress.value = undefined
   if (changed) libraryChanged.value = true
   readPaths()
   browser.value?.refresh()
@@ -133,8 +182,8 @@ function scanTarget() {
 
 onMounted(() => load(true))
 
-async function askToStart(task: keyof typeof confirmations) {
-  confirmTask.value = confirmations[task]
+async function askToStart(task: Confirmation) {
+  confirmTask.value = task
   await nextTick()
   taskDialog.value?.showModal()
 }
@@ -148,7 +197,7 @@ function startConfirmedTask() {
 }
 
 function openReadOnly() {
-  if (browser.value?.draftCount) askToStart('readOnly')
+  if (browser.value?.draftCount) askToStart(confirmations.readOnly)
   else load()
 }
 
@@ -190,8 +239,10 @@ async function load(restore = false) {
                   title="添加和扫描本地目录或 EhViewer 下载目录" @click="sources = true">
             <UiIcon name="folder" />漫画来源
           </button>
-          <LibraryTools :no-target="!target" :no-download="!paths?.ehviewer_download" :disabled="busy || running" @verify="askToStart('verify')" @open="openReadOnly" @restore="scanTarget" />
-          <button class="primary" :disabled="busy || running || !target" aria-haspopup="dialog" @click="askToStart('pack')">
+          <LibraryTools :no-target="!target" :no-download="!paths?.ehviewer_download" :disabled="busy || running"
+                        @verify="askToStart(confirmations.verify)" @open="openReadOnly" @restore="scanTarget"
+                        @webp="convertWebP" @restore-webp="restoreWebP" />
+          <button class="primary" :disabled="busy || running || !target" aria-haspopup="dialog" @click="askToStart(confirmations.pack)">
             <UiIcon name="box" />全库打包
           </button>
         </template>
@@ -213,7 +264,8 @@ async function load(restore = false) {
       <button class="primary" :disabled="busy || running" @click="scanTarget">从 CBZ 恢复</button>
       <button class="text-teal-900 hover:bg-teal-100" @click="libraryChanged = false">关闭</button>
     </section>
-    <TaskBar :can-review="!!ready" @review="openReview" @connected="browser?.refresh()" />
+    <TaskBar :can-review="!!ready" :has-target="!!target" :has-inventory="!!inventory" @webp="convertWebP"
+             @review="openReview" @connected="browser?.refresh()" />
     <p v-if="error" role="alert" class="max-h-20 overflow-auto bg-rose-50 px-6 py-2 text-center text-sm wrap-anywhere text-rose-800">{{ error }}</p>
     <LibraryBrowser v-if="page" ref="browser" :key="generation" :initial="page" :no-target="!target" :can-add-source="!!paths" @sources="sources = true" />
 
@@ -249,6 +301,7 @@ async function load(restore = false) {
                 @changed="changeSources" @close="sources = false" @preview="preview" @review="openReview" @ready="ready = $event"
                 @scan="sources = false; start(startScan)" />
   <LocalPreviewDialog v-if="ready" :key="ready.task" ref="review" :task="ready.task" />
+  <WebPDialog v-if="inventory && target" :key="inventory" ref="webp" :task="inventory" :target="target" @rescan="convertWebP(true)" />
   <Settings v-if="settings" :writable="!!page?.writable" :draft-count="browser?.draftCount" @opened="opened" @synced="browser?.refresh()"
             @saved="saved" @cancel="settings = false" />
   <dialog v-if="confirmTask" ref="taskDialog" role="dialog" aria-labelledby="task-heading" aria-describedby="task-description"

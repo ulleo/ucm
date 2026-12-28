@@ -104,7 +104,7 @@ it('未设置翻译文件或路径已修改时禁止同步，保存设置也不�
   }
 })
 
-it.each(['返回设置', 'Esc'])('切换时默认打开已有库，通过 %s 返回保留路径和网络草稿', async action => {
+it.each(['返回设置', 'Esc'])('切换时默认打开已有库，通过 %s 返回保留路径、打包和网络草稿', async action => {
   currentNetwork.mockResolvedValue({ cookie: 'sample', proxy: '', delay: 1 })
   const panel = mount(Settings, { props: { writable: true } })
   await flushPromises()
@@ -116,9 +116,12 @@ it.each(['返回设置', 'Esc'])('切换时默认打开已有库，通过 %s 返
   expect(panel.find('[aria-label="下载源"]').exists()).toBe(false)
   expect(panel.find('[aria-label="导出库"]').exists()).toBe(false)
   await input('书库').setValue('/sample/draft')
+  expect(input('转换图片为 WebP').element.checked).toBe(true)
+  await input('转换图片为 WebP').setValue(false)
   await expand(panel, 'ExHentai 网络设置')
   await panel.get('button[aria-label="清除 Cookie"]').trigger('click')
   await button('切换工作库').trigger('click')
+  expect(panel.text()).not.toContain('转换图片为 WebP')
   expect(button('打开工作库').attributes('aria-pressed')).toBe('true')
   expect(panel.get('footer').text()).toContain('返回设置')
   expect(panel.get('footer').text()).not.toContain('取消')
@@ -137,10 +140,12 @@ it.each(['返回设置', 'Esc'])('切换时默认打开已有库，通过 %s 返
   expect(currentPaths).toHaveBeenCalledTimes(1)
   expect(input('书库').element.value).toBe('/sample/draft')
   expect(input('工作库').element.value).toBe('/sample/work.db')
+  expect(input('转换图片为 WebP').element.checked).toBe(false)
   await panel.get('form').trigger('submit')
   await flushPromises()
   expect(saved.mock.lastCall?.[0]).toMatchObject({ mode: 'save', cookie: '', paths: {
     kavita_library: '/sample/draft', ehviewer_download: '/sample/downloads', ehviewer_database: '/sample/export.db',
+    disable_webp: true,
   } })
   expect(panel.emitted('saved')).toHaveLength(1)
 })
@@ -172,6 +177,18 @@ it('首次使用或只读打开时直接提供三项工作库操作，默认新�
   }))
 })
 
+it('重新打开设置时沿用已关闭的 WebP 开关，重新勾选后保存为开启', async () => {
+  currentPaths.mockResolvedValueOnce({ database: '/sample/work.db', disable_webp: true })
+  const panel = mount(Settings, { props: { writable: true } })
+  await flushPromises()
+  const option = panel.get<HTMLInputElement>('[aria-label="转换图片为 WebP"]')
+  expect(option.element.checked).toBe(false)
+  await option.setValue(true)
+  await panel.get('form').trigger('submit')
+  await flushPromises()
+  expect(saved.mock.lastCall?.[0].paths.disable_webp).toBe(false)
+})
+
 it('读取当前路径失败时不能保存空设置，重新读取成功后可保存且不影响未保存的漫画编辑', async () => {
   currentPaths.mockRejectedValueOnce(new Error('读取设置失败'))
   const panel = mount(Settings, { props: { writable: true, draftCount: 2 } })
@@ -184,7 +201,7 @@ it('读取当前路径失败时不能保存空设置，重新读取成功后可�
   await panel.findAll('button').find(b => b.text() === '重新读取设置')!.trigger('click')
   await flushPromises()
   expect(panel.find('[role=alert]').exists()).toBe(false)
-  expect(panel.find('input[type=checkbox]').exists()).toBe(false)
+  expect(panel.find('footer input[type=checkbox]').exists()).toBe(false)
   await panel.get('form').trigger('submit')
   await flushPromises()
   expect(saved.mock.lastCall?.[0]).toMatchObject({
@@ -368,9 +385,9 @@ it('点击输入框内的 × 只清空草稿，保存后才提交空值，零延
   const panel = mount(Settings, { props: { writable: true } })
   await flushPromises()
   const input = (label: string) => panel.get<HTMLInputElement>('input[aria-label="'+label+'"]')
-  await expand(panel, 'ExHentai 网络设置')
+  const network = await expand(panel, 'ExHentai 网络设置')
   expect(input('请求延迟（秒）').element.value).toBe('0')
-  expect(panel.find('input[type=checkbox]').exists()).toBe(false)
+  expect(network.find('input[type=checkbox]').exists()).toBe(false)
   const clear = panel.get('button[aria-label="清除 Cookie"]')
   expect(clear.text()).toBe('×')
   await clear.trigger('click')

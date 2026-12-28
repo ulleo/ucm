@@ -32,6 +32,10 @@ function blank(mode: Setup['mode']): Draft {
 const currentDraft = blank('save')
 const draft = ref(props.writable ? currentDraft : blank('create'))
 const setup = computed(() => draft.value.setup)
+const convertWebP = computed({
+  get: () => !setup.value.paths.disable_webp,
+  set: enabled => { setup.value.paths.disable_webp = !enabled },
+})
 const network = computed(() => draft.value.network)
 const networkFields = [['cookie', 'Cookie'], ['proxy', '代理地址']] as const
 const busy = ref(false)
@@ -131,7 +135,7 @@ function syncTranslations() {
   })
 }
 
-function choose(field: keyof Paths | 'legacy_database' | 'legacy_config', kind: string) {
+function choose(field: Exclude<keyof Paths, 'disable_webp'> | 'legacy_database' | 'legacy_config', kind: string) {
   run(async () => {
     const path = await selectPath(kind)
     if (!path) return
@@ -222,6 +226,16 @@ function submit() {
                 <button v-if="key === 'translations' && current" type="button" class="secondary shrink-0"
                         :disabled="!canSync || busy" @click="syncTranslations">{{ syncing ? '正在同步…' : '同步标签翻译' }}</button>
               </div>
+              <label v-if="current && !heading" class="flex cursor-pointer items-start gap-2 text-sm">
+                <input v-model="convertWebP" type="checkbox" aria-label="转换图片为 WebP" aria-describedby="webp-hint"
+                       class="mt-0.5 size-4 accent-teal-700">
+                <span>转换图片为 WebP
+                  <span id="webp-hint" class="mt-1 block text-xs leading-5 text-slate-600">
+                    从原件打包时转换图片并统一编号，可能有损或增大体积。关闭后沿用原打包规则。<br>
+                    所有工作库共用此设置。保存不会重打已有 CBZ，处理旧包请用「更多工具」。
+                  </span>
+                </span>
+              </label>
               <div v-if="current && heading" class="text-xs leading-5 text-slate-600">
                 <p v-if="!canSync">请先选择翻译文件并保存设置，再回到这里同步。</p>
                 <p v-else>同步会立即更新工作库。译名变化影响入库内容时，相关漫画需要重新打包。</p>
