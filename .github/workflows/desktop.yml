@@ -46,32 +46,36 @@ jobs:
           fi
       - name: 构建本地桌面应用
         run: npm run package
-      - name: 合并 macOS 发布版的两种架构
-        if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'macOS'
-        run: |
-          binary=build/ucm.app/Contents/MacOS/ucm
-          arch=$(go env GOARCH)
-          cp "$binary" "build/ucm-$arch"
-          if [ "$arch" = arm64 ]; then other=amd64; else other=arm64; fi
-          CGO_ENABLED=1 GOARCH="$other" node package.mjs
-          lipo -create "$binary" "build/ucm-$arch" -output build/ucm-universal
-          mv build/ucm-universal "$binary"
-          lipo "$binary" -verify_arch arm64
-          lipo "$binary" -verify_arch x86_64
-          codesign --force --sign - build/ucm.app
       - name: 验证桌面功能、产物启动、重开与旧库恢复
         env:
           EHV_TEST_LAUNCH: '1'
         run: go test -count=1 ./...
-      - name: 制作 macOS 通用安装镜像
+      - name: 分别制作 Apple 芯片和 Intel 安装镜像
         if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'macOS'
         run: |
-          mkdir build/image
-          ditto build/ucm.app build/image/ucm.app
-          ln -s /Applications build/image/Applications
-          cp LICENSE build/image/LICENSE.txt
-          hdiutil create -volname ucm -srcfolder build/image -fs HFS+ -format UDZO build/ucm.dmg
-          hdiutil verify build/ucm.dmg
+          native=$(go env GOARCH)
+          if [ "$native" = arm64 ]; then other=amd64; else other=arm64; fi
+          # 先封装刚通过启动验收的本机版，再复用前端产物交叉编译。
+          for arch in "$native" "$other"; do
+            case "$arch" in
+              arm64) suffix=arm64; machine=arm64 ;;
+              amd64) suffix=x64; machine=x86_64 ;;
+              *) echo "不支持的 macOS 架构 $arch" >&2; exit 1 ;;
+            esac
+            if [ "$arch" != "$native" ]; then
+              CGO_ENABLED=1 GOARCH="$arch" node package.mjs
+            fi
+            image="build/image-$suffix"
+            dmg="build/ucm-macOS-$suffix.dmg"
+            mkdir "$image"
+            ditto build/ucm.app "$image/ucm.app"
+            test "$(lipo -archs "$image/ucm.app/Contents/MacOS/ucm")" = "$machine"
+            codesign --verify --strict --verbose "$image/ucm.app"
+            ln -s /Applications "$image/Applications"
+            cp LICENSE "$image/LICENSE.txt"
+            hdiutil create -volname ucm -srcfolder "$image" -fs HFS+ -format UDZO "$dmg"
+            hdiutil verify "$dmg"
+          done
       - name: 制作并核验 Windows x64 压缩包
         if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'Windows'
         run: |
@@ -84,12 +88,22 @@ jobs:
             }
           }
       - uses: actions/upload-artifact@v7
-        if: env.EXPORT_INSTALLERS == 'true'
+        if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'macOS'
         with:
-          name: ucm-${{ runner.os }}-${{ github.sha }}
-          path: |
-            build/ucm.dmg
-            build/ucm.zip
+          name: ucm-macOS-arm64-${{ github.sha }}
+          path: build/ucm-macOS-arm64.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'macOS'
+        with:
+          name: ucm-macOS-x64-${{ github.sha }}
+          path: build/ucm-macOS-x64.dmg
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'Windows'
+        with:
+          name: ucm-Windows-${{ github.sha }}
+          path: build/ucm.zip
           if-no-files-found: error
 
   publish:
@@ -113,14 +127,18 @@ jobs:
           repo="repos/$GITHUB_REPOSITORY"
           test "$(gh api "$repo/commits/$GITHUB_REF" --jq .sha)" = "$GITHUB_SHA"
           test "$(gh api "$repo/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha)" = "$GITHUB_SHA"
-          test -s ucm.dmg
+          test -s ucm-macOS-arm64.dmg
+          test -s ucm-macOS-x64.dmg
           test -s ucm.zip
-          dmg="ucm-$tag-macOS-universal.dmg"
+          arm="ucm-$tag-macOS-arm64.dmg"
+          intel="ucm-$tag-macOS-x64.dmg"
           zip="ucm-$tag-windows-x64.zip"
-          mv ucm.dmg "$dmg"
+          mv ucm-macOS-arm64.dmg "$arm"
+          mv ucm-macOS-x64.dmg "$intel"
           mv ucm.zip "$zip"
-          sha256sum "$dmg" "$zip" > SHA256SUMS.txt
+          packages=("$arm" "$intel" "$zip")
+          sha256sum "${packages[@]}" > SHA256SUMS.txt
           flags=()
           if [[ "$tag" == *-preview.* ]]; then flags+=(--prerelease --latest=false); fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            --title "ucm ${tag#v}" "${flags[@]}" "$dmg" "$zip" SHA256SUMS.txt
+            --title "ucm ${tag#v}" "${flags[@]}" "${packages[@]}" SHA256SUMS.txt

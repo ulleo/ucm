@@ -23,8 +23,11 @@ ucm 可以将本地图片目录、ZIP 和 EhViewer 下载的漫画放在同一�
 
 | 平台 | 下载 | 安装方式 |
 | --- | --- | --- |
-| macOS 13 及以上，Apple 芯片或 Intel | `ucm-v…-macOS-universal.dmg` | 打开镜像，将 `ucm.app` 拖入「应用程序」。 |
+| macOS 13 及以上，Apple 芯片 | `ucm-v…-macOS-arm64.dmg` | 打开镜像，将 `ucm.app` 拖入「应用程序」。 |
+| macOS 13 及以上，Intel 处理器 | `ucm-v…-macOS-x64.dmg` | 打开镜像，将 `ucm.app` 拖入「应用程序」。 |
 | Windows x64 | `ucm-v…-windows-x64.zip` | 解压后运行 `ucm.exe`，需要 WebView2。 |
+
+在苹果菜单打开「关于本机」。芯片为 Apple M 系列时选 `arm64`，处理器为 Intel 时选 `x64`。只需下载对应的一份。旧版本若仅提供 `macOS-universal.dmg`，两种 Mac 都可使用。
 
 macOS 预览版使用临时签名，未经 Apple 公证。Windows 预览版未签名。系统可能提示无法验证开发者或阻止启动。
 
@@ -303,11 +306,11 @@ go vet ./...
 
 在「设置」底部或启动日志的 `app_start.data.version` 查看完整版本。本地开发、分支和 PR 构建显示 `dev-<7 位提交号>`，有未提交改动时追加 `-dirty`，缺少 Git 信息时显示 `dev`。npm 项目版本固定为 `0.0.0-dev`。
 
-手动运行 Desktop 工作流可以获取开发版安装包。macOS 会先合并 Apple 芯片和 Intel 两种架构，再执行启动验收。验收通过后，工作流上传通用 DMG 和 Windows x64 ZIP，产物名称包含构建提交号。
+手动运行 Desktop 工作流后可单独下载对应架构的开发版安装包，产物名称包含构建提交号。macOS 先在构建机上验收本机版，再交叉编译另一架构，分别生成并校验 Apple 芯片和 Intel 两份 DMG，减少单次下载量。Windows 仍生成 x64 ZIP。本地 `npm run package` 只构建当前架构的应用。
 
 发布时，给已合入 `main` 且通过检查的提交打上新标签并推送。使用 `vX.Y.Z-preview.N` 发布预览版，使用 `vX.Y.Z` 发布正式版。应用显示去掉开头 `v` 的版本号。三个版本段均为 0 至 65535 的整数，预览序号为 1 至 9998，各段都不带前导零。
 
-只有推送新版本标签才会自动发布。两个平台都通过构建和验收后，Desktop 会核对标签仍指向本次构建的提交，并确认该提交已合入 `main`，再将两个安装包及 `SHA256SUMS.txt` 上传到 GitHub 发布页。
+只有推送新版本标签才会自动发布。两个平台都通过构建和验收后，Desktop 会核对标签仍指向本次构建的提交，并确认该提交已合入 `main`，再将三个安装包及 `SHA256SUMS.txt` 上传到 GitHub 发布页。
 
 <details>
 <summary>在本地验证应用启动和工作库恢复</summary>
