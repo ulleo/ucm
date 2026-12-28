@@ -153,7 +153,8 @@ h1,h2,h3,p{margin:0}
 .sheetTitle,.volume{display:flex;align-items:center;justify-content:space-between}
 .sheetTitle h2{margin:0 10px}
 .sheet h3{color:var(--muted);font-size:13px;font-weight:500;margin:12px 10px 6px}
-.volume{margin-top:12px;padding:18px 10px 6px;width:100%;border-top:1px solid var(--line);font-weight:550}
+.sheet .globalTitle{border-top:1px solid var(--line);margin-top:14px;padding-top:14px}
+.volume{padding:8px 10px;width:100%;font-weight:550}
 .volume span{display:block;background:#bac4c4;border-radius:20px;width:44px;height:25px;padding:3px}
 .volume span::after{content:'';display:block;width:19px;height:19px;background:white;border-radius:50%;transition:transform .13s}
 .volume[aria-checked=true] span{background:var(--accent)}

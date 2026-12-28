@@ -233,10 +233,10 @@ function renderOverlay(){
   html='<div class="sheet"><div class="sheetTitle"><h2>阅读设置</h2>'+btn('back','close','关闭设置')+'</div>'+
    '<h3>本册阅读方式</h3>'+choice('book','自动识别 · '+(detectStrip(c)?'上下连读':'左右翻页'),!pref,'select-auto')+
    choice('next','左右翻页',pref==='horizontal','select-horizontal')+choice('down','上下连读',pref==='vertical','select-vertical')+
-   '<button class="volume" role="switch" aria-checked="'+volume+'" data-act="volume">音量键翻页<span></span></button>'+
-   '<p>仅在阅读时生效。音量加向前翻或上滚，音量减向后翻或下滚。网页原型用键盘 ↑ 和 ↓ 模拟。</p></div>'
+   '<h3 class="globalTitle">全局设置</h3><button class="volume" role="switch" aria-checked="'+volume+'" data-act="volume">音量键翻页<span></span></button>'+
+   '<p>适用于本机所有漫画。音量加翻上一页或上滚，音量减翻下一页或下滚。离开阅读后恢复调音量。原型用 ↑ 和 ↓ 模拟。</p></div>'
  }else if(modal==='help'){
-  html='<div class="sheet"><h2>阅读操作</h2><p>左右翻页时，拖动可看相邻页，轻点左侧或右侧立即换页。轻点中间显示或收起工具栏，双击中间放大或还原。放大后拖动只移动图片。</p><p>条漫可上下连续滑动。点底部阅读方式可切换模式，或在右上角阅读设置里开启音量键翻页。</p><button class="primary" data-act="back">知道了</button></div>'
+  html='<div class="sheet"><h2>阅读操作</h2><p>左右翻页时，拖动可看相邻页，轻点左侧或右侧立即换页。轻点中间显示或收起工具栏，双击中间放大或还原。放大后拖动只移动图片。</p><p>条漫可上下连续滑动。点底部阅读方式可切换模式，音量键翻页在右上角「阅读设置」中开启，对所有漫画生效。</p><button class="primary" data-act="back">知道了</button></div>'
  }
  over.innerHTML=html?'<div class="layer"><button class="shade" data-act="back" aria-label="关闭"></button>'+html+'</div>':''
  if(modal==='menu')$('.drawer .scroll').scrollTop=sy
