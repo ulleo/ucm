@@ -220,6 +220,79 @@ class WindowTest {
         }
     }
 
+    @Test fun activeStripChaptersSurviveAssemblyAndAdjacentPrefetch() = runBlocking {
+        for (height in listOf(200, 150)) {
+            val desktop = StripDesktop(listOf(50, 50, 50, 100) + List(12) { 100 })
+            val start = ReadingStart("seasons", desktop.members.first())
+            val state = ReaderState(this, desktop, prefs, start, true) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, height))
+                withTimeout(5000) {
+                    while (state.scene == null && state.problem == null) delay(10)
+                    assertNull(state.problem)
+                    assertEquals(if (height == 200) 4 else 3, state.scene!!.tiles.size)
+                    state.shown(state.scene!!)
+                    desktop.prefetched.await()
+                    repeat(6) {
+                        val before = state.scene
+                        state.step(1)
+                        while (before === state.scene && state.problem == null) delay(10)
+                        assertNull(state.problem)
+                        state.shown(state.scene!!)
+                    }
+                    assertTrue(desktop.sessions.size <= state.scene!!.tiles.size + 3)
+                    val before = state.scene
+                    state.step(-1)
+                    while (before === state.scene && state.problem == null) delay(10)
+                    assertNull(state.problem)
+                }
+            } finally {
+                state.close()
+            }
+            assertTrue(desktop.sessions.isEmpty())
+        }
+    }
+
+    private class StripDesktop(private val heights: List<Int>) : ViewerRemote {
+        val members = heights.indices.map { Member("chapter-$it", "id-$it", readable = true) }
+        val sessions = mutableMapOf<String, Int>()
+        val prefetched = CompletableDeferred<Unit>()
+        private var sequence = 0
+        override val computerId = "test"
+        override val library = ViewerLibrary("work", "target", "current", false)
+        override val cacheDir: File get() = error("正文不可写入磁盘")
+
+        private fun chapter(request: JSONObject) = sessions[request.getString("session")]
+            ?: throw ViewerFailure("expired", "会话已关闭")
+
+        override suspend fun post(path: String, body: String): String {
+            val request = JSONObject(body)
+            when (path) {
+                "open" -> {
+                    val index = members.indexOfFirst { it.bookId == request.getString("bookId") }
+                    val id = "session-${++sequence}"
+                    sessions[id] = index
+                    return Json.encodeToString(Session(id, "v", 1, members, 1, true, listOf(PageSize(100, heights[index], 1))))
+                }
+                "check" -> chapter(request)
+                "close" -> sessions.remove(request.getString("session"))
+                else -> error(path)
+            }
+            return body
+        }
+
+        override suspend fun fetch(path: String, body: String): ViewerBytes {
+            val request = JSONObject(body)
+            val index = chapter(request)
+            if (request.getBoolean("prefetch")) prefetched.complete(Unit)
+            val bitmap = Bitmap.createBitmap(100, heights[index], Bitmap.Config.ARGB_8888)
+            val buffer = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, buffer)
+            return ViewerBytes(buffer.toByteArray(), "v", "image-$index", request.getString("operation"), "image/png")
+        }
+    }
+
     private inner class Desktop(
         private val total: Int = 1, private val rejectPrefetch: Boolean = false, private val shortLast: Boolean = false,
     ) : ViewerRemote {

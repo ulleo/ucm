@@ -155,9 +155,20 @@ internal class ReaderState(
                 problem = error as? ViewerFailure ?: ViewerFailure("invalid", "无法读取页面，请重试")
             } finally {
                 timer.cancel()
-                if (isActive) loading = false
+                if (isActive) {
+                    loading = false
+                    if (problem != null || preview != null) retainWindow()
+                }
             }
         }
+    }
+
+    private suspend fun retainWindow() {
+        reader.retain(buildSet {
+            scene?.tiles?.forEach { add(it.slice.pos.book) }
+            preview?.tiles?.forEach { add(it.slice.pos.book) }
+            if (problem != null) failed?.let { add(it.book) }
+        })
     }
 
     private suspend fun display(next: Scene) {
@@ -173,6 +184,7 @@ internal class ReaderState(
         }
         scene = next
         resetDrag()
+        retainWindow()
     }
 
     // Called after the window's content has actually been drawn. A preview,
