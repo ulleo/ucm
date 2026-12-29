@@ -29,7 +29,7 @@ func scanTarget(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) 
 		return tasks.Result{}, err
 	}
 	rootInfo, _ := os.Stat(lib.Root())
-	inv, err := inventoryTarget(lib.Root(), report)
+	inv, err := inventoryTarget(lib.Root(), report, nil)
 	if err != nil {
 		return tasks.Result{}, err
 	}

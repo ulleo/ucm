@@ -49,7 +49,7 @@ type webPLibrary struct {
 	files    map[string]targetCandidate
 }
 
-func openWebPLibrary(db *sql.DB, p Paths, report tasks.Report) (*webPLibrary, error) {
+func openWebPLibrary(db *sql.DB, p Paths, report tasks.Report, stopped func() bool) (*webPLibrary, error) {
 	if p.Kavita == "" {
 		return nil, errors.New("请先在设置中选择目标书库。")
 	}
@@ -68,7 +68,7 @@ func openWebPLibrary(db *sql.DB, p Paths, report tasks.Report) (*webPLibrary, er
 		conn.Close()
 		return nil, errors.New("目标书库不可用，请检查磁盘。")
 	}
-	inv, err := inventoryTarget(lib.Root(), report)
+	inv, err := inventoryTarget(lib.Root(), report, stopped)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -82,7 +82,7 @@ func openWebPLibrary(db *sql.DB, p Paths, report tasks.Report) (*webPLibrary, er
 
 func (s *Service) StartWebPInventory() (string, error) {
 	return s.startTask(webPInventoryPhase, func(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) {
-		l, err := openWebPLibrary(db, p, report)
+		l, err := openWebPLibrary(db, p, report, nil)
 		if err != nil {
 			return tasks.Result{}, err
 		}

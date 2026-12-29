@@ -353,6 +353,39 @@ func TestWebPBatchDetectsPathClaimedByBackupTrigger(t *testing.T) {
 	}
 }
 
+func TestWebPBatchStopsBeforeFinishingRescan(t *testing.T) {
+	s, p := webPBooks(t, "春", "夏", "秋", "冬")
+	if err := os.Rename(p.Download, p.Download+"离线"); err != nil {
+		t.Fatal(err)
+	}
+	id, inv := webPInventory(t, s)
+	gids := []string{"ehv:1", "ehv:2"}
+	backups := t.TempDir()
+	for _, phase := range []string{"webp_trial", "webp_convert"} {
+		out := runScan(t, s, phase, func() (string, error) {
+			var task string
+			var err error
+			if phase == "webp_trial" {
+				task, err = s.StartWebPTrial(id, gids)
+			} else {
+				task, err = s.StartWebPConversion(id, gids, backups)
+			}
+			if err == nil && !s.StopWebPTask(task) {
+				t.Error("未接受停止请求")
+			}
+			return task, err
+		})
+		r := out.Result
+		if r == nil || r.WebP == nil || !r.WebP.Stopped || r.Total != 2 || r.Success+r.Failed+r.Skipped != 0 || len(r.Errors) != 0 || out.Current >= len(inv.Items) {
+			t.Error(out, r)
+		}
+	}
+	_, after := webPInventory(t, s)
+	if after.BackupDir != inv.BackupDir || after.Items[0].Status != "ready" || after.Items[1].Status != "ready" {
+		t.Fatal("停止时改写了备份设置或作品", after)
+	}
+}
+
 func TestWebPBatchStopsAfterCurrentBook(t *testing.T) {
 	s, p := webPBooks(t, "春", "夏")
 	id, inv := webPInventory(t, s)

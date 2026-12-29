@@ -40,7 +40,24 @@ func (s *Service) startWebP(phase, id string, gids []string, backupDir string, d
 		if err != nil {
 			return tasks.Result{}, err
 		}
-		l, err := openWebPLibrary(db, p, report)
+		current, _ := s.tasks.Progress("")
+		stopRequested := func() bool {
+			stop := s.stopWebP.Load()
+			return stop != nil && *stop == current.ID
+		}
+		r := tasks.Result{Total: len(items), WebP: &tasks.WebPResult{}}
+		finish := func(stopped bool) (tasks.Result, error) {
+			r.WebP.Stopped = stopped
+			r.WebP.ElapsedMS = time.Since(started).Milliseconds()
+			return r, nil
+		}
+		if stopRequested() {
+			return finish(true)
+		}
+		l, err := openWebPLibrary(db, p, report, stopRequested)
+		if errors.Is(err, errInventoryStopped) {
+			return finish(true)
+		}
 		if err != nil {
 			return tasks.Result{}, err
 		}
@@ -51,36 +68,33 @@ func (s *Service) startWebP(phase, id string, gids []string, backupDir string, d
 		l.disk = disk.defaults()
 		l.trial = phase == webPTrialPhase
 		if !l.trial && slices.ContainsFunc(items, func(item WebPItem) bool { return item.Backup }) {
+			if stopRequested() {
+				return finish(true)
+			}
 			l.backups, err = s.openWebPBackups(p, backupDir)
 			if err != nil {
 				return tasks.Result{}, err
 			}
 			defer l.backups.dir.Close()
 		}
-		r := tasks.Result{Total: len(items), WebP: &tasks.WebPResult{}}
-		current, _ := s.tasks.Progress("")
 		for i, item := range items {
-			if stop := s.stopWebP.Load(); stop != nil && *stop == current.ID {
-				r.WebP.Stopped = true
-				break
+			if stopRequested() {
+				return finish(true)
 			}
 			if err := l.available(); err != nil {
-				r.WebP.Stopped = true
 				r.Errors = append(r.Errors, err.Error())
-				break
+				return finish(true)
 			}
 			report(i+1, r.Total, "正在处理 "+item.Title)
 			if err := l.convert(item, &r); err != nil {
 				r.Failed++
 				r.Errors = append(r.Errors, fmt.Sprintf("%s（%s）：%v", item.Title, item.GID, err))
 				if stopWebPBatch(err) || l.available() != nil {
-					r.WebP.Stopped = true
-					break
+					return finish(true)
 				}
 			}
 		}
-		r.WebP.ElapsedMS = time.Since(started).Milliseconds()
-		return r, nil
+		return finish(false)
 	})
 }
 
