@@ -91,6 +91,9 @@ func (s *Service) rememberWebPBackup(p Paths, root string) error {
 	if err := checkSettingsFile(path); err != nil {
 		return err
 	}
+	if err := isolate([]string{path}, p.Database, p.Kavita, root); err != nil {
+		return errors.New("桌面设置不能覆盖工作库或写入书库、备份目录。")
+	}
 	if _, err := p.protectedSources().check(path); err != nil {
 		return err
 	}
