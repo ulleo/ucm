@@ -26,6 +26,20 @@ internal data class Scene(
         else -> progress
     }
     val strip get() = view.layout == Layout.Strip
+
+    // Stay inside exactly the same authorized, visible parts. Let load handle
+    // a part entering/leaving, a broken page or the next-chapter affordance.
+    fun shifted(delta: Int): Scene? {
+        if (!strip || blocked != null || boundary != null) return null
+        val first = tiles.first().slice
+        val bottom = view.height + delta
+        if (delta !in first.top until first.bottom || bottom <= last.top || bottom > last.bottom) return null
+        if (delta > 0 && bottom == last.bottom && last.part == last.pos.size.parts - 1 &&
+            last.pos.page == last.pos.book.data.total) return null
+        return copy(offset = offset + delta, tiles = tiles.map { (slice, picture) ->
+            Tile(slice.copy(top = slice.top - delta, bottom = slice.bottom - delta), picture)
+        })
+    }
 }
 
 // Assemble the visible window first. A prepared page is never a drawable tile

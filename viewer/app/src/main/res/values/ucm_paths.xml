@@ -1,0 +1,6 @@
+<resources>
+    <!-- Shared by the full icon and the transparent launcher foreground. -->
+    <string name="ucm_c" translatable="false">M598 244V368H467C374 368 320 424 320 512C320 600 374 656 467 656H491V780H466C301 780 185 670 185 512C185 354 301 244 466 244Z</string>
+    <string name="ucm_m" translatable="false">M523 780V475H612L683 596L754 475H843V780H757V632L688 746H678L609 632V780Z</string>
+    <string name="ucm_rays" translatable="false">M631 244H726L671 368H631ZM698 376L761 244H843V310L711 395ZM722 415L843 347V442H722Z</string>
+</resources>

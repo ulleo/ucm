@@ -2,36 +2,30 @@ package com.ulleo.ucm.viewer.shelf
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.edit
 import androidx.lifecycle.compose.LifecycleResumeEffect
-import com.ulleo.ucm.viewer.R
 import com.ulleo.ucm.viewer.ViewerFailure
 import com.ulleo.ucm.viewer.ViewerRemote
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updateNotice: String?) {
     val context = LocalContext.current
@@ -48,12 +42,12 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updat
     val shelf = remember(remote, history, tv) { Shelf(remote, history, (if (tv) 128L else 256L) shl 20) }
     val state = remember(history) { Browse(history) }
     var layout by remember { mutableIntStateOf(device.getInt("layout", 3)) }
-    var menu by remember { mutableStateOf(false) }
     var reset by remember { mutableIntStateOf(0) }
     var message by remember(state.refresh) { mutableStateOf("") }
     var loading by remember(state.refresh) { mutableStateOf(true) }
     var offline by remember { mutableStateOf(false) }
     val grid = key(reset) { rememberLazyGridState() }
+    val counts = if (loading) null else remember(shelf, state.refresh) { PageCounts(shelf, message.isNotEmpty()) }
 
     LifecycleResumeEffect(state) {
         state.resume()
@@ -78,7 +72,6 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updat
 
     fun select(group: Group) {
         state.select(group)
-        menu = false
         reset++
     }
 
@@ -94,20 +87,16 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updat
             val detail = state.detail
             if (detail != null) {
                 key(detail.cardId) {
-                    BookDetail(remote, shelf, detail, tv, wide, offline, state::back)
+                    Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+                        BookDetail(remote, shelf, detail, tv, wide, offline, state::back)
+                    }
                 }
-            } else {
+            } else CategoryDrawer(state, tv, remote, device, ::select, onSettings) { openMenu ->
                 val columns = if (tv) (if (wide) 6 else 3) else layout
-                val swipe = if (tv) Modifier else Modifier.pointerInput(Unit) {
-                    var distance = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { distance = if (it.x in 24.dp.toPx()..92.dp.toPx()) 0f else Float.NaN },
-                        onHorizontalDrag = { _, delta -> distance += delta },
-                        onDragEnd = { if (distance > 48.dp.toPx()) menu = true },
-                    )
-                }
-                val openMenu = { menu = true }
-                Column(Modifier.fillMaxSize().then(swipe).padding(horizontal = if (wide) 32.dp else 10.dp)
+                val pull = rememberPullToRefreshState()
+                val refresh = if (tv) Modifier else Modifier
+                    .pullToRefresh(isRefreshing = loading, state = pull, onRefresh = state::resume)
+                Column(Modifier.fillMaxSize().systemBarsPadding().then(refresh).padding(horizontal = if (wide) 32.dp else 10.dp)
                     .onPreviewKeyEvent {
                         if (it.key != Key.Menu) false else {
                             if (it.type == KeyEventType.KeyDown) openMenu()
@@ -118,7 +107,13 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updat
                         Tool(Symbol.Menu, action = openMenu)
                         Text(state.category.name, Modifier.weight(1f).padding(start = 5.dp), fontWeight = FontWeight.Bold,
                             fontSize = 21.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Tool(Symbol.Refresh, request = tv && state.cards.isEmpty() && !loading, action = state::resume)
+                        if (loading || !tv && pull.distanceFraction > 0f) {
+                            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
+                                if (loading) CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+                                else CircularProgressIndicator(progress = { pull.distanceFraction.coerceAtMost(1f) },
+                                    modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                            }
+                        } else Tool(Symbol.Refresh, request = tv && state.cards.isEmpty(), action = state::resume)
                         if (!tv) {
                             val symbol = when (layout) {
                                 3 -> Symbol.Three
@@ -139,7 +134,6 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updat
                             TextButton(onClick = { select(Updates) }) { Text("清除筛选") }
                         }
                     }
-                    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     val incomplete = state.catalog?.version.isNullOrEmpty()
                     val note = when {
                         message.isNotEmpty() -> "$message · 请刷新重试"
@@ -156,7 +150,7 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updat
                             maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                     if (state.cards.isEmpty()) {
-                        Column(Modifier.weight(1f).fillMaxWidth().padding(24.dp),
+                        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
                             verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                             val empty = when {
                                 incomplete -> if (message.isEmpty()) "" else "暂时无法取得完整书目"
@@ -169,14 +163,10 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updat
                         }
                     } else {
                         key(reset) {
-                            Wall(shelf, state, columns, tv, grid, offline, Modifier.weight(1f), openMenu)
+                            Wall(shelf, state, columns, tv, grid, offline, counts, Modifier.weight(1f), openMenu)
                         }
                     }
                     if (wide) Hint("←  分类         确认  查看详情         返回  上一级", Modifier.padding(10.dp))
-                }
-                if (menu) Categories(state, tv, { menu = false }, ::select) {
-                    menu = false
-                    onSettings()
                 }
             }
         }
@@ -186,7 +176,7 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updat
 @Composable
 private fun Wall(
     shelf: Shelf, state: Browse, columns: Int, tv: Boolean, grid: LazyGridState, offline: Boolean,
-    modifier: Modifier, openMenu: () -> Unit,
+    counts: PageCounts?, modifier: Modifier, openMenu: () -> Unit,
 ) {
     var restore by remember { mutableStateOf(tv) }
     val groups = remember(state.catalog) { state.catalog?.groups?.associate { it.groupId to it.name }.orEmpty() }
@@ -219,6 +209,23 @@ private fun Wall(
                     horizontalArrangement = Arrangement.spacedBy(15.dp)) {
                     Cover(shelf, book.cover, book.title, offline, Modifier.width(74.dp), badge, revision = state.refresh)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) { title() }
+                    val pages by key(book) {
+                        produceState("—", counts) {
+                            if (counts == null) return@produceState
+                            snapshotFlow {
+                                !grid.isScrollInProgress && grid.layoutInfo.visibleItemsInfo.any { it.key == book.cardId }
+                            }.first { it }
+                            value = counts.label(book)
+                        }
+                    }
+                    Column(Modifier.padding(end = 6.dp), horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        if (book.seriesId.isNotEmpty()) {
+                            Text("${book.members.size} 章", fontSize = 14.sp, color = colors.primary,
+                                fontWeight = FontWeight.SemiBold)
+                        }
+                        Hint("$pages 页")
+                    }
                 }
             } else {
                 Column(open.fillMaxWidth()) {
@@ -229,51 +236,6 @@ private fun Wall(
                         title()
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Categories(
-    state: Browse, tv: Boolean, close: () -> Unit, choose: (Group) -> Unit, settings: () -> Unit,
-) {
-    val groups = listOf(Updates, Recent) + state.catalog?.groups.orEmpty()
-    val initial = groups.indexOfFirst { it.groupId == state.category.groupId }.coerceAtLeast(0)
-    Dialog(close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        val list = rememberLazyListState(initialFirstVisibleItemIndex = (initial - 3).coerceAtLeast(0))
-        var restore by remember { mutableStateOf(tv) }
-        Box(Modifier.fillMaxSize().onPreviewKeyEvent {
-            if (it.type == KeyEventType.KeyDown && (it.key == Key.DirectionRight || it.key == Key.Menu)) {
-                close()
-                true
-            } else false
-        }) {
-            Spacer(Modifier.fillMaxSize().clickable { close() })
-            Column(Modifier.widthIn(max = if (tv) 290.dp else 336.dp).fillMaxWidth(if (tv) 1f else .88f)
-                .fillMaxHeight().background(colors.surface, RoundedCornerShape(topEnd = 18.dp, bottomEnd = 18.dp))
-                .padding(14.dp)) {
-                Row(Modifier.height(52.dp).padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Image(painterResource(R.drawable.viewer_icon), null, Modifier.size(33.dp))
-                    Text("ucm Viewer", Modifier.padding(start = 10.dp), fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                }
-                LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(vertical = 8.dp)) {
-                    items(groups, key = Group::groupId) { group ->
-                        if (group == groups.getOrNull(2)) {
-                            HorizontalDivider(Modifier.padding(vertical = 10.dp), color = colors.onSurface.copy(alpha = .12f))
-                            Hint("书库分组", Modifier.padding(start = 14.dp, bottom = 8.dp))
-                        }
-                        val active = group.groupId == state.category.groupId
-                        Text(group.name, Modifier.fillMaxWidth().press(active && restore, onFocus = { restore = false }) {
-                            choose(group)
-                        }.background(if (active) colors.surfaceVariant else Color.Transparent)
-                            .padding(horizontal = 14.dp, vertical = 13.dp),
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) colors.primary else colors.onSurface)
-                    }
-                }
-                HorizontalDivider(color = colors.onSurface.copy(alpha = .12f))
-                Text("设置", Modifier.fillMaxWidth().press(action = settings).padding(14.dp), color = colors.primary)
             }
         }
     }

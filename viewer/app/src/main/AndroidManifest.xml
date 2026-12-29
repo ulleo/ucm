@@ -8,12 +8,13 @@
     <application
         android:allowBackup="false"
         android:banner="@drawable/tv_banner"
-        android:icon="@drawable/viewer_icon"
+        android:icon="@mipmap/viewer_launcher"
         android:label="ucm Viewer"
         android:theme="@style/ViewerTheme"
         android:usesCleartextTraffic="false">
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

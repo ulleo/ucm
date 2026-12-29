@@ -1,11 +1,12 @@
+<!-- Same paths and colors as frontend/public/ucm.svg. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#007969"
-        android:pathData="M30,4 H78 Q104,4 104,30 V78 Q104,104 78,104 H30 Q4,104 4,78 V30 Q4,4 30,4 Z" />
-    <path android:fillColor="#FFFFFF"
-        android:pathData="M21,28 Q37,25 51,35 V82 Q37,72 21,75 Z" />
-    <path android:fillColor="#84EBC8"
-        android:pathData="M57,35 Q71,25 87,28 V75 Q71,72 57,82 Z" />
-    <path android:fillColor="#007969"
-        android:pathData="M67,26 H78 V54 L72.5,49 L67,54 Z" />
+    android:width="48dp" android:height="48dp" android:viewportWidth="1024" android:viewportHeight="1024">
+    <path android:fillColor="#181E27" android:pathData="M386 100H638
+        C730 100 776 100 825 128C854 145 879 170 896 199C924 248 924 294 924 386V638
+        C924 730 924 776 896 825C879 854 854 879 825 896C776 924 730 924 638 924H386
+        C294 924 248 924 199 896C170 879 145 854 128 825C100 776 100 730 100 638V386
+        C100 294 100 248 128 199C145 170 170 145 199 128C248 100 294 100 386 100Z" />
+    <path android:fillColor="#FAFBFF" android:pathData="@string/ucm_c" />
+    <path android:fillColor="#FAFBFF" android:pathData="@string/ucm_m" />
+    <path android:fillColor="#FFCB57" android:pathData="@string/ucm_rays" />
 </vector>

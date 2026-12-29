@@ -88,6 +88,7 @@ func TestViewerExportProtectsSources(t *testing.T) {
 }
 
 type viewerMember struct {
+	PageCount                                                    int
 	BookID, PathID, Title, Chapter, Status, Reason, Group, Cover string
 	Readable, Special                                            bool
 	Tags, Authors, Series                                        []string
@@ -240,7 +241,7 @@ func viewerBooks(t *testing.T, pages ...string) (*library.Service, string) {
 }
 
 func TestViewerDetailRevalidatesPackAndProgressPath(t *testing.T) {
-	s, path := viewerBooks(t, coverPNG(t, 11, 12))
+	s, path := viewerBooks(t, coverPNG(t, 11, 12), "broken image")
 	v := viewerAt(t, s, t.TempDir())
 	got := ask(t, v, "catalog", body{}, "")
 	card := got.Cards[0]
@@ -250,6 +251,9 @@ func TestViewerDetailRevalidatesPackAndProgressPath(t *testing.T) {
 	}
 	req := body{"epoch": got.Library.Epoch, "cardId": card.CardID}
 	d := ask(t, v, "detail", req, "")
+	if n := d.Card.Members[0].PageCount; n != 2 {
+		t.Fatalf("详情应按阅读器页码计数，包含坏页、排除附件，实际 %d 页", n)
+	}
 	if !d.Card.Members[0].Readable || d.Card.Members[0].Group != "Artist" || d.Card.Members[0].PathID != m.PathID {
 		t.Fatal("详情应验证当前包", d)
 	}
@@ -261,7 +265,7 @@ func TestViewerDetailRevalidatesPackAndProgressPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	missing := ask(t, v, "detail", req, "").Card.Members[0]
-	if missing.Readable || missing.Reason == "" || missing.PathID != m.PathID {
+	if missing.PageCount != 0 || missing.Readable || missing.Reason == "" || missing.PathID != m.PathID {
 		t.Fatal("缺包不能清掉历史", missing)
 	}
 	if err := os.Rename(path+".bak", path); err != nil {
@@ -269,7 +273,7 @@ func TestViewerDetailRevalidatesPackAndProgressPath(t *testing.T) {
 	}
 	editPack(t, s, "UPDATE manga SET final_title='新标题',status='organized'")
 	stale := ask(t, v, "detail", req, "").Card.Members[0]
-	if stale.Title != "新标题" || stale.Readable || stale.Status != "organized" || stale.PathID != m.PathID {
+	if stale.PageCount != 0 || stale.Title != "新标题" || stale.Readable || stale.Status != "organized" || stale.PathID != m.PathID {
 		t.Fatal("详情仍是旧版", stale)
 	}
 	editPack(t, s, "DELETE FROM manga")

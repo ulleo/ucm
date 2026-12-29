@@ -29,6 +29,25 @@ class ShelfTest {
     private val one = Member("1", "one")
     private val two = Member("2", "two")
     private val seasons = Card("series:1", "四季", listOf(one, two), "1", groupIds = listOf("甲", "乙"))
+
+    @Test fun filterAndPinKnownGroupsWithoutMovingTheShelfOrDuplicatingEntries() {
+        val first = Group("甲", "作者 A", "folder")
+        val other = Group("乙", "社团 AB", "folder")
+        val last = Group("丙", "多作者", "multiple")
+        val browse = Browse(history)
+        browse.show(Catalog("1", listOf(seasons, rain),
+            listOf(Group("pending", "待整理", "pending"), first, other, last)))
+        val favorites = setOf("丙", "乙", "pending", "已移除")
+        assertEquals(listOf(Updates, Recent, other, last, first), browse.categories("", favorites))
+        assertEquals(listOf(other, first), browse.categories(" a ", favorites))
+        assertEquals(listOf(last, first), browse.categories("作者", favorites))
+        assertTrue(browse.categories("待整理", favorites).isEmpty())
+        assertTrue(browse.categories("四季", favorites).isEmpty())
+        assertEquals(listOf(Updates, Recent, first, other, last), browse.categories(" ", emptySet()))
+        assertEquals(listOf(seasons, rain), browse.cards)
+        assertEquals(Updates, browse.category)
+    }
+
     private fun page(
         cards: List<Card>, id: String = "s1", cursor: String = "", version: String = "v1",
         removed: String = "[]", scan: Long = 0, unchanged: Boolean = false,

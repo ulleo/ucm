@@ -93,7 +93,7 @@ internal fun BookDetail(
             }
         }
         if (card == null) {
-            if (message.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (message.isEmpty()) CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).padding(20.dp))
             return@Column
         }
         val plan = shelf.history.plan(card)

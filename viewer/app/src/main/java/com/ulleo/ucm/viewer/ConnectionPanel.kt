@@ -8,12 +8,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -40,6 +45,7 @@ private val colors @Composable get() = MaterialTheme.colorScheme
 @Composable
 internal fun ConnectionPanel(model: ViewerModel, tv: Boolean, permitted: Boolean, requestAccess: () -> Unit) {
     val step = if (permitted) model.panel else Panel.Computers
+    if (step == Panel.Settings && !tv) return PhoneSettings(model)
     val heading = when (step) {
         Panel.Computers -> "连接电脑"
         Panel.Confirm -> "核对电脑身份"
@@ -72,7 +78,9 @@ internal fun ConnectionPanel(model: ViewerModel, tv: Boolean, permitted: Boolean
             val body: @Composable ColumnScope.() -> Unit = {
                 if (!wide) Column { description() }
                 if (step == Panel.Computers || step == Panel.Settings) ModeRow(model, step)
-                if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                if (model.busy) CircularProgressIndicator(
+                    Modifier.align(Alignment.CenterHorizontally).size(24.dp), strokeWidth = 2.dp,
+                )
                 if (model.message.isNotEmpty()) Hint(model.message, highlight = true)
                 when {
                     !permitted -> PermissionPanel(model, requestAccess)
@@ -86,7 +94,7 @@ internal fun ConnectionPanel(model: ViewerModel, tv: Boolean, permitted: Boolean
                         Action("不一致，返回", onClick = model::back)
                     }
                     step == Panel.Password -> Password(model)
-                    step == Panel.Settings -> SettingsPanel(model)
+                    step == Panel.Settings -> TelevisionSettings(model)
                 }
             }
             val scroll = key(step) { rememberScrollState() }
@@ -229,8 +237,7 @@ private fun Password(model: ViewerModel) {
 }
 
 @Composable
-private fun SettingsPanel(model: ViewerModel) {
-    val saved = model.login ?: return
+private fun ComputerInfo(saved: Login) {
     val session = saved.session
     Section(session.computerName)
     Hint("${saved.address}  ·  UCM ${session.ucmVersion}")
@@ -241,12 +248,131 @@ private fun SettingsPanel(model: ViewerModel) {
         session.library.readOnly -> Hint("工作库为只读，暂时只能浏览资料", true)
         session.library.targetId.isBlank() -> Hint("目标书库未确认，暂时只能浏览资料", true)
     }
+}
+
+@Composable
+private fun PhoneSettings(model: ViewerModel) {
+    val saved = model.login ?: return
+    var confirmLogout by remember(saved) { mutableStateOf(false) }
+    val shape = RoundedCornerShape(16.dp)
+    Column(Modifier.fillMaxSize().background(Color(0xFFF3F7F6)).safeDrawingPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Row(Modifier.fillMaxWidth().background(colors.surface).padding(6.dp, 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = model::back) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, if (model.remote != null) "返回书架" else "返回")
+            }
+            Text("设置", Modifier.weight(1f).padding(start = 6.dp), fontSize = 21.sp, fontWeight = FontWeight.Bold)
+            if (model.busy) {
+                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                TextButton(onClick = model::back) { Text("取消") }
+            }
+        }
+        Column(Modifier.widthIn(max = 540.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (model.message.isNotEmpty()) Hint(model.message, highlight = true)
+            Text("电脑连接", color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Surface(shape = shape) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ComputerInfo(saved)
+                    HorizontalDivider(color = colors.surfaceVariant)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(model::retry, Modifier.weight(1f), enabled = !model.busy) { Text("重新连接") }
+                        VerticalDivider(Modifier.height(18.dp), color = colors.surfaceVariant)
+                        TextButton(model::changeAddress, Modifier.weight(1f), enabled = !model.busy) { Text("更换地址") }
+                    }
+                }
+            }
+            Text("应用", Modifier.padding(top = 8.dp), color = colors.primary,
+                fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+            Surface(shape = shape) {
+                Column {
+                    PhoneModePicker(model)
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.surfaceVariant)
+                    Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Image(painterResource(R.drawable.viewer_icon), null, Modifier.size(40.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("ucm Viewer · ${versionChannel(BuildConfig.VERSION_NAME)}",
+                                fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                            Text(BuildConfig.VERSION_NAME, color = colors.onSurfaceVariant,
+                                fontSize = 13.sp, lineHeight = 18.sp)
+                        }
+                        TextButton(model::checkUpdate, enabled = !model.busy) { Text("检查更新") }
+                    }
+                    if (model.update != null) {
+                        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) { AvailableUpdate(model) }
+                    }
+                }
+            }
+            Hint("界面选择和阅读记录只保存在本机。")
+            TextButton(onClick = { confirmLogout = true }, enabled = !model.busy,
+                modifier = Modifier.align(Alignment.CenterHorizontally).padding(top = 16.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) { Text("退出登录") }
+        }
+    }
+    if (confirmLogout) AlertDialog(
+        onDismissRequest = { confirmLogout = false },
+        containerColor = colors.surface,
+        title = { Text("退出登录？") },
+        text = { Text("退出会清除本机书目、详情和封面，保留阅读记录。") },
+        dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("取消") } },
+        confirmButton = {
+            TextButton(enabled = !model.busy, onClick = {
+                confirmLogout = false
+                model.logout()
+            }) { Text("确认退出", color = colors.error) }
+        },
+    )
+}
+
+@Composable
+private fun PhoneModePicker(model: ViewerModel) {
+    var expanded by remember { mutableStateOf(false) }
+    val focus = remember { FocusRequester() }
+    Row(Modifier.fillMaxWidth().focusRequester(focus).clickable { expanded = true }.padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text("界面模式", Modifier.weight(1f), fontWeight = FontWeight.Medium)
+        Hint(if (model.mode == Mode.Auto) "自动 · 当前为手机" else model.mode.label)
+        Box {
+            Icon(Icons.Filled.ArrowDropDown, null, tint = colors.primary)
+            DropdownMenu(expanded, onDismissRequest = { expanded = false },
+                containerColor = colors.surface, shape = RoundedCornerShape(12.dp)) {
+                Mode.entries.forEach { mode ->
+                    DropdownMenuItem(text = { Text(mode.label) }, onClick = {
+                        expanded = false
+                        model.select(mode)
+                    }, trailingIcon = {
+                        if (mode == model.mode) Icon(Icons.Filled.Check, "已选中", tint = colors.primary)
+                    })
+                }
+            }
+        }
+    }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+}
+
+@Composable
+private fun TelevisionSettings(model: ViewerModel) {
+    val saved = model.login ?: return
+    ComputerInfo(saved)
     if (model.remote != null) Action("返回书架", primary = true, onClick = model::back)
     Action("重新连接", enabled = !model.busy, onClick = model::retry)
     Action("更换地址", enabled = !model.busy, onClick = model::changeAddress)
     Section("ucm Viewer")
     Hint("${versionChannel(BuildConfig.VERSION_NAME)}  ·  ${BuildConfig.VERSION_NAME}")
     Action("检查更新", enabled = !model.busy, onClick = model::checkUpdate)
+    AvailableUpdate(model)
+    if (model.busy) Action("取消", onClick = model::back)
+    HorizontalDivider(Modifier.padding(vertical = 10.dp))
+    Hint("退出会清除本机书目、详情和封面，保留阅读记录。")
+    Action("退出登录", enabled = !model.busy, onClick = model::logout)
+}
+
+@Composable
+private fun AvailableUpdate(model: ViewerModel) {
     model.update?.let { info ->
         Section("${info.channel}  ·  ${info.versionName}")
         Hint(info.notes)
@@ -256,10 +382,6 @@ private fun SettingsPanel(model: ViewerModel) {
             Install(model)
         }
     }
-    if (model.busy) Action("取消", onClick = model::back)
-    HorizontalDivider(Modifier.padding(vertical = 10.dp))
-    Hint("退出会清除本机书目、详情和封面，保留阅读记录。")
-    Action("退出登录", enabled = !model.busy, onClick = model::logout)
 }
 
 @Composable
@@ -269,7 +391,8 @@ private fun Install(model: ViewerModel) {
     val install = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         model.clearInstaller()
     }
-    Hint("校验已通过。请在系统提示中确认安装。如电视禁止安装，请在电脑导出 APK 后手动覆盖。")
+    Hint(if (LocalTV.current) "校验已通过。请在系统提示中确认安装。如电视禁止安装，请在电脑导出 APK 后手动覆盖。"
+        else "校验已通过。请在系统提示中确认安装。")
     Action("安装更新", primary = true) {
         runCatching {
             if (context.packageManager.canRequestPackageInstalls()) {

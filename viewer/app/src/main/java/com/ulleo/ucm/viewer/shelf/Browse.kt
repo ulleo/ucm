@@ -28,7 +28,7 @@ internal class Browse(private val history: History) {
 
     fun show(next: Catalog) {
         val frozen = detail != null && !catalog?.version.isNullOrEmpty()
-        catalog = next
+        catalog = next.copy(groups = next.groups.filterNot { it.kind == "pending" })
         if (!frozen) order()
     }
 
@@ -36,6 +36,13 @@ internal class Browse(private val history: History) {
         category = group
         focus = ""
         order()
+    }
+
+    fun categories(query: String, favorites: Set<String>): List<Group> {
+        val text = query.trim()
+        val matching = catalog?.groups.orEmpty().filter { it.name.contains(text, ignoreCase = true) }
+        val (pinned, others) = matching.partition { it.groupId in favorites }
+        return if (text.isEmpty()) listOf(Updates, Recent) + pinned + others else pinned + others
     }
 
     private fun order() {

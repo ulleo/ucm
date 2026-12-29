@@ -10,6 +10,7 @@ data class Member(
     val readable: Boolean = false, val reason: String = "",
     val subtitle: String = "", val group: String = "", val tags: List<String> = emptyList(),
     val authors: List<String> = emptyList(), val series: List<String> = emptyList(), val cover: String = "",
+    val pageCount: Long = 0,
 )
 
 data class ReadingStart(
