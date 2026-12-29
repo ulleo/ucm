@@ -93,6 +93,16 @@ internal class Reader(private val remote: ViewerRemote, private val entry: Readi
         }
     }
 
+    // A strip can span several chapters. Evict only after assembling
+    // the window, keeping two adjacent books as well.
+    suspend fun retain(visible: Set<Book>) {
+        val retired = sessions.values.filterNot { it in visible }.dropLast(2)
+        for (book in retired) {
+            sessions.remove(book.member.pathId)
+            release(book)
+        }
+    }
+
     suspend fun close() {
         prepared.clear()
         val old = sessions.values.toList()
@@ -122,7 +132,6 @@ internal class Reader(private val remote: ViewerRemote, private val entry: Readi
             ?: throw ViewerFailure("gone", "章节信息已变化，请重新进入详情")
         val book = Book(fixed, data)
         sessions[member.pathId] = book
-        if (sessions.size > 3) release(sessions.remove(sessions.keys.first())!!)
         return book
     }
 
