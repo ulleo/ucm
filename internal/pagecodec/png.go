@@ -17,8 +17,7 @@ var errInvalidPNG = errors.New("PNG 数据不完整或校验失败")
 // DecodeConfig may reject a bad IHDR before readPNG sees the remaining
 // chunks. Unsupported color, timing and resource limits are still warnings.
 func corruptPNG(err error) bool {
-	return errors.Is(err, errInvalidPNG) || errors.As(err, new(png.FormatError)) ||
-		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.Is(err, zlib.ErrChecksum)
+	return errors.Is(err, errInvalidPNG) || errors.As(err, new(png.FormatError)) || errors.Is(err, zlib.ErrChecksum)
 }
 
 type pngFrame struct {
