@@ -144,7 +144,17 @@ func TestWebPConversionBacksUpOfflineBookAndRemembersDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, inv := webPInventory(t, s)
-	backups := t.TempDir()
+	backups := t.TempDir() + string(os.PathSeparator)
+	selected, err := os.Stat(backups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkBackupRoot := func(path string) {
+		t.Helper()
+		if info, err := os.Stat(path); err != nil || !os.SameFile(selected, info) {
+			t.Fatalf("备份目录与选择不符：%q，预期 %q，%v", path, backups, err)
+		}
+	}
 	item := inv.Items[0]
 	path := filepath.Join(p.Kavita, item.Path)
 	before := readBytes(t, path)
@@ -163,8 +173,9 @@ func TestWebPConversionBacksUpOfflineBookAndRemembersDirectory(t *testing.T) {
 	}
 	batch := r.WebP.BackupDir
 	bak := filepath.Join(batch, item.Path+".bak")
-	if filepath.Dir(batch) != backups || !bytes.Equal(readBytes(t, bak), before) {
-		t.Fatal(bak)
+	checkBackupRoot(filepath.Dir(batch))
+	if !bytes.Equal(readBytes(t, bak), before) {
+		t.Fatal("备份内容与旧包不符", bak)
 	}
 	for _, dir := range []string{backups, batch, filepath.Dir(bak)} {
 		changed := p
@@ -178,7 +189,8 @@ func TestWebPConversionBacksUpOfflineBookAndRemembersDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, next := webPInventory(t, s)
-	if next.BackupDir != backups || next.Items[0].Status != "skip" {
+	checkBackupRoot(next.BackupDir)
+	if next.Items[0].Status != "skip" {
 		t.Fatal(next)
 	}
 }
