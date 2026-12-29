@@ -155,3 +155,45 @@ func TestRemoteConfigurationRejectsReplacedDirectory(t *testing.T) {
 		})
 	}
 }
+
+func TestRemoteFirstPasswordAfterDesktopResume(t *testing.T) {
+	opt := options(t)
+	profile := filepath.Join(opt.StateDir, "EHV Organizer")
+	opt.StateDir = filepath.Join(profile, "viewer")
+	opt.Books = library.NewDesktop(nil, filepath.Join(profile, "desktop.yaml"))
+	library.EnableDiagnostics(opt.Books)
+	defer opt.Books.ServiceShutdown()
+	service := remote.New(opt)
+	defer service.ServiceShutdown()
+	if _, err := opt.Books.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.SetPassword("first"); err != nil {
+		t.Fatal(err)
+	}
+	service.ServiceShutdown()
+	reopened := remote.New(opt)
+	defer reopened.ServiceShutdown()
+	if !reopened.State().HasPassword {
+		t.Fatal("首次启动创建日志目录后未能保存访问密码")
+	}
+}
+
+func TestRemoteFirstPasswordRejectsRedirectedProfile(t *testing.T) {
+	opt := options(t)
+	profile := filepath.Join(opt.StateDir, "EHV Organizer")
+	opt.StateDir = filepath.Join(profile, "viewer")
+	opt.Books = library.NewDesktop(nil, filepath.Join(profile, "desktop.yaml"))
+	service := remote.New(opt)
+	defer service.ServiceShutdown()
+	other := t.TempDir()
+	if err := os.Symlink(other, profile); err != nil {
+		t.Skip(err)
+	}
+	if _, err := service.SetPassword("first"); err == nil {
+		t.Error("首次设置密码时不能跟随设置目录链接")
+	}
+	if entries, err := os.ReadDir(other); err != nil || len(entries) != 0 {
+		t.Fatalf("写入了链接目标 %v %v", entries, err)
+	}
+}
