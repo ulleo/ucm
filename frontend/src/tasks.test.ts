@@ -262,7 +262,8 @@ it('扫描中可筛选、搜索并打开详情，禁止写入和切库，完成�
   await flushPromises()
   expect(api.searchManga).toHaveBeenLastCalledWith(1, '建档', 'pending')
   await click(app, manga.title)
-  for (const label of ['漫画来源', '更多工具', '从 CBZ 恢复', '深度扫描', '补全标签', '全库打包', '设置', '只读打开', '自动整理', '打包入库', '刷新标签', '保存修改', '手动', '更新章节', '退出系列']) {
+  expect(button(app, '设置').element.matches(':disabled')).toBe(false)
+  for (const label of ['漫画来源', '更多工具', '从 CBZ 恢复', '深度扫描', '补全标签', '全库打包', '只读打开', '自动整理', '打包入库', '刷新标签', '保存修改', '手动', '更新章节', '退出系列']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
   await app.get('[aria-label="四季章节"]').trigger('keydown', { key: 'Enter' })
@@ -418,7 +419,8 @@ it('重开后等待任务进度时可浏览，确认没有运行中任务后恢�
   await flushPromises()
   await click(app, manga.title)
   await expectEditPaused(app)
-  for (const label of ['打包入库', '漫画来源', '更多工具', '深度扫描', '只读打开', '设置']) {
+  expect(button(app, '设置').element.matches(':disabled')).toBe(false)
+  for (const label of ['打包入库', '漫画来源', '更多工具', '深度扫描', '只读打开']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
   finish({ task_id: '' })
@@ -581,7 +583,8 @@ it.each([true, false])('单本打包中搜索并查看另一本，保持禁写�
   await flushPromises()
   await click(app, second.title)
   expect(app.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('第二本草稿')
-  for (const label of ['打包入库', '保存修改', '漫画来源', '更多工具', '深度扫描', '全库打包', '设置', '只读打开']) {
+  expect(button(app, '设置').element.matches(':disabled')).toBe(false)
+  for (const label of ['打包入库', '保存修改', '漫画来源', '更多工具', '深度扫描', '全库打包', '只读打开']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
   await click(app, '打包入库')

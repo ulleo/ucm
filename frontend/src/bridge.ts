@@ -5,6 +5,7 @@ const pkg = 'github.com/ulleo/ucm/internal/library'
 export const service = pkg + '.Service'
 export const dialogs = pkg + '.Dialogs'
 export const reader = 'main.Reader'
+export const remote = 'github.com/ulleo/ucm/internal/remote.Service'
 const recordMethod = dialogs + '.RecordAction'
 let enabled = false
 
@@ -69,7 +70,7 @@ export const Call = {
     }
     try {
       return native.ByName(method, ...args).then(result => {
-        if (action !== 'TaskProgress') void record(action, () => success(action, result), start)
+        if (action !== 'TaskProgress' && method !== remote + '.State') void record(action, () => success(action, result), start)
         return result
       }, onError)
     } catch (cause) {

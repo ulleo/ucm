@@ -2,9 +2,10 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { appVersion, configure, currentNetwork, currentPaths, preview, reveal, revealLogs, selectPath, syncTags, type NetworkSettings, type Paths, type Setup, type TagSyncResult } from './settings'
 import UiIcon from './UiIcon.vue'
+import RemoteSettings from './RemoteSettings.vue'
 import type { Page } from './library'
 
-const props = defineProps<{ writable: boolean; draftCount?: number }>()
+const props = defineProps<{ writable: boolean; running?: boolean; draftCount?: number }>()
 const emit = defineEmits<{ opened: [page: Page]; saved: [libraryChanged: boolean]; synced: []; cancel: [] }>()
 const actions = { open: '打开工作库', create: '新建工作库', import: '从旧库导入' }
 const library = ['kavita_library', '书库', 'directory', '选择存放整理后 CBZ 的目标目录'] as const
@@ -39,8 +40,12 @@ const convertWebP = computed({
 const network = computed(() => draft.value.network)
 const networkFields = [['cookie', 'Cookie'], ['proxy', '代理地址']] as const
 const busy = ref(false)
+// Do not read library settings while the writer is busy, or leave this page when it finishes.
+const remoteOnly = !!props.running
+const remote = ref(remoteOnly)
 const error = ref('')
 const savedTranslations = ref('')
+const savedLibrary = ref<{ database: string; target: string }>()
 const syncResult = ref<TagSyncResult>()
 const syncing = ref(false)
 const current = computed(() => props.writable && setup.value.mode === 'save')
@@ -87,16 +92,27 @@ function change(mode: Setup['mode']) {
 }
 
 function cancel() {
+  if (remoteOnly) return emit('cancel')
+  if (remote.value) {
+    remote.value = false
+    return
+  }
   if (busy.value) return
   if (props.writable && !current.value) change('save')
   else emit('cancel')
 }
 
 const dialog = ref<HTMLDialogElement>()
+const remoteButton = ref<HTMLButtonElement>()
+watch(remote, open => {
+  if (open) dialog.value?.querySelector('h2')?.focus()
+  else remoteButton.value?.focus()
+}, { flush: 'post' })
 const version = ref('…')
 onBeforeUnmount(() => dialog.value?.close())
 onMounted(async () => {
   dialog.value?.showModal()
+  if (remoteOnly) return
   if (current.value) loadPaths()
   try { version.value = await appVersion() }
   catch { version.value = '未知' }
@@ -108,6 +124,7 @@ function loadPaths() {
     if (!paths.database?.trim()) throw new Error('无法读取当前工作库设置。')
     setup.value.paths = paths
     savedTranslations.value = paths.translations
+    savedLibrary.value = { database: paths.database, target: paths.kavita_library }
   })
 }
 
@@ -170,11 +187,17 @@ function submit() {
 <template>
   <dialog ref="dialog" role="dialog" aria-labelledby="settings-heading" @cancel.prevent="cancel"
           class="m-auto w-full max-w-2xl rounded-2xl bg-white text-slate-800 shadow-xl backdrop:bg-slate-950/30">
-    <form class="flex max-h-[calc(100dvh-3rem)] flex-col overflow-hidden" @submit.prevent="submit">
-      <h2 id="settings-heading" class="flex shrink-0 items-center gap-2 border-b border-slate-200 px-6 py-3 text-lg font-semibold">
-        <UiIcon name="settings" class="size-5 text-teal-700" />
-        {{ current ? '工作库设置' : writable ? '切换工作库' : '选择工作库' }}
-      </h2>
+    <RemoteSettings v-if="remote" :remote-only="remoteOnly" :running="running" :library="savedLibrary" @back="cancel" />
+    <form v-else class="flex max-h-[calc(100dvh-3rem)] flex-col overflow-hidden" @submit.prevent="submit">
+      <div class="flex shrink-0 items-center justify-between border-b border-slate-200 px-6 py-3">
+        <h2 id="settings-heading" class="flex items-center gap-2 text-lg font-semibold">
+          <UiIcon name="settings" class="size-5 text-teal-700" />
+          {{ current ? '工作库设置' : writable ? '切换工作库' : '选择工作库' }}
+        </h2>
+        <button ref="remoteButton" type="button" class="text-teal-700 hover:bg-teal-50" :disabled="busy" @click="remote = true">
+          <UiIcon name="read" />远程阅读<UiIcon name="next" />
+        </button>
+      </div>
       <div :key="current ? 'settings' : 'choose'" class="min-h-0 overflow-auto">
         <fieldset :disabled="busy" class="min-w-0 space-y-4 px-6 py-5 [@media(max-height:600px)]:space-y-2 [@media(max-height:600px)]:py-3">
           <div v-if="!current" class="flex flex-wrap gap-1 rounded-xl bg-slate-100 p-1">

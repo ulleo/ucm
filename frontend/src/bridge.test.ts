@@ -5,6 +5,7 @@ import { openLibrary, packManga, saveManga, searchByTag, searchManga, searchSort
 import { appVersion, configure, selectPath, syncTags, type Setup } from './settings'
 import { startDeepScan, startDeepScanWithWebP, startScan, taskProgress } from './taskApi'
 import { updateSeries } from './series'
+import { remoteState, setPassword } from './remote'
 import LibraryBrowser from './LibraryBrowser.vue'
 
 const { invoke, log } = vi.hoisted(() => ({ invoke: vi.fn(), log: vi.fn() }))
@@ -69,6 +70,13 @@ it('通过桌面接口直接获取版本，无需提供工作库信息', async (
   invoke.mockResolvedValueOnce('0.2.0-preview.3')
   expect(await appVersion()).toBe('0.2.0-preview.3')
   expect(invoke.mock.calls).toEqual([[dialogs + '.AppVersion']])
+})
+
+it('远程阅读不记录成功的状态轮询、密码、设备或校验码', async () => {
+  invoke.mockResolvedValue({ code: 'ABCD-1234-ABCD-1234-ABCD', devices: [{ name: '安卓手机' }] })
+  await remoteState()
+  await setPassword('访问密码')
+  expect(log.mock.calls).toEqual([['SetPassword', 'ok', expect.any(Number)]])
 })
 
 it('EhViewer 快速扫描和两种深度扫描分别调用对应的无参数任务入口', async () => {

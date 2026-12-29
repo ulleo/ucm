@@ -1,0 +1,268 @@
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
+import { afterEach, expect, it, vi } from 'vitest'
+import Settings from './Settings.vue'
+import App from './App.vue'
+import './test/dialog'
+
+const invoke = vi.hoisted(() => vi.fn())
+vi.mock('@wailsio/runtime', () => ({ Call: { ByName: invoke }, Events: { On: () => () => {} } }))
+
+const remote = 'github.com/ulleo/ucm/internal/remote.Service.'
+const off = {
+  enabled: false, hasPassword: false, running: false, status: '已关闭', computerName: '书房电脑',
+  code: '', networks: [], devices: [], apk: null, bindings: [],
+}
+let panel: VueWrapper
+
+function button(label: string) {
+  const found = panel.findAll('button').find(b => b.text() === label)
+  expect(found, label).toBeDefined()
+  return found!
+}
+
+async function click(label: string) {
+  await button(label).trigger('click')
+  await flushPromises()
+}
+
+async function open(state: object, writable = false) {
+  invoke.mockImplementation(async (method: string) => {
+    if (method === remote + 'State') return state
+    if (method.endsWith('.AppVersion')) return 'dev'
+    if (method.endsWith('.Settings')) return { database: '/work.db', kavita_library: '/books' }
+    throw new Error(method)
+  })
+  panel = mount(Settings, { props: { writable } })
+  await flushPromises()
+  await click('远程阅读')
+}
+
+afterEach(() => {
+  panel.unmount()
+  invoke.mockReset()
+  vi.useRealTimers()
+})
+
+it('未选工作库也能先设置固定密码、开启服务并核对电脑身份，返回后保留工作库草稿', async () => {
+  await open(off)
+  expect(panel.text()).toContain('书房电脑')
+  expect(panel.text()).toContain('已关闭')
+  const toggle = () => panel.get<HTMLInputElement>('[role=switch]')
+  expect(toggle().element.matches(':disabled')).toBe(true)
+  const password = panel.get<HTMLInputElement>('input[type=password]')
+  await password.setValue('  ')
+  expect(button('设置密码').element.matches(':disabled')).toBe(true)
+  await password.setValue(' 访问密码 ')
+  invoke.mockResolvedValueOnce({ ...off, hasPassword: true })
+  await click('设置密码')
+  expect(invoke).toHaveBeenCalledWith(remote + 'SetPassword', ' 访问密码 ')
+  expect(password.element.value).toBe('')
+  expect(toggle().element.matches(':disabled')).toBe(false)
+  invoke.mockResolvedValueOnce({ ...off, hasPassword: true, enabled: true, status: '等待允许网络', code: 'ABCD-1234-ABCD-1234-ABCD' })
+  await toggle().setValue(true)
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(remote + 'SetEnabled', true)
+  expect(panel.text()).toContain('等待允许网络')
+  expect(panel.text()).toContain('ABCD-1234-ABCD-1234-ABCD')
+  await click('返回设置')
+  await panel.get('[aria-label="工作库"]').setValue('/draft.db')
+  await click('远程阅读')
+  await panel.get('dialog').trigger('cancel')
+  expect(panel.get<HTMLInputElement>('[aria-label="工作库"]').element.value).toBe('/draft.db')
+  expect(panel.emitted('opened')).toBeUndefined()
+})
+
+const wifi = { id: 'w', name: 'Wi-Fi', ip: '192.168.1.10', rememberable: true, mode: 'deny', address: '', issue: '' }
+const vpn = { id: 'v', name: 'VPN', ip: '10.0.0.5', rememberable: false, mode: 'deny', address: '', issue: '' }
+const waiting = { ...off, enabled: true, hasPassword: true, status: '等待允许网络', networks: [wifi, vpn], code: 'ABCD-1234-ABCD-1234-ABCD' }
+const allowed = { ...wifi, mode: 'remember', address: '192.168.1.10:8912' }
+const active = { ...waiting, running: true, status: '运行中', networks: [allowed, vpn] }
+
+it('逐个允许网络，只记住可识别的网络，显示实际监听端口和发现故障，撤销后地址消失', async () => {
+  await open(waiting)
+  const home = panel.get('select[aria-label="Wi-Fi 192.168.1.10"]')
+  const tunnel = panel.get('select[aria-label="VPN 10.0.0.5"]')
+  expect(home.text()).toContain('允许并记住')
+  expect(tunnel.text()).not.toContain('允许并记住')
+  expect(tunnel.text()).toContain('仅本次允许')
+  invoke.mockResolvedValueOnce(active)
+  await home.setValue('remember')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(remote + 'AllowNetwork', 'w', 'remember')
+  expect(panel.text()).toContain('192.168.1.10:8912')
+  const temporary = { ...vpn, mode: 'once', address: '10.0.0.5:9123' }
+  invoke.mockResolvedValueOnce({ ...active, networks: [allowed, { ...temporary, issue: '无法发布自动发现，请手填地址或重试' }] })
+  await tunnel.setValue('once')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(remote + 'AllowNetwork', 'v', 'once')
+  expect(panel.text()).toContain('192.168.1.10:8912')
+  expect(panel.text()).toContain('10.0.0.5:9123')
+  expect(panel.text()).toContain('无法发布自动发现')
+  invoke.mockResolvedValueOnce({ ...active, networks: [allowed, temporary] })
+  await click('重试')
+  expect(invoke).toHaveBeenCalledWith(remote + 'Retry')
+  expect(panel.text()).not.toContain('无法发布自动发现')
+  invoke.mockResolvedValueOnce(active)
+  await tunnel.setValue('deny')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(remote + 'AllowNetwork', 'v', 'deny')
+  expect(panel.text()).not.toContain('10.0.0.5:9123')
+})
+
+const phone = { id: 'a', name: '安卓手机', createdAt: '2026-12-28T10:00:00Z' }
+const tv = { id: 'b', name: '客厅电视', createdAt: '2026-12-28T10:10:00Z' }
+const old = { id: 'c', database: '/old/work.db', target: '/old/library' }
+
+it('全库打包时点设置只进入远程阅读，仍可移除单台、改密退出全部、停服', async () => {
+  const page = { name: '示例库', writable: true, total: 0, page: 1, page_size: 20, items: [],
+    stats: { total: 0, pending: 0, organized: 0, packed: 0, error: 0 } }
+  invoke.mockImplementation(async (method: string) => {
+    if (method.endsWith('.Resume')) return page
+    if (method.endsWith('.Settings')) return { database: '/work.db', kavita_library: '/books' }
+    if (method.endsWith('.TaskProgress')) return { task_id: 'P', phase: 'packing', status: 'running', total: 400, current: 1 }
+    if (method.endsWith('.AppVersion')) return 'dev'
+    if (method === remote + 'State') return { ...active, devices: [phone, tv], bindings: [old] }
+    throw new Error(method)
+  })
+  panel = mount(App)
+  await flushPromises()
+  expect(panel.get('[aria-label="后台任务"]').text()).toContain('1 / 400')
+  await click('设置')
+  const dialog = panel.get('dialog[open]')
+  expect(dialog.text()).toContain('远程阅读')
+  expect(dialog.text()).not.toMatch(/保存设置|切换工作库|同步标签翻译/)
+  expect(dialog.text()).toContain('安卓手机')
+  expect(dialog.text()).toContain('客厅电视')
+  invoke.mockResolvedValueOnce({ ...active, devices: [tv] })
+  await dialog.get('[aria-label="移除 安卓手机"]').trigger('click')
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(remote + 'RemoveDevice', 'a')
+  expect(dialog.text()).not.toContain('安卓手机')
+  expect(dialog.text()).toContain('客厅电视')
+  expect(dialog.text()).toContain('更改密码会让所有设备退出登录')
+  await dialog.get('input[type=password]').setValue('新密码')
+  invoke.mockResolvedValueOnce(active)
+  await click('更改密码')
+  expect(invoke).toHaveBeenCalledWith(remote + 'SetPassword', '新密码')
+  expect(dialog.text()).not.toContain('客厅电视')
+  invoke.mockResolvedValueOnce({ ...off, hasPassword: true })
+  await dialog.get('[role=switch]').setValue(false)
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(remote + 'SetEnabled', false)
+  expect(dialog.text()).toContain('已关闭')
+  await dialog.trigger('cancel')
+  expect(panel.find('dialog[open]').exists()).toBe(false)
+  expect(button('全库打包').element.matches(':disabled')).toBe(true)
+})
+
+it('打开时跟随网络变化和新设备，旧查询迟到不会恢复停服前的地址', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+  await open(waiting)
+  invoke.mockResolvedValueOnce({ ...active, devices: [phone] })
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(panel.text()).toContain('192.168.1.10:8912')
+  expect(panel.text()).toContain('安卓手机')
+  let finish!: (state: object) => void
+  invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await vi.advanceTimersByTimeAsync(5000)
+  invoke.mockResolvedValueOnce({ ...off, hasPassword: true, devices: [phone] })
+  await panel.get('[role=switch]').setValue(false)
+  await flushPromises()
+  finish(active)
+  await flushPromises()
+  expect(panel.text()).toContain('已关闭')
+  expect(panel.text()).not.toContain('192.168.1.10:8912')
+  expect(panel.text()).toContain('安卓手机')
+})
+
+it('停服保存失败立即重读真实状态，无网络时可重试，未打开工作库时有返回入口', async () => {
+  await open(active)
+  const failure = '无法保存设置'
+  invoke.mockRejectedValueOnce(new Error(failure))
+    .mockResolvedValueOnce({ ...waiting, networks: [], status: '没有可用网络，请连接网络后重试' })
+  await panel.get('[role=switch]').setValue(false)
+  await flushPromises()
+  expect(panel.get('[role=alert]').text()).toContain(failure)
+  expect(panel.get<HTMLInputElement>('[role=switch]').element.checked).toBe(true)
+  expect(panel.text()).not.toContain('192.168.1.10:8912')
+  expect(panel.text()).toContain('没有可用网络')
+  invoke.mockResolvedValueOnce({ ...active, status: '等待打开工作库' })
+  await click('重试')
+  expect(panel.find('[role=alert]').exists()).toBe(false)
+  expect(panel.text()).toContain('等待打开工作库')
+  await click('返回设置')
+  expect(panel.text()).toContain('打开工作库')
+})
+
+it('服务关闭时可核对内置 Viewer 版本和预览说明，取消导出不误报成功，可选新路径导出', async () => {
+  const apk = { versionName: '0.2.0-preview.1+20261228.1', preview: true, notes: '手机和电视均已更新' }
+  await open({ ...off, apk })
+  expect(panel.text()).toContain(apk.versionName)
+  expect(panel.text()).toContain('预览版')
+  expect(panel.text()).toContain(apk.notes)
+  invoke.mockResolvedValueOnce('').mockResolvedValueOnce('/exports/viewer.apk')
+  await click('导出 APK')
+  expect(panel.text()).not.toContain('已导出')
+  await click('导出 APK')
+  expect(invoke).toHaveBeenCalledWith(remote + 'ExportAPK')
+  expect(panel.text()).toContain('/exports/viewer.apk')
+  expect(panel.text()).toContain('已关闭')
+})
+
+it('整库搬迁必须核对已保存路径、选择原书库并确认；核验未通过保留错误和重试入口', async () => {
+  const source = { ...active, bindings: [old] }
+  await open(source, true)
+  await click('返回设置')
+  await panel.get('[aria-label="书库"]').setValue('/draft')
+  await click('远程阅读')
+  await panel.get('summary').trigger('click')
+  for (const path of ['/books', '/work.db', '/old/work.db', '/old/library']) expect(panel.text()).toContain(path)
+  expect(panel.text()).not.toContain('/draft')
+  expect(button('确认沿用').element.matches(':disabled')).toBe(true)
+  await panel.get('input[type=radio]').setValue()
+  expect(invoke).not.toHaveBeenCalledWith(remote + 'Reuse', old.id)
+  const message = '未找到已核验且相对路径未变的登记包，请先扫描当前目标书库。'
+  invoke.mockRejectedValueOnce(new Error(message))
+  await click('确认沿用')
+  expect(invoke).toHaveBeenCalledWith(remote + 'Reuse', old.id)
+  expect(panel.get('[role=alert]').text()).toContain(message)
+  invoke.mockResolvedValueOnce(active)
+  await click('确认沿用')
+  expect(panel.text()).toContain('已沿用原书库的阅读记录')
+  expect(panel.text()).not.toContain('/old/library')
+  expect(panel.find('[role=alert]').exists()).toBe(false)
+})
+
+it('工作库任务进行中不能提交沿用阅读记录', async () => {
+  invoke.mockResolvedValue({ ...active, bindings: [old] })
+  panel = mount(Settings, { props: { writable: true, running: true } })
+  await flushPromises()
+  expect(panel.text()).not.toContain('确认沿用')
+  expect(panel.text()).toContain('工作库设置暂不可用')
+})
+
+it('核验失败重读后原书库已消失，必须重新选择，不能误把另一库当作原库', async () => {
+  const another = { id: 'd', database: '/other/work.db', target: '/other/library' }
+  await open({ ...active, bindings: [old, another] }, true)
+  await panel.get('summary').trigger('click')
+  await panel.get('input[type=radio]').setValue()
+  invoke.mockRejectedValueOnce(new Error('工作库正忙')).mockResolvedValueOnce({ ...active, bindings: [another] })
+  await click('确认沿用')
+  expect(panel.text()).not.toContain(old.target)
+  expect(panel.text()).toContain(another.target)
+  expect(button('确认沿用').element.matches(':disabled')).toBe(true)
+})
+
+it('进入远程阅读时有独立的窗口标题，读取状态期间有提示，返回后焦点回到入口', async () => {
+  let finish!: (state: object) => void
+  invoke.mockResolvedValueOnce('dev').mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  panel = mount(Settings, { props: { writable: false }, attachTo: document.body })
+  expect(panel.get('h2').text()).toBe('选择工作库')
+  await click('远程阅读')
+  expect(panel.get('h2').text()).toBe('远程阅读')
+  expect(panel.get('[role=status]').text()).toContain('正在读取')
+  finish(off)
+  await flushPromises()
+  await panel.get('dialog').trigger('cancel')
+  expect(document.activeElement).toBe(button('远程阅读').element)
+})
