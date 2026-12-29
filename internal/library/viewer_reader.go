@@ -133,7 +133,7 @@ func viewerDimensions(entry *zip.File) viewerPage {
 	return pagecodec.ViewerDimensions(r)
 }
 
-func (v *Viewer) openViewer(ctx context.Context, scope viewerScope, req viewerRequest) (any, *viewerError) {
+func (v *Viewer) openViewer(ctx context.Context, scope viewerScope, req *viewerRequest) (any, *viewerError) {
 	if req.BookID == "" || req.PathID == "" || scope.TargetID == "" {
 		return nil, unavailableBook
 	}
@@ -199,6 +199,33 @@ func (v *Viewer) openViewer(ctx context.Context, scope viewerScope, req viewerRe
 	if err := v.rememberPathsLocked(scope, []shelfBook{book}); err != nil {
 		return nil, retryViewer
 	}
+	req.reading = session
+	scan, _ := v.cleanups(scope, -1)
+	return map[string]any{"scan": scan, "session": session.id, "packageVersion": session.version, "members": sel.card.Members, "total": len(session.pages), "strip": layout.strip, "pages": sizes}, nil
+}
+
+// Register an open only after the response passes the final checks. A
+// rejected open must not evict a live session or retire a client-supplied ID.
+func (v *Viewer) finishReading(scope viewerScope, req viewerRequest, opening bool, verified uint64) *viewerError {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.current != scope {
+		return changedLibrary
+	}
+	if v.replacements.Load() != verified {
+		return retryViewer
+	}
+	session := req.reading
+	if !opening {
+		if v.sessions[session.id] != session || time.Now().After(session.expires) {
+			return expiredViewer
+		}
+		session.expires = time.Now().Add(5 * time.Minute)
+		if !req.Prefetch {
+			session.displayed = true
+		}
+		return nil
+	}
 	if v.sessions == nil {
 		v.sessions = make(map[string]*viewerSession)
 	}
@@ -217,11 +244,10 @@ func (v *Viewer) openViewer(ctx context.Context, scope viewerScope, req viewerRe
 	}
 	session.expires = time.Now().Add(5 * time.Minute)
 	v.sessions[session.id] = session
-	scan, _ := v.cleanups(scope, -1)
-	return map[string]any{"scan": scan, "session": session.id, "packageVersion": session.version, "members": sel.card.Members, "total": len(session.pages), "strip": layout.strip, "pages": sizes}, nil
+	return nil
 }
 
-func (v *Viewer) activeSession(req viewerRequest, close bool) *viewerSession {
+func (v *Viewer) activeSession(req *viewerRequest, close bool) *viewerSession {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	session := v.sessions[req.Session]
@@ -318,7 +344,7 @@ func (v *Viewer) recheck(scope viewerScope, s *viewerSession) *viewerError {
 	return problem
 }
 
-func (v *Viewer) useViewer(scope viewerScope, req viewerRequest, route string) (any, *viewerError) {
+func (v *Viewer) useViewer(scope viewerScope, req *viewerRequest, route string) (any, *viewerError) {
 	closing := route == "/v1/close"
 	s := v.activeSession(req, closing)
 	if s == nil {
@@ -327,6 +353,7 @@ func (v *Viewer) useViewer(scope viewerScope, req viewerRequest, route string) (
 	if closing {
 		return struct{}{}, nil
 	}
+	req.reading = s
 	if req.PackageVersion != s.version {
 		return nil, updatedBook
 	}
@@ -352,9 +379,6 @@ func (v *Viewer) useViewer(scope viewerScope, req viewerRequest, route string) (
 				return nil, problem
 			}
 		}
-		if v.activeSession(req, false) != s {
-			return nil, expiredViewer
-		}
 		return map[string]any{"page": req.Page, "part": req.Part, "operation": req.Operation, "packageVersion": s.version, "size": size}, nil
 	}
 	data, err := local.ArchivePages(z).Read(req.Page-1, pagecodec.PreviewBytes)
@@ -367,9 +391,6 @@ func (v *Viewer) useViewer(scope viewerScope, req viewerRequest, route string) (
 	}
 	if problem := v.recheck(scope, s); problem != nil {
 		return nil, problem
-	}
-	if v.activeSession(req, false) != s {
-		return nil, expiredViewer
 	}
 	return viewerImage{mime: img.Type, version: s.version, imageID: viewerDigest(data), data: img.Data}, nil
 }

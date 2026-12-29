@@ -25,6 +25,7 @@ type viewerRequest struct {
 	Page, Part                                                   int
 	Prefetch                                                     bool
 	device                                                       string
+	reading                                                      *viewerSession
 }
 
 type viewerError struct {
@@ -114,9 +115,9 @@ func (v *Viewer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var problem *viewerError
 	switch r.URL.Path {
 	case "/v1/open":
-		data, problem = v.openViewer(r.Context(), scope, req)
+		data, problem = v.openViewer(r.Context(), scope, &req)
 	case "/v1/page", "/v1/check", "/v1/close":
-		data, problem = v.useViewer(scope, req, r.URL.Path)
+		data, problem = v.useViewer(scope, &req, r.URL.Path)
 	case "/v1/cover":
 		data, problem = v.cover(req)
 	case "/v1/detail":
@@ -126,16 +127,33 @@ func (v *Viewer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	default:
 		problem = invalidRequest
 	}
-	if r.Context().Err() != nil {
-		return
-	}
-	if v.yieldToPacking(req, r.URL.Path) {
-		fail(busyViewer)
-		return
-	}
-	if scope != v.scope() {
-		fail(changedLibrary)
-		return
+	verified := before
+	for {
+		if r.Context().Err() != nil {
+			return
+		}
+		if v.yieldToPacking(req, r.URL.Path) {
+			fail(busyViewer)
+			return
+		}
+		if scope != v.scope() {
+			fail(changedLibrary)
+			return
+		}
+		// A whole publication can fit between the archive check and reply.
+		// Revalidate the actual session so another book's publication or a
+		// verified rollback does not invalidate it. Check again after I/O.
+		if problem != nil || req.reading == nil {
+			break
+		}
+		current := v.replacements.Load()
+		if current == verified || verified != before {
+			// At most one extra archive check. Further changes mean retry.
+			problem = v.finishReading(scope, req, r.URL.Path == "/v1/open", verified)
+			break
+		}
+		verified = current
+		problem = v.recheck(scope, req.reading)
 	}
 	if problem != nil {
 		// A publication may start and finish during open/check/page.
@@ -145,13 +163,6 @@ func (v *Viewer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		fail(problem)
 		return
-	}
-	if !req.Prefetch && (r.URL.Path == "/v1/page" || r.URL.Path == "/v1/check") {
-		v.mu.Lock()
-		if session := v.sessions[req.Session]; session != nil {
-			session.displayed = true
-		}
-		v.mu.Unlock()
 	}
 	if img, ok := data.(viewerImage); ok {
 		w.Header().Set("X-Version", img.version)

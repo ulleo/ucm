@@ -686,22 +686,95 @@ func TestViewerDetailPausesOnlyCardsContainingTheReplacedBook(t *testing.T) {
 	}
 }
 
-// Reproduce the race without sleeps. The lookup sees a missing package,
-// then publication completes at the request's cancellation check before reply.
+// Finish a real publication at the cancellation check before sending a
+// response, after any earlier cancellation checks during admission and open.
 type publishBeforeReply struct {
 	context.Context
 	publish func()
-	entered bool
+	skip    int
 }
 
 func (c *publishBeforeReply) Err() error {
-	if c.entered && c.publish != nil {
+	if c.skip > 0 {
+		c.skip--
+	} else if c.publish != nil {
 		publish := c.publish
 		c.publish = nil
 		publish()
 	}
-	c.entered = true
 	return c.Context.Err()
+}
+
+func callDuringPublication(t *testing.T, v *library.Viewer, route string, req body, skip int, publish func()) *httptest.ResponseRecorder {
+	t.Helper()
+	ctx := &publishBeforeReply{Context: library.WithViewerDevice(t.Context(), "phone"), skip: skip, publish: publish}
+	data, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	v.ServeHTTP(w, httptest.NewRequestWithContext(ctx, "POST", "/v1/"+route, bytes.NewReader(data)))
+	if ctx.publish != nil {
+		t.Fatal("未触发回包前的重打")
+	}
+	return w
+}
+
+func TestViewerReplacementBeforeReplyRejectsOnlyTheOldEdition(t *testing.T) {
+	for _, route := range []string{"open", "check", "page"} {
+		for _, gid := range []string{"ehv:42", "ehv:43"} {
+			t.Run(route+"/"+gid, func(t *testing.T) {
+				s, _ := viewerBooks(t, coverPNG(t, 15, 16))
+				v := viewerAt(t, s, t.TempDir())
+				open, req := openViewer(t, v)
+				if gid == "ehv:43" {
+					other := t.TempDir()
+					if err := os.WriteFile(filepath.Join(other, "1.png"), []byte(coverPNG(t, 17, 18)), 0600); err != nil {
+						t.Fatal(err)
+					}
+					editPack(t, s, `INSERT INTO manga(gid,title,source_path,target_folder,status,created_at,updated_at)
+ VALUES('ehv:43','雨',?,'Artist','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, other)
+				}
+				skip := 1
+				if route == "open" {
+					skip += open.Total // Cached layout, one cancellation check per page.
+				} else {
+					req = body{"epoch": req["epoch"], "session": open.Session, "packageVersion": open.PackageVersion, "operation": "turn", "page": 1}
+				}
+				w := callDuringPublication(t, v, route, req, skip, func() {
+					if _, err := s.Pack(gid); err != nil {
+						t.Fatal(err)
+					}
+				})
+				if gid == "ehv:43" {
+					if w.Code != 200 {
+						t.Fatalf("其他册打包时应仍可阅读，实际 %d %.300s", w.Code, w.Body.String())
+					}
+				} else if w.Code != 409 || !strings.Contains(w.Body.String(), `"code":"updated"`) || w.Header().Get("X-Image-Id") != "" {
+					t.Fatalf("同册重打后不应发出旧会话、旧版复核或图片，实际 %d %s", w.Code, w.Header().Get("Content-Type"))
+				}
+			})
+		}
+	}
+}
+
+func TestViewerDiscardedOpenKeepsExistingSessions(t *testing.T) {
+	s, _ := viewerBooks(t, coverPNG(t, 15, 16))
+	v := viewerAt(t, s, t.TempDir())
+	first, req := openViewer(t, v)
+	for i := 1; i < 32; i++ {
+		ask(t, v, "open", req, "")
+	}
+	req["session"] = first.Session // An open request cannot retire a supplied session.
+	w := callDuringPublication(t, v, "open", req, 1+first.Total, func() {
+		if _, err := s.Pack("ehv:42"); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if w.Code != 409 {
+		t.Fatal("回包前的换包应使本次开册失败", w.Code)
+	}
+	ask(t, v, "check", body{"epoch": req["epoch"], "session": first.Session, "packageVersion": first.PackageVersion, "operation": "turn", "page": 1}, "updated")
 }
 
 func TestViewerReplacementCompletedBeforeReplyNeverSkipsChapter(t *testing.T) {
@@ -717,20 +790,14 @@ func TestViewerReplacementCompletedBeforeReplyNeverSkipsChapter(t *testing.T) {
 				t.Fatal(err)
 			}
 			ask(t, v, route, req, "unavailable")
-			ctx := &publishBeforeReply{Context: library.WithViewerDevice(t.Context(), "phone"), publish: func() {
+			w := callDuringPublication(t, v, route, req, 1, func() {
 				if err := os.Rename(path+".old", path); err != nil {
 					t.Fatal(err)
 				}
 				if _, err := s.Pack("ehv:42"); err != nil {
 					t.Fatal(err)
 				}
-			}}
-			data, err := json.Marshal(req)
-			if err != nil {
-				t.Fatal(err)
-			}
-			w := httptest.NewRecorder()
-			v.ServeHTTP(w, httptest.NewRequestWithContext(ctx, "POST", "/v1/"+route, bytes.NewReader(data)))
+			})
 			if w.Code != 503 || !strings.Contains(w.Body.String(), `"code":"retry"`) {
 				t.Fatalf("换包期间的缺包不能作为跳章依据，实际 %d %.300s", w.Code, w.Body.String())
 			}
