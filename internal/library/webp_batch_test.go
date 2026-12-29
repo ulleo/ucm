@@ -660,3 +660,43 @@ func TestWebPConversionRequiresRegisteredLocalPayload(t *testing.T) {
 		t.Fatal("本地包缺少登记指纹，不能重新授权转换", out, inv)
 	}
 }
+
+func TestWebPConversionKeepsArchiveOnlyLocalBookReconnectable(t *testing.T) {
+	s, src := newLocalSource(t)
+	legacyPacking(t, s)
+	localPage(t, src.Root, "春", coverPNG(t, 8, 9))
+	gid := groupedLocalBook(t, s, src, "春")
+	packed, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Older target scans registered the package without a local.Record.
+	editPack(t, s, "UPDATE manga SET source_path='' WHERE gid=?", gid)
+	editPack(t, s, "DELETE FROM config WHERE key=?", "desktop.local_book:"+gid)
+	check := func() library.LocalPreview {
+		t.Helper()
+		scan := localPreview(t, s, src)
+		if len(scan.Items) != 1 || scan.Items[0].State != "reconnect" || scan.Items[0].GID != gid {
+			t.Fatalf("旧包未能接回同一本书：%+v", scan.Items)
+		}
+		return scan
+	}
+	check()
+	id, _ := webPInventory(t, s)
+	out := runScan(t, s, "webp_convert", func() (string, error) {
+		return s.StartWebPConversion(id, []string{gid}, t.TempDir())
+	})
+	if out.Result == nil || out.Result.Success != 1 {
+		t.Fatal(out, out.Result)
+	}
+	check()
+	bak := filepath.Join(out.Result.WebP.BackupDir, packed.Path+".bak")
+	out = runScan(t, s, "webp_restore", func() (string, error) { return s.StartWebPRestore(bak) })
+	if out.Result == nil || out.Result.Success != 1 {
+		t.Fatal(out, out.Result)
+	}
+	applyLocal(t, s, src, check(), library.LocalChoice{Path: "春", Action: "reconnect", GID: gid})
+	if book, err := s.Detail(gid); err != nil || book.Status != "packed" || book.SourcePath != filepath.Join(src.Root, "春") {
+		t.Fatal(book, err)
+	}
+}

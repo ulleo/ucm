@@ -207,6 +207,34 @@ type webPBackupReceipt struct {
 	before, after string
 }
 
+func (j *packJob) recordWebP(tx *sql.Tx, root string) (int64, error) {
+	gid := j.book.GID
+	var writes int64
+	// A legacy recovery may rely solely on the old CBZ's filename-aware
+	// digest for reconnection. Preserve its verified page identity before
+	// replacing that registration. Never overwrite an accepted edition.
+	if j.source != "" && strings.HasPrefix(gid, "local:") {
+		record, err := loadLocalRecord(tx, gid)
+		if err != nil {
+			return 0, err
+		}
+		if record.Hash == "" {
+			record.Hash = j.source
+			if err := saveLocalRecord(tx, gid, record); err != nil {
+				return 0, err
+			}
+			writes++
+		}
+	}
+	if j.receipt != nil {
+		if err := j.receipt.record(tx, gid, root, j.target.rel); err != nil {
+			return 0, err
+		}
+		writes++
+	}
+	return writes, nil
+}
+
 func (r webPBackupReceipt) record(tx *sql.Tx, gid, root, rel string) error {
 	key := webPBackupKey(gid, r.before)
 	result, err := tx.Exec(`INSERT INTO config(key,value,updated_at)
