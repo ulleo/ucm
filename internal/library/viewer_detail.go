@@ -195,18 +195,30 @@ func (v *Viewer) selectCard(scope viewerScope, id string, detail bool) (viewerSe
 	return result, nil
 }
 
+func (v *Viewer) replacingCard(card viewerCard) bool {
+	gid := v.replacing.Load()
+	return gid != nil && slices.ContainsFunc(card.Members, func(m viewerMember) bool { return m.BookID == *gid })
+}
+
 func (v *Viewer) detail(scope viewerScope, req viewerRequest) (any, *viewerError) {
 	sel, problem := v.selectCard(scope, req.CardID, true)
 	if problem != nil {
 		return nil, problem
+	}
+	// Detail requests carry only a card ID. Never cache a missing or
+	// multiply linked file observed between backup and publication.
+	before := v.replacements.Load()
+	if v.replacingCard(sel.card) {
+		return nil, busyViewer
 	}
 	for i := range sel.card.Members {
 		m := &sel.card.Members[i]
 		if e, ok := sel.editions[m.BookID]; ok {
 			f, _, problem := e.open(scope)
 			if problem != nil {
-				if problem == retryViewer {
-					return nil, problem
+				// An entire replacement can fit inside open().
+				if problem == retryViewer || before != v.replacements.Load() {
+					return nil, retryViewer
 				}
 				m.Readable = false
 				m.Reason = problem.Message
@@ -214,6 +226,9 @@ func (v *Viewer) detail(scope viewerScope, req viewerRequest) (any, *viewerError
 				f.Close()
 			}
 		}
+	}
+	if v.replacingCard(sel.card) {
+		return nil, busyViewer
 	}
 	encoded, _ := json.Marshal(sel.card)
 	version := viewerDigest(encoded)

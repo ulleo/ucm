@@ -16,12 +16,13 @@ import (
 // Viewer is used by the authenticated HTTPS service only, never bound to Wails.
 // The desktop owns the books. Only identities and scan evidence live here.
 type Viewer struct {
-	layouts   []viewerLayout
-	replacing atomic.Pointer[string]
-	inFlight  chan struct{}
-	images    chan struct{}
-	prefetch  chan struct{}
-	books     *Service
+	layouts      []viewerLayout
+	replacing    atomic.Pointer[string]
+	replacements atomic.Uint64
+	inFlight     chan struct{}
+	images       chan struct{}
+	prefetch     chan struct{}
+	books        *Service
 	*ViewerSettings
 	mu        sync.Mutex
 	bindings  []viewerRecord
