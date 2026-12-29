@@ -241,7 +241,7 @@ EhViewer 同步期间，若已入库作品因书库离线或单包路径不安�
 
 ### 回归与真机验收
 
-在仓库根目录完成[常规验证](../README.md#测试与验证)和 [Android 构建](#viewer-构建与签名)。以下 Go 命令用合成数据检查并发和书目处理耗时。最后一行只在连接了隔离测试设备或模拟器时运行，覆盖[动图与排版](../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/reader/)及[同册短末图、多册同屏、坏页前的尾部、跨章续读与上下章换包重开](../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/reader/WindowTest.kt)。
+在仓库根目录完成[常规验证](../README.md#测试与验证)和 [Android 构建](#viewer-构建与签名)。以下 Go 命令用合成数据检查并发和书目处理耗时。最后一行只在连接了隔离测试设备或模拟器时运行，覆盖[动图与排版](../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/reader/)及[同册短末图、滑动与音量键滚到条漫底部时的普通章入口、多册同屏、坏页前的尾部、跨章续读与上下章换包重开](../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/reader/WindowTest.kt)。
 
 ```sh
 go test -race -count=1 ./internal/remote

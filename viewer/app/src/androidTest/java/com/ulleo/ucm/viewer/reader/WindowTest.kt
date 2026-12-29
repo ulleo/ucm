@@ -217,6 +217,46 @@ class WindowTest {
         assertEquals(chapters[2], regular.pos.book.member)
     }
 
+    @Test fun phoneOffersOrdinaryChapterAfterAnExactOrOversizedScrollAndTvTurns() = runBlocking {
+        for (input in listOf("volume", "touch", "overshoot", "tv")) withTimeout(3000) {
+            val tv = input == "tv"
+            val start = entry.copy(member = chapters[1])
+            val state = ReaderState(this, Desktop(stripHeight = 720), prefs, start, tv) {}
+            // Repeated input at the bottom can leave the same scene on screen.
+            suspend fun settle() {
+                coroutineContext.job.children.toList().joinAll()
+                assertNull(state.problem)
+                assertFalse("可读的下一章不应提示等更新", state.notice.contains("等待更新"))
+            }
+            try {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                settle()
+                repeat(2) { step ->
+                    when (input) {
+                        "touch", "overshoot" -> {
+                            state.beginGesture()
+                            state.scroll(if (input == "touch") 320f else 850f)
+                        }
+                        else -> state.step(1)
+                    }
+                    settle()
+                    if (step == 0 || !tv) assertEquals(320, state.scene!!.offset)
+                    if (!tv) assertEquals(input, chapters[2], state.scene!!.boundary?.book?.member)
+                }
+                if (!tv) {
+                    assertEquals(chapters[1], state.scene!!.pos.book.member)
+                    state.chapter(state.scene!!.boundary!!.book.member)
+                    settle()
+                }
+                assertEquals(chapters[2], state.scene!!.pos.book.member)
+                assertFalse(state.scene!!.strip)
+            } finally {
+                state.close()
+            }
+        }
+    }
+
     @Test fun phoneScrollFromStripToOrdinaryChapterGoesToItsLastPage() = runBlocking {
         val reader = Reader(Desktop(total = 3), entry.copy(member = chapters[1]))
         val window = ReadingWindow(reader) {
@@ -428,6 +468,7 @@ class WindowTest {
 
     private inner class Desktop(
         private val total: Int = 1, private val rejectPrefetch: Boolean = false, private val shortLast: Boolean = false,
+        private val stripHeight: Int = 1000,
     ) : ViewerRemote {
         var opens = 0
         var pages = 0
@@ -449,7 +490,7 @@ class WindowTest {
             val id = JSONObject(body).getString("bookId")
             val strip = id != "fall"
             val sizes = List(total) {
-                if (strip && !(shortLast && it == total - 1)) PageSize(100, 1000, 2) else PageSize(100, 100, 1)
+                if (strip && !(shortLast && it == total - 1)) PageSize(100, stripHeight, 2) else PageSize(100, 100, 1)
             }
             return Json.encodeToString(Session(id, "v", 1, chapters, total, strip, sizes))
         }
@@ -465,7 +506,7 @@ class WindowTest {
             }
             val id = request.getString("session")
             val short = id == "fall" || shortLast && request.getInt("page") == total
-            val bitmap = Bitmap.createBitmap(100, if (short) 100 else 500, Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(100, if (short) 100 else stripHeight / 2, Bitmap.Config.ARGB_8888)
             val buffer = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, buffer)
             return ViewerBytes(buffer.toByteArray(), "v", id, request.getString("operation"), "image/png")

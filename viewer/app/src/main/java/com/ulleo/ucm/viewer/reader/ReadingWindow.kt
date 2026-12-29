@@ -39,6 +39,7 @@ internal class ReadingWindow(
 
     suspend fun load(
         page: Position, offset: Int = 0, resume: ReadingStart? = null, previous: Scene? = null,
+        offerNext: Boolean = false,
     ): Scene {
         requested = page
         val view = viewport(page)
@@ -75,12 +76,16 @@ internal class ReadingWindow(
                 tiles += Tile(slice, picture)
             }
             y += view.imageHeight(cursor)
-            if (!strip || y >= view.height) break
+            // An exact phone scroll can reach the chapter end without leaving
+            // a gap. Offer the ordinary chapter there too, without requiring
+            // an extra chapter lookup on first display or a resize.
+            val atEnd = offerNext && cursor.page == cursor.book.data.total
+            if (!strip || y > view.height || y == view.height && !atEnd) break
             val next = reader.turn(cursor, 1)
             if (next == null || viewport(next).layout != Layout.Strip) {
                 boundary = next
                 // At the end of a strip keep the bottom aligned with the screen.
-                if (scroll > 0) return load(page, (scroll - (view.height - y)).coerceAtLeast(0),
+                if (scroll > 0 && y < view.height) return load(page, (scroll - (view.height - y)).coerceAtLeast(0),
                     previous = Scene(page, view, scroll, tiles)).copy(boundary = next)
                 break
             }
@@ -105,12 +110,13 @@ internal class ReadingWindow(
             if (next == null || viewport(next).layout != Layout.Strip) {
                 if (next != null && (tv || direction < 0)) return load(next)
                 top = if (direction < 0) 0 else view.bottom(page)
+                if (next != null) return load(page, top, previous = from).copy(boundary = next)
                 break
             }
             if (direction < 0) top += view.imageHeight(next) else top -= view.imageHeight(page)
             page = next
         }
-        return load(page, top, previous = from)
+        return load(page, top, previous = from, offerNext = !tv && delta > 0)
     }
 
     suspend fun authorize(scene: Scene) {
