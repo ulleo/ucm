@@ -115,7 +115,7 @@ func connect(t *testing.T, state remote.State) viewer {
 	return viewer{"https://" + addr + "/v1/", client}
 }
 
-func (v viewer) post(t *testing.T, path, token, body string, status int) map[string]any {
+func (v viewer) fetch(t *testing.T, path, token, body string, status int) (http.Header, []byte) {
 	t.Helper()
 	req, err := http.NewRequest("POST", v.url+path, strings.NewReader(body))
 	if err != nil {
@@ -134,6 +134,12 @@ func (v viewer) post(t *testing.T, path, token, body string, status int) map[str
 	if err != nil || resp.StatusCode != status {
 		t.Fatalf("%s = %d %s, %v", path, resp.StatusCode, data, err)
 	}
+	return resp.Header, data
+}
+
+func (v viewer) post(t *testing.T, path, token, body string, status int) map[string]any {
+	t.Helper()
+	_, data := v.fetch(t, path, token, body, status)
 	var result map[string]any
 	if err := json.Unmarshal(data, &result); err != nil {
 		t.Fatal(err)
