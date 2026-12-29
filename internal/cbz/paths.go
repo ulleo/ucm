@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	"github.com/ulleo/ucm/internal/safepath"
 )
@@ -72,6 +73,14 @@ func (c *Catalog) Check(root string, sources ...string) (*Library, error) {
 		return nil, err
 	}
 	l := &Library{root: physical, owners: make(map[string][]string), folders: make(map[string][]claims)}
+	// The two filesystem checks only share the resolved root. Finish both
+	// before the caller can write or update reservations, even on failure.
+	parallel := len(c.folders) >= 32
+	if parallel {
+		var wg sync.WaitGroup
+		wg.Go(func() { l.indexFolders(c.folders) })
+		defer wg.Wait()
+	}
 	roots, links, err := c.downloads.Paths()
 	if err != nil {
 		return nil, err
@@ -91,7 +100,9 @@ func (c *Catalog) Check(root string, sources ...string) (*Library, error) {
 			return nil, errors.New("书库必须与本地来源、下载源及导出库分开，不能相同或互相包含。")
 		}
 	}
-	l.indexFolders(c.folders)
+	if !parallel {
+		l.indexFolders(c.folders)
+	}
 	return l, nil
 }
 

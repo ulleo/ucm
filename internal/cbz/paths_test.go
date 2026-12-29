@@ -144,8 +144,8 @@ func TestCatalogRechecksFileLinksAndReleasesOnlyMovedOwner(t *testing.T) {
 }
 
 func TestCatalogRechecksSparseFoldersAndMissingDescendants(t *testing.T) {
-	root := t.TempDir()
-	catalog, err := cbz.ReadCatalog(fixture(t), "")
+	root, download := t.TempDir(), t.TempDir()
+	catalog, err := cbz.ReadCatalog(fixture(t), download)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,4 +188,16 @@ func TestCatalogRechecksSparseFoldersAndMissingDescendants(t *testing.T) {
 	}
 	check("Moved/Book.cbz", true)
 	check("Moved/Series/1.cbz", true)
+	if err := os.Symlink(root, filepath.Join(download, "new-gallery")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := catalog.Check(root); err == nil || !strings.Contains(err.Error(), "互相包含") {
+		t.Fatalf("新增下载链接指向书库时应拒绝写入，实际错误 %v", err)
+	}
+	// After a failed check the owner may immediately update reservations.
+	catalog.Reserve("series", "Author0/Series/1.cbz", "")
+	if err := os.Remove(filepath.Join(download, "new-gallery")); err != nil {
+		t.Fatal(err)
+	}
+	check("Moved/Series/1.cbz", false)
 }

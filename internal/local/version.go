@@ -6,10 +6,39 @@ import (
 )
 
 type fileVersion struct {
-	device, id        uint64
+	device, id, links uint64
 	size              int64
 	mode              uint32
 	modified, changed time.Time
+}
+
+// FileSnapshot identifies a single-link file on a volume with reliable change
+// times. It holds no open handle. The zero value never matches.
+type FileSnapshot struct {
+	version fileVersion
+	before  int64
+}
+
+func SnapshotFile(f *os.File, before int64) (FileSnapshot, bool) {
+	v, ok := versionOf(f, before)
+	if !ok || v.links != 1 {
+		return FileSnapshot{}, false
+	}
+	return FileSnapshot{version: v, before: before}, true
+}
+
+func (s FileSnapshot) Matches(f *os.File) bool {
+	if s.before == 0 || time.Now().Unix() < s.before {
+		return false
+	}
+	v, ok := versionOf(f, s.before)
+	return ok && v == s.version
+}
+
+// MatchesPath is only for reusing metadata during a directory walk.
+// The caller must independently check the file before reading or replacing it.
+func (s FileSnapshot) MatchesPath(path string) bool {
+	return s.before > 0 && time.Now().Unix() >= s.before && s.matchesPath(path)
 }
 
 // Query the opened file and its own volume. A scan root can contain other

@@ -107,6 +107,20 @@ func TestVerifyRootMetadataAndPayload(t *testing.T) {
 	}
 }
 
+func TestRejectNonRegularMetadata(t *testing.T) {
+	path := archive(t, t.TempDir(), rel, "ComicInfo.xml", standaloneXML, "2.jpg", "page")
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	book := cbz.Book{ComicInfo: []byte(standaloneXML)}
+	z.File[0].SetMode(os.ModeSymlink | 0777)
+	if err := book.CheckMetadata(&z.Reader); err == nil {
+		t.Fatal("不能把链接当作 ComicInfo.xml")
+	}
+}
+
 func TestRejectCorruptMetadata(t *testing.T) {
 	db, root := fixture(t), t.TempDir()
 	path := archive(t, root, rel, "ComicInfo.xml", standaloneXML, "2.jpg", "page")
