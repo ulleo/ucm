@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -441,6 +442,13 @@ func TestViewerReuseRequiresVerifiedRegistration(t *testing.T) {
 	if other["pathId"] == req["pathId"] {
 		t.Fatal("副本默认不应沿用记录")
 	}
+	before := v.Library()
+	editPack(t, s, `INSERT INTO manga(gid,title,source_path,packed_path,status,created_at,updated_at)
+ VALUES('ehv:2','其他','','artist\BOOK.CBZ','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`)
+	if v.Reuse(bindings[0].ID) == nil || v.Library() != before || !slices.Equal(bindings, v.Bindings()) {
+		t.Fatal("冲突登记不能用作搬迁证据，两个书库均须保留原身份")
+	}
+	editPack(t, s, `DELETE FROM manga WHERE gid='ehv:2'`)
 	if err := v.Reuse(bindings[0].ID); err != nil {
 		t.Fatal(err)
 	}
