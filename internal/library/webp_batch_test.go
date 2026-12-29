@@ -332,6 +332,39 @@ func TestWebPBatchFailuresPreserveCopiesAndStopOnSystemErrors(t *testing.T) {
 	}
 }
 
+func TestWebPCommitFailureCountsOnlySavedBackup(t *testing.T) {
+	s, p := webPBooks(t, "春")
+	if err := os.WriteFile(filepath.Join(p.Download, "1-春", "long.png"), []byte(coverPNG(t, 1, 18000)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pack("ehv:1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(p.Download, p.Download+"离线"); err != nil {
+		t.Fatal(err)
+	}
+	id, inv := webPInventory(t, s)
+	item := inv.Items[0]
+	dest := filepath.Join(p.Kavita, item.Path)
+	before := readBytes(t, dest)
+	backups := t.TempDir()
+	disk := library.PackStorage{Commit: func(*sql.Tx) error { return errors.New("模拟提交失败") }}
+	out := runScan(t, s, "webp_convert", func() (string, error) {
+		return disk.StartWebP(s, id, []string{item.GID}, backups)
+	})
+	r := out.Result
+	if r == nil || r.Failed != 1 || !r.WebP.Stopped || len(r.Errors) != 1 || !strings.Contains(r.Errors[0], "模拟提交失败") {
+		t.Fatal(out, r)
+	}
+	if r.WebP.RetainedPages != 0 || len(r.Warnings) != 0 || r.WebP.BeforeBytes != 0 || r.WebP.AfterBytes != 0 {
+		t.Errorf("失败作品计入了转换结果：%+v，%v", r.WebP, r.Warnings)
+	}
+	bak := filepath.Join(r.WebP.BackupDir, item.Path+".bak")
+	if r.WebP.BackupBytes != item.Bytes || !bytes.Equal(readBytes(t, bak), before) || !bytes.Equal(readBytes(t, dest), before) {
+		t.Fatal("旧包和已落盘的备份应保留", r.WebP)
+	}
+}
+
 func TestWebPBatchDetectsPathClaimedByBackupTrigger(t *testing.T) {
 	s, p := webPBooks(t, "春", "夏")
 	if err := os.Rename(p.Download, p.Download+"离线"); err != nil {

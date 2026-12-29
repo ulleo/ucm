@@ -185,10 +185,8 @@ func (l *webPLibrary) convert(item WebPItem, r *tasks.Result) (err error) {
 	if err != nil {
 		return err
 	}
-	for _, warning := range j.result.Skipped {
-		r.Warnings = append(r.Warnings, item.Title+"（"+item.GID+"）："+warning)
-	}
-	r.WebP.RetainedPages += len(j.result.Skipped)
+	// Publication can append cleanup warnings, which do not represent pages.
+	retained := j.result.Skipped
 	after := item.Bytes
 	if changed {
 		staged := j.stagedWebP()
@@ -215,6 +213,10 @@ func (l *webPLibrary) convert(item WebPItem, r *tasks.Result) (err error) {
 	} else {
 		r.Skipped++
 	}
+	for _, warning := range retained {
+		r.Warnings = append(r.Warnings, item.Title+"（"+item.GID+"）："+warning)
+	}
+	r.WebP.RetainedPages += len(retained)
 	r.WebP.BeforeBytes += item.Bytes
 	r.WebP.AfterBytes += after
 	return nil
