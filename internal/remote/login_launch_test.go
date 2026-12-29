@@ -46,6 +46,15 @@ func TestLoginLaunchDefersLibraryUntilCompatibleSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	opt.LoginLaunch = true
+	// The desktop can upgrade the Viewer without waiting for the target disk.
+	p := publisher(t)
+	p.desktop(t, &opt)
+	apk := []byte("standalone")
+	const tag = "android-0.1.0-1"
+	opt.UpdateTransport = feed(t, []string{release(tag, 2)}, map[string][]byte{
+		tag + "/ucm-viewer.json": p.manifest(t, apk, 2, opt.Version, 1),
+		tag + "/ucm-viewer.apk":  apk,
+	})
 	books := library.NewDesktop(nil, profile)
 	library.EnableDiagnostics(books)
 	defer books.ServiceShutdown()
@@ -55,7 +64,7 @@ func TestLoginLaunchDefersLibraryUntilCompatibleSession(t *testing.T) {
 	if background, enabled := remote.TrayState(restarted); !background || !enabled {
 		t.Fatal("登录启动未恢复常驻与远程阅读开关")
 	}
-	state = restarted.State()
+	state = checked(t, restarted)
 	if !state.Running {
 		t.Fatal("目标盘离线时未恢复监听", state.Status)
 	}
@@ -63,7 +72,12 @@ func TestLoginLaunchDefersLibraryUntilCompatibleSession(t *testing.T) {
 	v.post(t, "hello", "", protocols, 200)
 	v.post(t, "session", "", protocols, 401)
 	v.post(t, "session", token, `{"connectionMin":1,"connectionMax":1,"readingMin":2,"readingMax":2}`, 200)
-	v.post(t, "update/info", token, "{}", 404)
+	if got := v.post(t, "update/info", token, "{}", 200); got["versionCode"] != float64(2) {
+		t.Fatal(got)
+	}
+	if _, got := v.fetch(t, "update/apk", token, `{"versionCode":2}`, 200); !bytes.Equal(got, apk) {
+		t.Fatal("外置盘离线时未提供最新 Viewer")
+	}
 	if books.Settings().Database != "" {
 		t.Fatal("协议兼容的授权会话到来前不应打开工作库")
 	}

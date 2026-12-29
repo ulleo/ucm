@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +22,7 @@ type Options struct {
 	ComputerName    string
 	Version         string
 	APK, Manifest   []byte
+	UpdateTransport http.RoundTripper
 	PickAPK         func() (string, error)
 	Interfaces      func() []Interface
 	Publish         func(Interface, string, int) (func(), error)
@@ -33,18 +35,21 @@ type Options struct {
 }
 
 type State struct {
-	Background   bool                    `json:"background"`
-	LoginStart   bool                    `json:"loginStart"`
-	Enabled      bool                    `json:"enabled"`
-	Running      bool                    `json:"running"`
-	HasPassword  bool                    `json:"hasPassword"`
-	Status       string                  `json:"status"`
-	ComputerName string                  `json:"computerName"`
-	Code         string                  `json:"code"`
-	Networks     []Network               `json:"networks"`
-	Devices      []Device                `json:"devices"`
-	APK          *Package                `json:"apk"`
-	Bindings     []library.ViewerBinding `json:"bindings"`
+	Background     bool                    `json:"background"`
+	LoginStart     bool                    `json:"loginStart"`
+	Enabled        bool                    `json:"enabled"`
+	Running        bool                    `json:"running"`
+	HasPassword    bool                    `json:"hasPassword"`
+	Status         string                  `json:"status"`
+	ComputerName   string                  `json:"computerName"`
+	Code           string                  `json:"code"`
+	Networks       []Network               `json:"networks"`
+	Devices        []Device                `json:"devices"`
+	APK            *Package                `json:"apk"`
+	CanCheckUpdate bool                    `json:"canCheckUpdate"`
+	CheckingUpdate bool                    `json:"checkingUpdate"`
+	UpdateStatus   string                  `json:"updateStatus"`
+	Bindings       []library.ViewerBinding `json:"bindings"`
 }
 
 type config struct {
@@ -70,7 +75,7 @@ type Service struct {
 	loginMu  sync.Mutex
 	failures int
 	retryAt  time.Time
-	apk      *Package
+	updates  viewerUpdates
 	quit     chan struct{}
 	viewer   *library.Viewer
 	settings *library.ViewerSettings
@@ -89,11 +94,12 @@ func New(options Options) *Service {
 		}
 		return s
 	}
-	s.apk = verifyPackage(options.APK, options.Manifest)
+	s.updates.init(options, s.settings)
 	for _, grant := range s.cfg.Grants {
 		s.authorize(grant)
 	}
 	s.restore()
+	s.updates.automatic(s.cfg.Enabled && s.failure == nil, time.Now())
 	if s.options.Interfaces != nil {
 		s.quit = make(chan struct{})
 		if s.cfg.Enabled {
@@ -192,6 +198,7 @@ func (s *Service) Retry() (State, error) {
 		s.cfg = config{}
 		s.identity = nil
 		s.failure = s.load()
+		s.updates.attach(s.settings)
 		for _, g := range s.cfg.Grants {
 			s.authorize(g)
 		}
@@ -202,6 +209,7 @@ func (s *Service) Retry() (State, error) {
 		}
 	}
 	s.restore()
+	s.updates.automatic(s.cfg.Enabled && s.failure == nil, time.Now())
 	return s.state(), nil
 }
 
@@ -209,7 +217,7 @@ func (s *Service) state() State {
 	out := State{Enabled: s.cfg.Enabled, HasPassword: len(s.cfg.Verifier) != 0, Status: "已关闭", ComputerName: s.options.ComputerName, Code: checksum(s.cfg.Root)}
 	out.Background, out.LoginStart = s.cfg.Background, s.cfg.LoginStart
 	out.Networks = s.refresh()
-	out.APK = s.apk
+	s.updates.state(&out)
 	out.Bindings = []library.ViewerBinding{}
 	bookStatus := "等待打开工作库"
 	if s.viewer != nil && len(s.cfg.Root) > 0 {
@@ -300,6 +308,7 @@ func (s *Service) SetEnabled(enable bool) (State, error) {
 		s.identity = id
 	}
 	if !enable {
+		s.updates.automatic(false, time.Now())
 		s.stop()
 	}
 	if err := s.save(next); err != nil {
@@ -312,6 +321,7 @@ func (s *Service) SetEnabled(enable bool) (State, error) {
 		s.viewer.Restart()
 	}
 	s.restore()
+	s.updates.automatic(s.cfg.Enabled && s.failure == nil, time.Now())
 	return s.state(), nil
 }
 
@@ -327,6 +337,7 @@ func (s *Service) ServiceShutdown() error {
 	}
 	s.invalidate()
 	s.stop()
+	s.updates.close()
 	if s.options.StopMonitor != nil {
 		s.options.StopMonitor()
 	}

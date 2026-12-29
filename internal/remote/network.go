@@ -74,6 +74,7 @@ func (s *Service) monitor() {
 			s.mu.Lock()
 			if s.cfg.Enabled || len(s.links) > 0 {
 				s.refresh()
+				s.updates.automatic(s.cfg.Enabled && s.failure == nil, time.Now())
 			}
 			s.mu.Unlock()
 		}

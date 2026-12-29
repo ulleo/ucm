@@ -12,6 +12,7 @@ const off = {
   background: false, loginStart: false,
   enabled: false, hasPassword: false, running: false, status: '已关闭', computerName: '书房电脑',
   code: '', networks: [], devices: [], apk: null, bindings: [],
+  canCheckUpdate: false, checkingUpdate: false, updateStatus: '',
 }
 let panel: VueWrapper
 
@@ -246,9 +247,10 @@ it('停服保存失败立即重读真实状态，无网络时可重试，未打�
   expect(panel.text()).toContain('打开工作库')
 })
 
-it('服务关闭时可核对内置 Viewer 版本和预览说明，取消导出不误报成功，可选新路径导出', async () => {
-  const apk = { versionName: '0.2.0-preview.1+20261228.1', preview: true, notes: '手机和电视均已更新' }
-  await open({ ...off, apk })
+const apk = { versionName: '0.2.0-preview.1+20261228.1', preview: true, notes: '手机和电视均已更新' }
+
+it('服务关闭时可核对 Viewer 版本和预览说明，取消导出不误报成功，可选新路径导出', async () => {
+  await open({ ...off, canCheckUpdate: true, apk })
   expect(panel.text()).toContain(apk.versionName)
   expect(panel.text()).toContain('预览版')
   expect(panel.text()).toContain(apk.notes)
@@ -259,6 +261,60 @@ it('服务关闭时可核对内置 Viewer 版本和预览说明，取消导出�
   expect(invoke).toHaveBeenCalledWith(remote + 'ExportAPK')
   expect(panel.text()).toContain('/exports/viewer.apk')
   expect(panel.text()).toContain('已关闭')
+})
+
+it('未开启服务也能手动检查，后台下载时仍能导出并操作开关，轮询显示新包', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const initial = { ...off, hasPassword: true, canCheckUpdate: true, apk }
+  await open(initial)
+  expect(panel.text()).toContain('GitHub')
+  invoke.mockClear().mockResolvedValueOnce(undefined)
+  await click('检查更新')
+  expect(invoke).toHaveBeenCalledTimes(1)
+  expect(invoke).toHaveBeenCalledWith(remote + 'CheckViewerUpdate')
+  expect(panel.text()).toContain('正在检查 Viewer 更新')
+  expect(button('检查更新').element.matches(':disabled')).toBe(true)
+  expect(button('导出 APK').element.matches(':disabled')).toBe(false)
+  expect(toggle('开启服务').element.disabled).toBe(false)
+  invoke.mockResolvedValueOnce({ ...initial, checkingUpdate: true, updateStatus: '正在下载 Viewer…' })
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(panel.text()).toContain('正在下载 Viewer')
+  expect(button('检查更新').element.matches(':disabled')).toBe(true)
+  const latest = { versionName: '0.2.0+20261229.1', preview: false, notes: '优化手机阅读' }
+  invoke.mockResolvedValueOnce({ ...initial, apk: latest, updateStatus: '已下载新版 Viewer' })
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(panel.text()).toContain(latest.versionName)
+  expect(panel.text()).toContain(latest.notes)
+  expect(panel.text()).toContain('已下载新版 Viewer')
+  expect(panel.text()).not.toContain(apk.versionName)
+  expect(button('检查更新').element.matches(':disabled')).toBe(false)
+})
+
+it('发起检查失败只提示错误，保留现有安装包和服务状态，不额外查询工作库', async () => {
+  await open({ ...active, apk, canCheckUpdate: true })
+  invoke.mockClear().mockRejectedValueOnce(new Error('无法检查 Viewer 更新'))
+  await click('检查更新')
+  expect(invoke).toHaveBeenCalledTimes(1)
+  expect(panel.text()).toContain('无法检查 Viewer 更新')
+  expect(panel.text()).toContain(apk.versionName)
+  expect(toggle('开启服务').element.checked).toBe(true)
+  expect(button('检查更新').element.matches(':disabled')).toBe(false)
+  expect(button('导出 APK').element.matches(':disabled')).toBe(false)
+})
+
+it('自动检查失败时仍能导出已有包和手动重试', async () => {
+  await open({ ...active, apk, canCheckUpdate: true, updateStatus: '无法连接 GitHub，继续使用已有安装包。' })
+  expect(panel.text()).toContain('无法连接 GitHub')
+  expect(panel.text()).toContain(apk.versionName)
+  expect(button('检查更新').element.matches(':disabled')).toBe(false)
+  expect(button('导出 APK').element.matches(':disabled')).toBe(false)
+  expect(invoke).not.toHaveBeenCalledWith(remote + 'CheckViewerUpdate')
+})
+
+it('开发版可导出调试 APK，不显示联网检查入口', async () => {
+  await open({ ...off, apk: { versionName: 'dev+20261229.1', preview: false, notes: '本地调试' } })
+  expect(panel.text()).not.toContain('检查更新')
+  expect(button('导出 APK').element.matches(':disabled')).toBe(false)
 })
 
 it('整库搬迁必须核对已保存路径、选择原书库并确认；核验未通过保留错误和重试入口', async () => {
