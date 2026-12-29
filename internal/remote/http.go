@@ -135,7 +135,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			}
 			result["library"] = s.viewer.Library()
 		}
-		result["updateAvailable"] = s.apk != nil
+		result["updateAvailable"] = s.updates.available()
 		reply(w, 200, result)
 	case "/v1/logout":
 		s.mu.Lock()

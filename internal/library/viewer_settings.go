@@ -20,16 +20,19 @@ import (
 type ViewerSettings struct {
 	dir       string
 	protected atomic.Pointer[sourceSnapshot]
-	writeMu   sync.Mutex
+	rootMu    sync.Mutex
 	base      string
 	identity  os.FileInfo
-	files     map[string]viewerFile
+	files     map[string]*viewerFile
 }
 
 type viewerFile struct {
+	mu   sync.Mutex
 	info os.FileInfo
 	sum  [sha256.Size]byte
 }
+
+var viewerFiles = [...]string{"libraries.json", "remote.json", viewerAPK, viewerPreviewAPK, viewerCheck}
 
 var errViewerDirectory = errors.New("远程阅读设置目录已更换。")
 
@@ -38,7 +41,10 @@ func NewViewerSettings(path string) (*ViewerSettings, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &ViewerSettings{dir: dir, base: dir, files: make(map[string]viewerFile)}
+	d := &ViewerSettings{dir: dir, base: dir, files: make(map[string]*viewerFile)}
+	for _, name := range viewerFiles {
+		d.files[name] = new(viewerFile)
+	}
 	for {
 		d.identity, err = os.Lstat(d.base)
 		if !os.IsNotExist(err) || filepath.Dir(d.base) == d.base {
@@ -72,8 +78,10 @@ func checkViewerDatabase(dir, path string) error {
 	if err != nil {
 		return err
 	}
-	if safepath.Overlaps(physical, filepath.Join(dir, "libraries.json")) || safepath.Overlaps(physical, filepath.Join(dir, "remote.json")) {
-		return errors.New("工作库不能与远程阅读设置共用文件。")
+	for _, name := range viewerFiles {
+		if safepath.Overlaps(physical, filepath.Join(dir, name)) {
+			return errors.New("工作库不能与远程阅读设置共用文件。")
+		}
 	}
 	return nil
 }
@@ -100,7 +108,18 @@ func (d *ViewerSettings) verified(root *os.Root) bool {
 	return err == nil && os.SameFile(info, d.identity) && sameDirectory(root, d.base) && d.CheckDirectory() == nil
 }
 
-func (d *ViewerSettings) open() (*os.Root, error) {
+// Once the final directory exists its identity is immutable. Only directory
+// setup is shared: reading or syncing an APK must not lock the book records.
+func (d *ViewerSettings) open(create bool) (*os.Root, error) {
+	d.rootMu.Lock()
+	if d.base == d.dir {
+		d.rootMu.Unlock()
+	} else {
+		defer d.rootMu.Unlock()
+		if !create {
+			return nil, nil
+		}
+	}
 	root, err := os.OpenRoot(d.base)
 	if err != nil {
 		return nil, err
@@ -148,14 +167,16 @@ func (d *ViewerSettings) LoadRemote() ([]byte, error) {
 }
 
 func (d *ViewerSettings) load(name string) ([]byte, error) {
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
-	delete(d.files, name)
-	if d.base != d.dir {
-		return nil, nil
-	}
-	root, err := d.open()
-	if err != nil {
+	return d.readFile(name, 0, json.Valid)
+}
+
+func (d *ViewerSettings) readFile(name string, limit int64, recognized func([]byte) bool) ([]byte, error) {
+	known := d.files[name]
+	known.mu.Lock()
+	defer known.mu.Unlock()
+	known.info = nil
+	root, err := d.open(false)
+	if err != nil || root == nil {
 		return nil, err
 	}
 	defer root.Close()
@@ -175,19 +196,28 @@ func (d *ViewerSettings) load(name string) ([]byte, error) {
 	if err != nil || !os.SameFile(info, opened) {
 		return nil, errViewerFile
 	}
-	data, err := io.ReadAll(f)
-	if err != nil || !json.Valid(data) {
+	var data []byte
+	if limit == 0 {
+		data, err = io.ReadAll(f)
+	} else {
+		if opened.Size() > limit {
+			return nil, errViewerFile
+		}
+		data = make([]byte, opened.Size())
+		_, err = io.ReadFull(f, data)
+	}
+	if err != nil || !recognized(data) {
 		return nil, errViewerFile
 	}
-	d.files[name] = viewerFile{opened, sha256.Sum256(data)}
+	known.info, known.sum = opened, sha256.Sum256(data)
 	return data, nil
 }
 
 // Only a previously loaded or published file may be replaced. Check its
 // contents too, since writing another file in place preserves the file ID.
-func (d *ViewerSettings) checkFile(root *os.Root, name string, known viewerFile) error {
+func (d *ViewerSettings) checkFile(root *os.Root, name string, known *viewerFile) error {
 	info, err := root.Lstat(name)
-	if err != nil || !info.Mode().IsRegular() || !singleLink(filepath.Join(d.dir, name), info) || !os.SameFile(known.info, info) {
+	if err != nil || !info.Mode().IsRegular() || info.Size() != known.info.Size() || !singleLink(filepath.Join(d.dir, name), info) || !os.SameFile(known.info, info) {
 		return errViewerFile
 	}
 	f, err := root.Open(name)
@@ -195,7 +225,7 @@ func (d *ViewerSettings) checkFile(root *os.Root, name string, known viewerFile)
 		return err
 	}
 	hash := sha256.New()
-	_, err = io.Copy(hash, f)
+	_, err = io.Copy(hash, io.LimitReader(f, info.Size()+1))
 	f.Close()
 	if err != nil || known.sum != [sha256.Size]byte(hash.Sum(nil)) {
 		return errViewerFile
@@ -208,9 +238,14 @@ func (d *ViewerSettings) SaveRemote(config any) error {
 }
 
 func (d *ViewerSettings) saveJSON(name string, value any) error {
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
-	root, err := d.open()
+	return d.saveFile(name, func(w io.Writer) error { return json.NewEncoder(w).Encode(value) })
+}
+
+func (d *ViewerSettings) saveFile(name string, write func(io.Writer) error) error {
+	known := d.files[name]
+	known.mu.Lock()
+	defer known.mu.Unlock()
+	root, err := d.open(true)
 	if err != nil {
 		return err
 	}
@@ -232,10 +267,14 @@ func (d *ViewerSettings) saveJSON(name string, value any) error {
 	}()
 	hash := sha256.New()
 	if err == nil {
-		err = json.NewEncoder(io.MultiWriter(f, hash)).Encode(value)
+		err = write(io.MultiWriter(f, hash))
 	}
 	if err == nil {
 		err = f.Sync()
+	}
+	var written os.FileInfo
+	if err == nil {
+		written, err = f.Stat()
 	}
 	if e := f.Close(); err == nil {
 		err = e
@@ -243,7 +282,7 @@ func (d *ViewerSettings) saveJSON(name string, value any) error {
 	if err != nil {
 		return err
 	}
-	known, exists := d.files[name]
+	exists := known.info != nil
 	if exists {
 		if err := d.checkFile(root, name, known); err != nil {
 			return err
@@ -264,6 +303,6 @@ func (d *ViewerSettings) saveJSON(name string, value any) error {
 	} else if err := root.Link(tmp, name); err != nil {
 		return err
 	}
-	d.files[name] = viewerFile{created, [sha256.Size]byte(hash.Sum(nil))}
+	known.info, known.sum = written, [sha256.Size]byte(hash.Sum(nil))
 	return nil
 }

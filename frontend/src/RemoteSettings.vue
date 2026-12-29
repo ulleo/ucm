@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { allowNetwork, exportAPK, remoteState, removeDevice, retry, reuse, setBackground, setEnabled, setPassword, type RemoteNetwork, type RemoteState } from './remote'
+import { allowNetwork, checkViewerUpdate, exportAPK, remoteState, removeDevice, retry, reuse, setBackground, setEnabled, setPassword, type RemoteNetwork, type RemoteState } from './remote'
 import UiIcon from './UiIcon.vue'
 
 defineProps<{ remoteOnly: boolean; running?: boolean; library?: { database: string; target: string } }>()
@@ -41,6 +41,18 @@ async function apply(action?: () => Promise<RemoteState | void>) {
       timer = setTimeout(apply, 4000)
     }
   }
+}
+
+function checkUpdate(current: RemoteState) {
+  apply(async () => {
+    // The check runs in the background. Leave the next state read to the regular poll.
+    try {
+      await checkViewerUpdate()
+      return { ...current, checkingUpdate: true, updateStatus: '正在检查 Viewer 更新…' }
+    } catch (cause) {
+      return { ...current, updateStatus: cause instanceof Error ? cause.message : '无法检查 Viewer 更新，请重试。' }
+    }
+  })
 }
 
 function exportViewer() {
@@ -169,14 +181,22 @@ onBeforeUnmount(() => {
                   @click="apply(() => removeDevice(device.id))">移除</button>
         </div>
       </section>
-      <section class="flex items-center gap-3 border-t border-slate-200 pt-3">
-        <div class="grow">
-          <h3 class="font-semibold">ucm Viewer
+      <section class="space-y-2 border-t border-slate-200 pt-3">
+        <div class="flex flex-wrap items-center gap-2">
+          <h3 class="grow font-semibold">ucm Viewer
             <span v-if="state.apk" class="ml-1 font-normal">{{ state.apk.versionName }}{{ state.apk.preview ? '（预览版）' : '' }}</span>
           </h3>
-          <p class="text-xs leading-5 text-slate-600">{{ state.apk ? state.apk.notes : '此版本未内置可用的安装包。' }}</p>
+          <div class="flex gap-2">
+            <button v-if="state.canCheckUpdate" class="secondary" :disabled="busy || state.checkingUpdate"
+                    @click="checkUpdate(state)">检查更新</button>
+            <button v-if="state.apk" class="secondary" :disabled="busy" @click="exportViewer">导出 APK</button>
+          </div>
         </div>
-        <button v-if="state.apk" class="secondary shrink-0" :disabled="busy" @click="exportViewer">导出 APK</button>
+        <p v-if="state.updateStatus" role="status" class="text-slate-700">{{ state.updateStatus }}</p>
+        <p class="text-xs leading-5 text-slate-600">{{ state.apk ? state.apk.notes : '此版本未内置可用的安装包。' }}</p>
+        <p v-if="state.canCheckUpdate" class="text-xs leading-5 text-slate-600">
+          服务开启时，电脑每天自动到 GitHub 检查一次更新，下载兼容的新版供手机和电视安装。
+        </p>
       </section>
       <details v-if="!running && library?.target && state.bindings.length" class="rounded-lg border border-slate-200 px-3 py-2">
         <summary class="cursor-pointer font-medium">沿用原书库的阅读记录</summary>
