@@ -73,12 +73,23 @@ func PayloadFingerprint(z *zip.Reader) (string, error) {
 }
 
 func PayloadContents(z *zip.Reader) (Contents, error) {
+	return payloadContents(z, true)
+}
+
+// EhViewerFingerprint also accepts an EhViewer download that had only
+// attachments when packed. Target scans still require an image.
+func EhViewerFingerprint(z *zip.Reader) (string, error) {
+	proof, err := payloadContents(z, false)
+	return proof.Payload, err
+}
+
+func payloadContents(z *zip.Reader, requireImage bool) (Contents, error) {
 	var p Payload
 	image, err := verifyPayload(z, &p)
 	if err != nil {
 		return Contents{}, err
 	}
-	if !image {
+	if requireImage && !image {
 		return Contents{}, errors.New("CBZ 中没有图片")
 	}
 	return CheckOrigin(z, p.Fingerprint())

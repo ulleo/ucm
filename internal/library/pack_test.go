@@ -262,6 +262,30 @@ func TestPackNeedsGroupAndIsolatedLibrary(t *testing.T) {
 	}
 }
 
+func TestPackCanCompleteRegisteredSidecarOnlyBook(t *testing.T) {
+	s, p := packSetup(t)
+	legacyPacking(t, s)
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	editPack(t, s, "UPDATE manga SET source_path=?", dir)
+	if _, err := s.Pack("ehv:42"); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(p.Kavita, ordinary)
+	notes := oldEntry{"notes.txt", "", zip.Store}
+	checkLocalCBZ(t, path, "ehv:42", notes)
+	page := coverPNG(t, 4, 5)
+	if err := os.WriteFile(filepath.Join(dir, "page.png"), []byte(page), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pack("ehv:42"); err != nil {
+		t.Fatal(err)
+	}
+	checkLocalCBZ(t, path, "ehv:42", notes, oldEntry{"page.png", page, zip.Store})
+}
+
 func TestPackSidecarCannotReplaceOnlyPages(t *testing.T) {
 	src := t.TempDir()
 	if err := os.WriteFile(filepath.Join(src, "notes.txt"), []byte("text"), 0600); err != nil {
