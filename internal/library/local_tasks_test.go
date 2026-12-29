@@ -235,3 +235,116 @@ func TestLocalPreviewOutlivesTaskHistoryUntilSourceChanges(t *testing.T) {
 		t.Fatal("来源已移除，仍能读取之前的预览")
 	}
 }
+
+func TestLocalPreviewRechecksMissingPackedArchive(t *testing.T) {
+	s, src := newLocalSource(t)
+	writeLegacy(t, filepath.Join(src.Root, "四季.zip"), oldEntry{"1.jpg", "春", 0})
+	gid := groupedLocalBook(t, s, src, "四季.zip")
+	packed, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p := previewTask(t, s, src); p.Result == nil || p.Result.StalePacked != 0 || p.Result.Unverified != 0 {
+		t.Fatal(p, p.Result)
+	}
+	if err := os.Remove(filepath.Join(s.Settings().Kavita, packed.Path)); err != nil {
+		t.Fatal(err)
+	}
+	localPage(t, src.Root, "新书", "新")
+	before := localPreview(t, s, src)
+	if d, err := s.Detail(gid); err != nil || d.Status != "packed" {
+		t.Fatal("同步预览只能读取工作库", d, err)
+	}
+	p := previewTask(t, s, src)
+	if p.Status != "completed" || p.Result == nil || p.Result.StalePacked != 1 ||
+		p.Result.Missing != 1 || p.Result.Unverified != 0 || p.Result.New != 1 {
+		t.Fatal(p, p.Result)
+	}
+	d, err := s.Detail(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Status != "organized" || d.PackedPath != packed.Path || d.TargetFolder != "精选" {
+		t.Fatalf("删除 CBZ 后复扫本地源，状态 = %s，期望 organized 且保留登记路径", d.Status)
+	}
+	if page, err := s.List(1); err != nil || page.Total != 1 {
+		t.Fatal("尚未确认新书", page, err)
+	}
+	preview, err := s.LocalPreviewResult(p.ID)
+	if err != nil || preview.Token == before.Token || preview.Token != localPreview(t, s, src).Token {
+		t.Fatal("应按回退后的工作库生成预览", err)
+	}
+	applyLocal(t, s, src, preview, library.LocalChoice{Path: "新书", Action: "import"})
+	if p := previewTask(t, s, src); p.Result == nil || p.Result.StalePacked != 0 {
+		t.Fatal("重复扫描不应重复回退", p, p.Result)
+	}
+	if next, err := s.Pack(gid); err != nil || next.Path != packed.Path {
+		t.Fatal("重打应沿用原路径", next, err)
+	}
+}
+
+func TestLocalPreviewDistinguishesEmptyArchiveRootFromUnverified(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "四季", "春")
+	gid := groupedLocalBook(t, s, src, "四季")
+	packed, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := s.SaveLocalSource(local.Source{Name: "其他", Root: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := s.Settings().Kavita
+	if err := os.Rename(root, filepath.Join(t.TempDir(), "离线")); err != nil {
+		t.Fatal(err)
+	}
+	check := func(source local.Source, unverified, stale int, status string) {
+		t.Helper()
+		p := previewTask(t, s, source)
+		if p.Result == nil || p.Result.Unverified != unverified || p.Result.StalePacked != stale {
+			t.Fatal(p, p.Result)
+		}
+		if d, err := s.Detail(gid); err != nil || d.Status != status || d.PackedPath != packed.Path {
+			t.Fatal(d, err)
+		}
+	}
+	check(src, 1, 0, "packed")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	check(other, 0, 0, "packed")
+	group := filepath.Dir(filepath.Join(root, packed.Path))
+	if err := os.Symlink(t.TempDir(), group); err == nil {
+		check(src, 1, 0, "packed")
+		if err := os.Remove(group); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(src, 0, 1, "organized")
+}
+
+func TestLocalPreviewCommitFailureKeepsPackedStatusAndPreviousPreview(t *testing.T) {
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "春", "春")
+	gid := groupedLocalBook(t, s, src, "春")
+	packed, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := previewTask(t, s, src)
+	if err := os.Remove(filepath.Join(s.Settings().Kavita, packed.Path)); err != nil {
+		t.Fatal(err)
+	}
+	editPack(t, s, `CREATE TABLE fail(gid TEXT REFERENCES manga(gid) DEFERRABLE INITIALLY DEFERRED);
+		CREATE TRIGGER reject AFTER UPDATE OF status ON manga BEGIN INSERT INTO fail VALUES('missing'); END;`)
+	if p := previewTask(t, s, src); p.Status != "failed" || p.Result != nil {
+		t.Fatal("提交失败不能报告成功回退", p)
+	}
+	if d, err := s.Detail(gid); err != nil || d.Status != "packed" || d.PackedPath != packed.Path {
+		t.Fatal("提交失败未回滚", d, err)
+	}
+	if ref := s.PendingLocalPreview(); ref == nil || ref.Task != previous.ID {
+		t.Fatal("提交失败替换了上次成功的预览", ref)
+	}
+}

@@ -106,12 +106,24 @@ func TestScanWithoutRegisteredPaths(t *testing.T) {
 	}
 
 	// A legacy trigger can change a later book's registration mid-scan.
-	seedScanRows(t, s, `UPDATE manga SET status='packed' WHERE gid='ehv:1';
-		CREATE TRIGGER register_next AFTER UPDATE OF status ON manga WHEN NEW.gid='ehv:1'
+	seedScanRows(t, s, `CREATE TRIGGER register_next AFTER UPDATE OF status ON manga WHEN NEW.gid='ehv:1'
 		BEGIN UPDATE manga SET packed_path='Artist/Book.cbz' WHERE gid='ehv:42'; END`)
-	if got := scan(t, s); got.Status != "completed" || got.Result.StalePacked != 1 || got.Result.Verified != 1 || got.Result.RestoredPacked != 1 {
-		t.Fatal(got, got.Result)
+	checkTrigger := func(phase string, start func() (string, error), registered int) {
+		t.Helper()
+		seedScanRows(t, s, `UPDATE manga SET status='packed' WHERE gid='ehv:1';
+			UPDATE manga SET status='organized',packed_path=NULL WHERE gid='ehv:42'`)
+		got := runScan(t, s, phase, start)
+		if got.Status != "completed" || got.Result.StalePacked != 1 || got.Result.EHVArchives != registered ||
+			got.Result.Verified != 1 || got.Result.RestoredPacked != 1 {
+			t.Fatal(got, got.Result)
+		}
 	}
+	checkTrigger("scanning", s.StartScan, 0)
+	checkTrigger("deep_scanning", s.StartDeepScan, 1)
+	if err := os.Rename(p.Download, filepath.Join(t.TempDir(), "离线")); err != nil {
+		t.Fatal(err)
+	}
+	checkTrigger("deep_scanning", s.StartDeepScan, 1)
 }
 
 func TestScanModeIsPerTaskAndChecksNewRootBeforeClaiming(t *testing.T) {
@@ -422,12 +434,18 @@ func TestFailedScanNeverPrunesOrReportsUncommittedSuccess(t *testing.T) {
 	}
 }
 
-func TestScanUnavailableArchiveRootKeepsUnverifiedReferencesAndOnlyMarksChangedMetadata(t *testing.T) {
+func TestScanKeepsUnverifiedReferencesAndOnlyMarksChangedMetadata(t *testing.T) {
 	root := t.TempDir()
 	export := database(t, `CREATE TABLE DOWNLOADS(GID,TOKEN,TITLE,TITLE_JPN,CATEGORY,SIMPLE_LANGUAGE);
  CREATE TABLE Gallery_Tags(GID,ARTIST,COSPLAYER,CHARACTER,"GROUP",LANGUAGE,PARODY,FEMALE,MALE,MISC,MIXED,OTHER);
  INSERT INTO DOWNLOADS VALUES(2,'token','改变的标题',NULL,2,'JA');`)
-	for _, kavita := range []string{"", filepath.Join(root, "unmounted"), export + ".file"} {
+	blocked := t.TempDir()
+	for _, name := range []string{"缺源.cbz", "标题.cbz"} {
+		if err := os.MkdirAll(filepath.Join(blocked, "作者", name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, kavita := range []string{"", filepath.Join(root, "unmounted"), export + ".file", blocked} {
 		if strings.HasSuffix(kavita, ".file") {
 			if err := os.WriteFile(kavita, []byte("不是目录"), 0600); err != nil {
 				t.Fatal(err)
@@ -444,7 +462,7 @@ func TestScanUnavailableArchiveRootKeepsUnverifiedReferencesAndOnlyMarksChangedM
    ('ehv:2','标题','packed',?,'作者','作者/标题.cbz','2026-01-01','2026-01-01')`,
 			filepath.Join(p.Download, "1-缺源"), filepath.Join(p.Download, "2-标题"))
 		got := scan(t, s)
-		if got.Status != "completed" || got.Result.Removed != 0 || got.Result.StalePacked != 1 || !strings.Contains(strings.Join(got.Result.Warnings, " "), "书库") {
+		if got.Status != "completed" || got.Result.Removed != 0 || got.Result.StalePacked != 1 || got.Result.Unverified != 2 || len(got.Result.Warnings) == 0 {
 			t.Fatal(got, got.Result)
 		}
 		if d, err := s.Detail("ehv:1"); err != nil || d.Status != "packed" || d.PackedPath != "作者/缺源.cbz" {
@@ -477,4 +495,18 @@ func TestScanRetainsHistoricalSourceProtectionAfterPruneAndRestart(t *testing.T)
 	if _, err := next.Configure(library.Setup{Mode: "save", Paths: p}); err == nil {
 		t.Fatal("清理记录后，原来源不再受保护")
 	}
+}
+
+func TestScanRollsBackPartialRegistrationCleanup(t *testing.T) {
+	s, p := rebuildSetup(t, ordinary)
+	if err := os.MkdirAll(p.Kavita, 0700); err != nil {
+		t.Fatal(err)
+	}
+	seedScanRows(t, s, `INSERT INTO config(key,value,updated_at) VALUES('desktop.archive_payload:ehv:42','proof',CURRENT_TIMESTAMP);
+		CREATE TRIGGER keep_payload BEFORE DELETE ON config WHEN OLD.key='desktop.archive_payload:ehv:42'
+		BEGIN SELECT RAISE(IGNORE); END`)
+	if got := scan(t, s); got.Status != "failed" || got.Result != nil {
+		t.Fatal("清理后仍残留指纹，不能报告成功", got, got.Result)
+	}
+	checkArchiveStatus(t, s, "ehv:42", ordinary, "organized")
 }

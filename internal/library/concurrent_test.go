@@ -79,7 +79,7 @@ func TestBrowseDuringTask(t *testing.T) {
 					if _, err := db.Exec("PRAGMA cache_size=1"); err != nil {
 						return tasks.Result{}, err
 					}
-					return s.scan(db, p, pause, scanMode(test.phase))
+					return s.scan(db, p, pause, scanMode(test.phase), false)
 				}
 				return packBatch(db, p, pause, []string{"ehv:1", "ehv:2"})
 			})
