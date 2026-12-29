@@ -214,3 +214,43 @@ func TestPNGTrailingData(t *testing.T) {
 	}
 	keep(t, anim, ".png")
 }
+
+func TestViewerOrientsPNGBeforeSlicing(t *testing.T) {
+	for width, parts := range map[int]int{4: 1, 8193: 3} {
+		src := image.NewGray(image.Rect(0, 0, width, 2))
+		for x := range width {
+			src.SetGray(x, 1, color.Gray{Y: uint8(x%255 + 1)})
+		}
+		var buf bytes.Buffer
+		if err := png.Encode(&buf, src); err != nil {
+			t.Fatal(err)
+		}
+		exif := []byte("II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00")
+		data := append(bytes.Clone(buf.Bytes()[:33]), chunk("eXIf", exif)...)
+		data = append(data, buf.Bytes()[33:]...)
+		page := pagecodec.ViewerDimensions(bytes.NewReader(data))
+		if page.Width != 2 || page.Height != width || page.Parts != parts {
+			t.Fatal("旋转后的显示尺寸或分段错误", page)
+		}
+		rows := 0
+		for part := range parts {
+			segment := page.Part(data, part)
+			if segment == nil {
+				t.Fatal("无法取段", part)
+			}
+			img, err := png.Decode(bytes.NewReader(segment.Data))
+			if err != nil || img.Bounds().Dx() != 2 {
+				t.Fatal("输出图段未旋转", err)
+			}
+			for y := range img.Bounds().Dy() {
+				if r, _, _, _ := img.At(0, y).RGBA(); r != uint32(rows%255+1)*257 {
+					t.Fatal("旋转后行错位", rows)
+				}
+				rows++
+			}
+		}
+		if rows != width {
+			t.Fatal("缺行", rows)
+		}
+	}
+}
