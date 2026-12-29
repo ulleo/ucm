@@ -100,6 +100,10 @@ func connect(t *testing.T, state remote.State) viewer {
 	if len(chain) != 2 {
 		t.Fatalf("证书链长度 %d", len(chain))
 	}
+	// Android's trust manager stops building the path at a self-issued certificate.
+	if bytes.Equal(chain[0].RawSubject, chain[0].RawIssuer) {
+		t.Fatal("服务证书的主体名与签发者相同，Android 无法构建到电脑根证书的验证链")
+	}
 	hash := sha256.Sum256(chain[1].RawSubjectPublicKeyInfo)
 	if len(state.Code) != 24 || strings.ReplaceAll(state.Code, "-", "") != strings.ToUpper(hex.EncodeToString(hash[:10])) {
 		t.Fatalf("校验码不符 %q", state.Code)
