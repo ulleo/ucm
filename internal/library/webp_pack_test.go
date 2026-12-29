@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ulleo/ucm/internal/library"
 	"github.com/ulleo/ucm/internal/local"
@@ -24,6 +25,172 @@ import (
 	"golang.org/x/image/math/fixed"
 	"golang.org/x/image/webp"
 )
+
+func checkEntryTimes(t *testing.T, path string, want map[string]time.Time) {
+	t.Helper()
+	z, err := zip.OpenReader(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	for name, stamp := range want {
+		info, err := fs.Stat(z, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !info.ModTime().Equal(stamp) {
+			t.Errorf("%s 修改时间 %v，预期 %v", name, info.ModTime(), stamp)
+		}
+	}
+}
+
+func TestPackPreservesPageAndAttachmentTimes(t *testing.T) {
+	s, p := packSetup(t)
+	dir := t.TempDir()
+	dates := make(map[string]time.Time)
+	for i, entry := range []oldEntry{
+		{"1.png", coverPNG(t, 512, 384), 0}, {"2.png", coverPNG(t, 3, 4), 0},
+		{"3.jpg", string(webPPicture(t)), 0}, {"4.txt", "笔记", 0},
+	} {
+		name := filepath.Join(dir, entry.name)
+		if err := os.WriteFile(name, []byte(entry.data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		stamp := time.Date(2020+i, 3, 4, 5, 6, 7, 0, time.Local)
+		if err := os.Chtimes(name, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+		dates[entry.name] = stamp
+	}
+	editPack(t, s, "UPDATE manga SET source_path=?", dir)
+	pack := func() string {
+		t.Helper()
+		r, err := s.Pack("ehv:42")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(p.Kavita, r.Path)
+	}
+	checkEntryTimes(t, pack(), map[string]time.Time{
+		"0001.webp": dates["1.png"], "0002.webp": dates["2.png"],
+		"0003.webp": dates["3.jpg"], "4.txt": dates["4.txt"],
+	})
+	legacyPacking(t, s)
+	checkEntryTimes(t, pack(), dates)
+}
+
+func timedArchive(t *testing.T, path string) time.Time {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z := zip.NewWriter(f)
+	write := func(h zip.FileHeader, data string) {
+		t.Helper()
+		w, err := z.CreateHeader(&h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stamp := time.Date(2020, 1, 1, 0, 15, 3, 0, time.FixedZone("", 19800))
+	write(zip.FileHeader{Name: "ComicInfo.xml", Modified: stamp}, currentXML)
+	write(zip.FileHeader{Name: "1.png", Modified: stamp}, coverPNG(t, 16, 32))
+	// Older ZIPs may contain only a local DOS date, with no time zone.
+	write(zip.FileHeader{Name: "2.png", ModifiedDate: 0x5021, ModifiedTime: 0x0820}, coverPNG(t, 7, 8))
+	write(zip.FileHeader{Name: "3.png"}, coverPNG(t, 8, 7))
+	write(zip.FileHeader{Name: "notes.txt", Modified: stamp}, "笔记")
+	write(zip.FileHeader{Name: "invalid.txt", ModifiedDate: 0x505f}, "2 月 31 日")
+	// A zero Unix timestamp must not hide a valid DOS date.
+	write(zip.FileHeader{Name: "4.png", ModifiedDate: 0x5021, ModifiedTime: 0x0820,
+		Extra: []byte{0x55, 0x54, 5, 0, 1, 0, 0, 0, 0}}, coverPNG(t, 9, 7))
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return stamp
+}
+
+func TestPackLocalPageTimes(t *testing.T) {
+	for _, rel := range []string{"散图", "原件.zip"} {
+		t.Run(rel, func(t *testing.T) {
+			s, src := newLocalSource(t)
+			var stamp time.Time
+			if rel == "散图" {
+				localPage(t, src.Root, rel, coverPNG(t, 3, 7))
+				stamp = time.Date(2019, 8, 7, 12, 30, 37, 0, time.Local)
+				if err := os.Chtimes(filepath.Join(src.Root, rel, "01.jpg"), stamp, stamp); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				stamp = timedArchive(t, filepath.Join(src.Root, rel))
+			}
+			r, err := s.Pack(groupedLocalBook(t, s, src, rel))
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkEntryTimes(t, filepath.Join(s.Settings().Kavita, r.Path), map[string]time.Time{"0001.webp": stamp})
+		})
+	}
+}
+
+func TestOldCBZPreservesValidTimesAndReplacesMissingDates(t *testing.T) {
+	for _, mode := range []string{"转换", "缺源重建"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			path := filepath.Join(root, ordinary)
+			stamp := timedArchive(t, path)
+			s := emptyTargetLibrary(t, root)
+			if r := targetScan(t, s); r.Verified != 1 {
+				t.Fatal(r)
+			}
+			start := time.Now().Truncate(time.Second)
+			if mode == "转换" {
+				id, _ := webPInventory(t, s)
+				backup := t.TempDir()
+				out := runScan(t, s, "webp_convert", func() (string, error) {
+					return s.StartWebPConversion(id, []string{"ehv:42"}, backup)
+				})
+				if out.Result == nil || out.Result.Success != 1 {
+					t.Fatal(out, out.Result)
+				}
+			} else if r, err := s.Pack("ehv:42"); err != nil || !r.Rebuild {
+				t.Fatal(r, err)
+			}
+			z, err := zip.OpenReader(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer z.Close()
+			if len(z.File) != 7 {
+				t.Fatal(z.File)
+			}
+			xml, first, second, missing, notes, invalid := z.File[0], z.File[1], z.File[2], z.File[3], z.File[4], z.File[5]
+			if !first.Modified.Equal(stamp) || first.Modified.Hour() != stamp.Hour() || !notes.Modified.Equal(stamp) {
+				t.Errorf("未保留带时区的页或附件日期：%v %v", first.Modified, notes.Modified)
+			}
+			for _, entry := range []*zip.File{second, z.File[6]} {
+				if entry.ModifiedDate != 0x5021 || entry.ModifiedTime != 0x0820 || len(entry.Extra) != 0 {
+					t.Errorf("%s 缺少有效扩展时间，应保留原 DOS 时间：%v", entry.Name, entry.Modified)
+				}
+			}
+			if missing.Modified.Before(start) || missing.Modified.After(time.Now()) || !invalid.Modified.Equal(missing.Modified) {
+				t.Errorf("无效日期应统一使用本次打包时间：%v %v", missing.Modified, invalid.Modified)
+			}
+			if mode == "转换" && !xml.Modified.Equal(stamp) || mode == "缺源重建" && !xml.Modified.Equal(missing.Modified) {
+				t.Errorf("描述日期不符：%v", xml.Modified)
+			}
+		})
+	}
+}
 
 func TestWebPPackKeepsLargerLosslessPage(t *testing.T) {
 	page := image.NewGray(image.Rect(0, 0, 128, 32))
@@ -117,6 +284,9 @@ func TestWebPPackNumbersOnlyPicturesAndHonorsDisable(t *testing.T) {
 	if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.PackForceColor("ehv:42"); err == nil || !strings.Contains(err.Error(), "开启「转换图片为 WebP」") || !bytes.Equal(readBytes(t, path), before) {
+		t.Fatal("关闭 WebP 时应拒绝强制转换并保留旧包", err)
+	}
 	id, err := s.StartPackAll()
 	if err != nil {
 		t.Fatal(err)
@@ -128,6 +298,133 @@ func TestWebPPackNumbersOnlyPicturesAndHonorsDisable(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkLocalCBZ(t, path, "ehv:42", oldEntry{"1.txt", "附件", 0}, oldEntry{"2.jpg", string(original), 0}, oldEntry{"2.png", string(original), 0})
+}
+
+func gray16Page(t *testing.T) string {
+	t.Helper()
+	var deep bytes.Buffer
+	if err := png.Encode(&deep, image.NewGray16(image.Rect(0, 0, 9, 11))); err != nil {
+		t.Fatal(err)
+	}
+	return deep.String()
+}
+
+func TestPackForceColorAppliesToOnePackOnly(t *testing.T) {
+	deep, normal, long := gray16Page(t), coverPNG(t, 8, 7), coverPNG(t, 16384, 1)
+	input := []oldEntry{
+		{"1.png", deep, zip.Deflate}, {"2.png", normal, zip.Store},
+		{"3.png", long, zip.Deflate}, {"4.png", deep, zip.Store},
+	}
+	converted, err := pagecodec.Convert([]byte(normal))
+	if err != nil || converted.Warning != "" {
+		t.Fatal(converted.Warning, err)
+	}
+	forced, err := pagecodec.ConvertForceColor([]byte(deep))
+	if err != nil || !forced.ForcedColor || forced.Extension != ".webp" {
+		t.Fatal(forced.Warning, err)
+	}
+	for _, kind := range []string{"EhViewer", "本地 ZIP"} {
+		t.Run(kind, func(t *testing.T) {
+			var s *library.Service
+			var gid, original string
+			if kind == "EhViewer" {
+				s, _ = packSetup(t)
+				src := t.TempDir()
+				for _, entry := range input {
+					if err := os.WriteFile(filepath.Join(src, entry.name), []byte(entry.data), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				editPack(t, s, "UPDATE manga SET source_path=?", src)
+				gid, original = "ehv:42", filepath.Join(src, "1.png")
+			} else {
+				var src local.Source
+				s, src = newLocalSource(t)
+				original = filepath.Join(src.Root, "书.zip")
+				writeLegacy(t, original, input...)
+				gid = groupedLocalBook(t, s, src, "书.zip")
+			}
+			source := readBytes(t, original)
+			first, err := s.Pack(gid)
+			if err != nil || first.ForcedColorPages != 0 || len(first.Skipped) != 3 || !strings.Contains(first.Skipped[0], "无法可靠保留色彩或位深") {
+				t.Fatal(first, err)
+			}
+			path := filepath.Join(s.Settings().Kavita, first.Path)
+			want := []oldEntry{
+				{"0001.png", deep, 0}, {"0002.webp", string(converted.Data), 0},
+				{"0003.png", long, 0}, {"0004.png", deep, 0},
+			}
+			checkLocalCBZ(t, path, gid, want...)
+			r, err := s.PackForceColor(gid)
+			if err != nil || r.Path != first.Path || r.Rebuild || r.ForcedColorPages != 2 || len(r.Skipped) != 1 || r.Skipped[0] != first.Skipped[1] {
+				t.Fatal(r, err)
+			}
+			checkLocalCBZ(t, path, gid, oldEntry{"0001.webp", string(forced.Data), 0},
+				want[1], want[2], oldEntry{"0004.webp", string(forced.Data), 0})
+			after := readBytes(t, path)
+			id, err := s.StartPackAll()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := awaitPack(t, s, id); got.Skipped != 1 || !bytes.Equal(readBytes(t, path), after) {
+				t.Fatal("全库打包未能核验并跳过强制转换后的包", got)
+			}
+			recovered := emptyTargetLibrary(t, s.Settings().Kavita)
+			if got := targetScan(t, recovered); got.Verified != 1 {
+				t.Fatal(got)
+			}
+			if _, err := recovered.PackForceColor(gid); err == nil || !strings.Contains(err.Error(), "未找到原件图片") || !bytes.Equal(readBytes(t, path), after) {
+				t.Fatal("无源强制转换应保留唯一存本", err)
+			}
+			if r, err := recovered.Pack(gid); err != nil || !r.Rebuild || r.ForcedColorPages != 0 {
+				t.Fatal(r, err)
+			}
+			checkRepackedCBZ(t, after, path)
+			if r, err := s.Pack(gid); err != nil || r.ForcedColorPages != 0 || len(r.Skipped) != 3 || !bytes.Equal(readBytes(t, original), source) {
+				t.Fatal(r, err)
+			}
+			checkLocalCBZ(t, path, gid, want...)
+		})
+	}
+}
+
+func TestPackForceColorProtectsLocalEdition(t *testing.T) {
+	s, src := newLocalSource(t)
+	page := gray16Page(t)
+	localPage(t, src.Root, "原版", page)
+	gid := groupedLocalBook(t, s, src, "原版")
+	r, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.Settings().Kavita, r.Path)
+	before := readBytes(t, path)
+	editPack(t, s, `CREATE TABLE fault(gid REFERENCES manga(gid) DEFERRABLE INITIALLY DEFERRED);
+CREATE TRIGGER reject AFTER UPDATE ON manga WHEN NEW.status='packed'
+BEGIN INSERT INTO fault VALUES('missing'); END;`)
+	if _, err := s.PackForceColor(gid); err == nil || !strings.Contains(err.Error(), "保留原包供重试") || !bytes.Equal(before, readBytes(t, path)) {
+		t.Fatal("强制转换提交失败应恢复旧包", err)
+	}
+	editPack(t, s, "DROP TRIGGER reject")
+	if got, err := s.PackForceColor(gid); err != nil || got.ForcedColorPages != 1 {
+		t.Fatal(got, err)
+	}
+	if _, err := s.SaveManga(gid, library.MangaEdit{Notes: new("重打")}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := s.StartBatchPack([]string{gid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := awaitPack(t, s, id); got.Success != 1 || len(got.Warnings) != 1 || !strings.Contains(got.Warnings[0], "无法可靠保留色彩或位深") {
+		t.Fatal("批量重打不应沿用强制转换", got)
+	}
+	checkLocalCBZ(t, path, gid, oldEntry{"0001.png", page, 0})
+	before = readBytes(t, path)
+	localPage(t, src.Root, "原版", coverPNG(t, 10, 10))
+	if _, err := s.PackForceColor(gid); err == nil || !strings.Contains(err.Error(), "确认换版") || !bytes.Equal(before, readBytes(t, path)) {
+		t.Fatal("强制转换不应接受未确认的新版原件", err)
+	}
 }
 
 func TestWebPReconnectFromFormalArchiveAfterOfflineRebuild(t *testing.T) {
@@ -403,5 +700,25 @@ func TestWebPRejectsTruncatedOversizedPNG(t *testing.T) {
 	editPack(t, s, "UPDATE manga SET source_path=?", dir)
 	if _, err := s.Pack("ehv:42"); err == nil || !strings.Contains(err.Error(), "long.jpg") || !strings.Contains(err.Error(), "PNG") {
 		t.Fatal("未拦截超限且截断的 PNG", err)
+	}
+}
+
+func TestWebPRejectsOversizedBadHeader(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "bad.jpg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write([]byte("broken")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteAt([]byte{0xff, 0xd9}, pagecodec.MaxBytes-1); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := packSetup(t)
+	editPack(t, s, "UPDATE manga SET source_path=?", dir)
+	if _, err := s.Pack("ehv:42"); err == nil || !strings.Contains(err.Error(), "第 1 页 bad.jpg") || !strings.Contains(err.Error(), "JPEG 文件头") {
+		t.Fatal("流式复制放行了文件头损坏的 JPEG", err)
 	}
 }

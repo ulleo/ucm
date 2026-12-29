@@ -1,9 +1,7 @@
 package library
 
 import (
-	"archive/zip"
 	"errors"
-	"io"
 	"strings"
 
 	"github.com/ulleo/ucm/internal/local"
@@ -38,12 +36,11 @@ func localOriginal(db sqliteReader, gid string) (*localInput, error) {
 	return input, nil
 }
 
-func (j *packJob) writeLocal(z *zip.Writer, prior archivePath) error {
+func (pages *pageWriter) writeLocal(prior archivePath) error {
+	j := pages.job
 	input := j.local
 	if input.record.SourceID != "" {
-		item, err := local.Stream(input.src, input.record, func(name string, size uint64, src io.Reader) error {
-			return j.writePage(z, name, size, src)
-		})
+		item, err := local.Stream(input.src, input.record, pages.writePage)
 		if err != nil {
 			return err
 		}
@@ -58,6 +55,9 @@ func (j *packJob) writeLocal(z *zip.Writer, prior archivePath) error {
 			return nil
 		}
 	}
+	if j.forceColor {
+		return errForceColorSource
+	}
 	if prior.info == nil || j.previous == "" {
 		return errors.New("本地原件缺失，未找到可确认归属的旧 CBZ。")
 	}
@@ -66,5 +66,5 @@ func (j *packJob) writeLocal(z *zip.Writer, prior archivePath) error {
 		return err
 	}
 	defer f.Close()
-	return j.rebuildArchive(z, previous)
+	return pages.rebuildArchive(previous)
 }

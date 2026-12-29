@@ -4,25 +4,30 @@ import (
 	"archive/zip"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/ulleo/ucm/internal/cbz"
 	"github.com/ulleo/ucm/internal/local"
 )
 
+var errForceColorSource = errors.New("未找到原件图片，无法强制转换。请接回原件后重试。")
+
 func (j *packJob) writeArchive(out io.Writer, prior archivePath) error {
 	z := zip.NewWriter(out)
-	xml, err := z.Create("ComicInfo.xml")
+	pages := pageWriter{job: j, zip: z, packedAt: time.Now()}
+	xml, err := z.CreateHeader(&zip.FileHeader{Name: "ComicInfo.xml", Method: zip.Deflate, Modified: pages.packedAt})
 	if err != nil {
 		return err
 	}
 	if _, err := xml.Write(j.book.ComicInfo); err != nil {
 		return err
 	}
-	if err := j.writePayload(z, prior); err != nil {
+	if err := pages.finish(pages.writePayload(prior)); err != nil {
 		return err
 	}
 	if j.result.Pages == 0 {
@@ -37,9 +42,38 @@ func (j *packJob) writeArchive(out io.Writer, prior archivePath) error {
 	return z.Close()
 }
 
-func (j *packJob) writePayload(z *zip.Writer, prior archivePath) error {
+// ZIP FileInfo.ModTime returns UTC even for a local DOS timestamp. Keep the
+// original clock and only emit a time zone when the input supplied one.
+func (pages *pageWriter) createEntry(name string, info os.FileInfo) (io.Writer, error) {
+	h := &zip.FileHeader{Name: name, Method: zip.Store, Modified: pages.packedAt}
+	modified := info.ModTime()
+	src, fromZIP := info.Sys().(*zip.FileHeader)
+	if fromZIP {
+		modified = src.Modified
+	}
+	// A zero DOS date reads as 1979-11-30. Avoid wrapping the DOS year
+	// or the extended timestamp's unsigned 32-bit seconds.
+	hasDOS := fromZIP && src.ModifiedDate != 0
+	dosOnly := hasDOS && modified.Location() == time.UTC
+	if !dosOnly && modified.Year() >= 1980 && modified.Unix() <= math.MaxUint32 {
+		h.Modified = modified
+	} else if hasDOS {
+		// Read DOS fields independently of an invalid extended timestamp.
+		// Reject malformed fields that archive/zip normalized to another date.
+		var check zip.FileHeader
+		check.SetModTime(src.ModTime())
+		if check.ModifiedDate == src.ModifiedDate && check.ModifiedTime == src.ModifiedTime {
+			h.Modified = time.Time{}
+			h.ModifiedDate, h.ModifiedTime = src.ModifiedDate, src.ModifiedTime
+		}
+	}
+	return pages.zip.CreateHeader(h)
+}
+
+func (pages *pageWriter) writePayload(prior archivePath) error {
+	j := pages.job
 	if j.local != nil {
-		return j.writeLocal(z, prior)
+		return pages.writeLocal(prior)
 	}
 	book, result := j.book, &j.result
 	files, err := sourceFiles(book.SourcePath, result, j.meter)
@@ -47,22 +81,26 @@ func (j *packJob) writePayload(z *zip.Writer, prior archivePath) error {
 		return err
 	}
 	// Sidecars alone must never displace the only copy of the pages.
-	if j.requirePages && !slices.ContainsFunc(files, cbz.ImageName) {
+	hasImages := slices.ContainsFunc(files, cbz.ImageName)
+	if j.forceColor && !hasImages {
+		return errForceColorSource
+	}
+	if j.requirePages && !hasImages {
 		return errors.New("源目录没有图片，当前书库也未找到可确认归属的 CBZ，请核对原书库或完整副本。")
 	}
-	if prior.info != nil && !slices.ContainsFunc(files, cbz.ImageName) {
+	if prior.info != nil && !hasImages {
 		f, previous, err := prior.openOwned(book.GID, prior.rel == book.PackedPath)
 		if err != nil {
 			return err
 		}
 		defer f.Close()
 		if len(files) == 0 {
-			return j.rebuildArchive(z, previous)
+			return pages.rebuildArchive(previous)
 		}
 		for _, entry := range previous.File {
 			if !entry.FileInfo().IsDir() && cbz.ImageName(entry.Name) {
 				result.Skipped = append(result.Skipped, "源目录未找到图片，已沿用旧 CBZ 内容")
-				return j.rebuildArchive(z, previous)
+				return pages.rebuildArchive(previous)
 			}
 		}
 	}
@@ -86,7 +124,7 @@ func (j *packJob) writePayload(z *zip.Writer, prior archivePath) error {
 			if j.webp {
 				src = io.TeeReader(src, original.Entry(name))
 			}
-			err = j.writePage(z, name, uint64(info.Size()), src)
+			err = pages.writePage(name, info, src)
 		}
 		f.Close()
 		if err != nil {
@@ -98,7 +136,8 @@ func (j *packJob) writePayload(z *zip.Writer, prior archivePath) error {
 	return nil
 }
 
-func (j *packJob) rebuildArchive(z *zip.Writer, previous *zip.Reader) error {
+func (pages *pageWriter) rebuildArchive(previous *zip.Reader) error {
+	j := pages.job
 	j.result.Rebuild = true
 	if meter := j.meter; meter != nil {
 		// Sidecars from the download directory are ignored when rebuilding.
@@ -113,7 +152,7 @@ func (j *packJob) rebuildArchive(z *zip.Writer, previous *zip.Reader) error {
 		if strings.EqualFold(entry.Name, "ComicInfo.xml") {
 			continue
 		}
-		page, err := z.CreateHeader(&zip.FileHeader{Name: entry.Name, Method: zip.Store})
+		page, err := pages.createEntry(entry.Name, entry.FileInfo())
 		if err != nil {
 			return err
 		}
@@ -136,7 +175,7 @@ func (j *packJob) rebuildArchive(z *zip.Writer, previous *zip.Reader) error {
 		return errPayloadChanged
 	}
 	j.source = proof.Source
-	j.digest, err = cbz.SetOrigin(z, j.source, proof.Actual, j.book.ComicInfo)
+	j.digest, err = cbz.SetOrigin(pages.zip, j.source, proof.Actual, j.book.ComicInfo)
 	return err
 }
 

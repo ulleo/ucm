@@ -80,6 +80,67 @@ func TestWebPInventoryChecksOriginalsAndConflicts(t *testing.T) {
 	}
 }
 
+func TestWebPBatchRechecksOtherArchivesAfterInventory(t *testing.T) {
+	s, p := webPBooks(t, "春")
+	const other = "其他/未登记.cbz"
+	path := filepath.Join(p.Kavita, other)
+	priorCBZ(t, p.Kavita, other, "ehv:2")
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Allow the unregistered archive to qualify for reuse on supported volumes.
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 10*time.Millisecond)))
+	id, inv := webPInventory(t, s)
+	item := inv.Items[0]
+	dest := filepath.Join(p.Kavita, item.Path)
+	before := readBytes(t, dest)
+	trial := func() tasks.Progress {
+		return runScan(t, s, "webp_trial", func() (string, error) { return s.StartWebPTrial(id, []string{item.GID}) })
+	}
+	convert := func() tasks.Progress {
+		return runScan(t, s, "webp_convert", func() (string, error) { return s.StartWebPConversion(id, []string{item.GID}, "") })
+	}
+	checkConflict := func(path string, duplicate []byte) {
+		t.Helper()
+		for _, run := range []func() tasks.Progress{trial, convert} {
+			out := run()
+			r := out.Result
+			if r == nil || r.Failed != 1 || r.Success != 0 || len(r.Errors) != 1 || !strings.Contains(r.Errors[0], "多份 CBZ") {
+				t.Fatal(path, out, r)
+			}
+			if !bytes.Equal(readBytes(t, dest), before) || !bytes.Equal(readBytes(t, path), duplicate) {
+				t.Fatal("冲突时改写了 CBZ", out.Phase, path)
+			}
+		}
+		if err := os.Rename(path, path+".bak"); err != nil {
+			t.Fatal(err)
+		}
+		if out := trial(); out.Result == nil || out.Result.Success != 1 {
+			t.Fatal("移走冲突文件后仍不能试转", out, out.Result)
+		}
+	}
+
+	// Keep the file identity, size and modification time while changing its Gid.
+	duplicate := priorCBZ(t, p.Kavita, other, item.GID)
+	if err := os.Chtimes(path, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if now, err := os.Stat(path); err != nil || !os.SameFile(info, now) || info.Size() != now.Size() || !info.ModTime().Equal(now.ModTime()) {
+		t.Fatal("未能构造原位等长改写", info, now, err)
+	}
+	checkConflict(path, duplicate)
+
+	const added = "其他/新增.cbz"
+	checkConflict(filepath.Join(p.Kavita, added), priorCBZ(t, p.Kavita, added, item.GID))
+	// A rejected archive can still claim the Gid in its second description.
+	const invalid = "新目录/重复描述.cbz"
+	checkConflict(filepath.Join(p.Kavita, invalid), priorCBZ(t, p.Kavita, invalid, "ehv:3", item.GID))
+	if out := convert(); out.Result == nil || out.Result.Success != 1 || bytes.Equal(readBytes(t, dest), before) {
+		t.Fatal("移走冲突文件后仍不能转换", out, out.Result)
+	}
+}
+
 func TestWebPTrialUsesSelectedArchiveWithoutPublishing(t *testing.T) {
 	s, p := webPBooks(t, "春", "夏")
 	if err := os.Rename(p.Download, p.Download+"离线"); err != nil {
@@ -466,6 +527,9 @@ func TestWebPBatchStopsAfterCurrentBook(t *testing.T) {
 	if s.StopWebPTask(id) || !s.StopWebPTask(task) {
 		t.Error("停止请求未绑定当前任务")
 	}
+	if snapshot, err := s.TaskProgress(""); err != nil || !snapshot.Stopping || snapshot.EstimatedEndMS != 0 {
+		t.Error("重载窗口后不应继续显示整批剩余时间", snapshot, err)
+	}
 	close(release)
 	result := runScan(t, s, "webp_convert", func() (string, error) { return task, nil })
 	if result.Result == nil || result.Result.Success != 1 || !result.Result.WebP.Stopped || !bytes.Equal(readBytes(t, second), before) || s.StopWebPTask(task) {
@@ -640,6 +704,34 @@ func TestWebPRejectsTruncatedOriginalBeforeCopyOrSkip(t *testing.T) {
 	}
 }
 
+func TestWebPBadJPEGHeaderIsABatchError(t *testing.T) {
+	s, p := webPBooks(t, "春", "夏")
+	_, inv := webPInventory(t, s)
+	dest := filepath.Join(p.Kavita, inv.Items[0].Path)
+	before := readBytes(t, dest)
+	dir := filepath.Join(p.Download, "1-春")
+	if err := os.WriteFile(filepath.Join(dir, "z.jpg"), append(make([]byte, 128), 0xff, 0xd9), 0600); err != nil {
+		t.Fatal(err)
+	}
+	p.DisableWebP = false
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	editPack(t, s, "UPDATE manga SET status='organized'")
+	id, err := s.StartPackAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := awaitPack(t, s, id)
+	if r.Failed != 1 || r.Success != 1 || len(r.Warnings) != 0 || len(r.Errors) != 1 ||
+		!strings.Contains(r.Errors[0], "ehv:1：第 2 页 z.jpg") || !strings.Contains(r.Errors[0], "JPEG 文件头") {
+		t.Fatalf("损坏页应进入错误列表，其他书继续入库：%+v", r)
+	}
+	if !bytes.Equal(readBytes(t, dest), before) {
+		t.Fatal("打包失败替换了原包")
+	}
+}
+
 func TestWebPConversionRejectsDamagedPages(t *testing.T) {
 	// Four-frame APNG from the codec composition test. Damage the last frame
 	// inside a ZIP whose own CRC and registered payload will still be valid.
@@ -652,7 +744,10 @@ func TestWebPConversionRejectsDamagedPages(t *testing.T) {
 	png[bytes.Index(png, []byte("IDAT"))+4] ^= 1
 	long := []byte(coverPNG(t, 1, 16384))
 	long[len(long)-13] ^= 1
-	for name, data := range map[string][]byte{"PNG": png, "APNG": apng, "oversizedPNG": long, "empty": nil} {
+	for name, data := range map[string][]byte{
+		"PNG": png, "APNG": apng, "oversizedPNG": long, "empty": nil,
+		"missingJPEGHeader": {0xed, 0xfc, 0x5f, 0xd5, 0xff, 0xd9},
+	} {
 		t.Run(name, func(t *testing.T) {
 			s, p := webPBooks(t, "春", "夏")
 			_, inv := webPInventory(t, s)
@@ -683,11 +778,18 @@ func TestWebPConversionRejectsDamagedPages(t *testing.T) {
 				t.Fatal(err)
 			}
 			id, _ := webPInventory(t, s)
+			trial := runScan(t, s, "webp_trial", func() (string, error) {
+				return s.StartWebPTrial(id, []string{"ehv:1"})
+			})
+			if r := trial.Result; r == nil || r.Failed != 1 || len(r.Warnings) != 0 || len(r.Errors) != 1 ||
+				!strings.Contains(r.Errors[0], "第 1 页 page.png") || !bytes.Equal(readBytes(t, dest), before) {
+				t.Fatal("试转应报告损坏页并保留旧包", trial, r)
+			}
 			out := runScan(t, s, "webp_convert", func() (string, error) {
 				return s.StartWebPConversion(id, []string{"ehv:1", "ehv:2"}, t.TempDir())
 			})
 			r := out.Result
-			if r == nil || r.Failed != 1 || r.Success != 1 || r.WebP.RetainedPages != 0 || len(r.Errors) != 1 || !strings.Contains(r.Errors[0], "page.png") || !bytes.Equal(readBytes(t, dest), before) {
+			if r == nil || r.Failed != 1 || r.Success != 1 || r.WebP.RetainedPages != 0 || len(r.Warnings) != 0 || len(r.Errors) != 1 || !strings.Contains(r.Errors[0], "page.png") || !bytes.Equal(readBytes(t, dest), before) {
 				t.Fatal("损坏页应只中止当本，保留唯一旧包", out, r)
 			}
 		})

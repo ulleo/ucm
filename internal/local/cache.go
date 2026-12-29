@@ -113,7 +113,7 @@ func (s *scanner) unchanged(f *os.File, initial fileVersion) bool {
 	return ok && initial == after
 }
 
-func (s *scanner) readImage(name string, h hash.Hash, read func(io.Reader, uint64) error) ([sha256.Size]byte, error) {
+func (s *scanner) readImage(name string, h hash.Hash, read func(io.Reader, os.FileInfo) error) ([sha256.Size]byte, error) {
 	var digest [sha256.Size]byte
 	f, err := s.root.Open(filepath.FromSlash(name))
 	if err != nil {
@@ -127,15 +127,14 @@ func (s *scanner) readImage(name string, h hash.Hash, read func(io.Reader, uint6
 			return saved.digest, nil
 		}
 	}
-	var size uint64
+	var info os.FileInfo
 	if s.out != nil {
-		info, err := f.Stat()
+		info, err = f.Stat()
 		if err != nil {
 			return digest, err
 		}
-		size = uint64(info.Size())
 	}
-	if err := read(f, size); err != nil {
+	if err := read(f, info); err != nil {
 		return digest, err
 	}
 	h.Sum(digest[:0])

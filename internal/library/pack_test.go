@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/ulleo/ucm/internal/cbz"
 	"github.com/ulleo/ucm/internal/library"
 )
 
@@ -39,6 +40,47 @@ func editPack(t *testing.T, s *library.Service, query string, args ...any) {
 	t.Helper()
 	if err := library.Write(s, func(tx *sql.Tx, p library.Paths) error { _, err := tx.Exec(query, args...); return err }); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Each pack regenerates ComicInfo.xml with a fresh timestamp. Compare its
+// contents just as strictly as the pages and attachments, in archive order.
+func checkRepackedCBZ(t *testing.T, before []byte, path string) {
+	t.Helper()
+	old, err := zip.NewReader(bytes.NewReader(before), int64(len(before)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := zip.OpenReader(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer got.Close()
+	if got.Comment != old.Comment || len(got.File) != len(old.File) {
+		t.Fatalf("%s 重打后包注释或条目数量变化", path)
+	}
+	for i, want := range old.File {
+		entry := got.File[i]
+		if entry.Name != want.Name || entry.Method != want.Method || entry.Mode() != want.Mode() || entry.Comment != want.Comment {
+			t.Fatalf("%s 重打后第 %d 项的名称、顺序或属性变化：%q → %q", path, i+1, want.Name, entry.Name)
+		}
+		if entry.Name == "ComicInfo.xml" {
+			if want.Modified.Year() < 1980 || entry.Modified.Year() < 1980 {
+				t.Fatalf("%s 描述缺少有效的打包时间：%v → %v", path, want.Modified, entry.Modified)
+			}
+		} else if !entry.Modified.Equal(want.Modified) || entry.ModifiedDate != want.ModifiedDate || entry.ModifiedTime != want.ModifiedTime {
+			t.Fatalf("%s 重打后 %q 修改时间变化：%v → %v", path, entry.Name, want.Modified, entry.Modified)
+		}
+		var original, repacked bytes.Buffer
+		if err := cbz.CopyVerifiedEntry(&original, want); err != nil {
+			t.Fatal(err)
+		}
+		if err := cbz.CopyVerifiedEntry(&repacked, entry); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(original.Bytes(), repacked.Bytes()) {
+			t.Fatalf("%s 重打后 %q 内容变化", path, entry.Name)
+		}
 	}
 }
 

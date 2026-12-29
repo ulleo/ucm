@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ulleo/ucm/internal/library"
@@ -79,6 +80,26 @@ func TestWebPConversionPreservesHiddenAttachmentsAndReadingOrder(t *testing.T) {
 		if err != nil || z.File[i].Name != entries[i].name || string(data) != entries[i].data {
 			t.Fatalf("描述或附件 %s 被改写：%v", entries[i].name, err)
 		}
+	}
+}
+
+func TestWebPInventoryReportsTruncatedPageInReadingOrder(t *testing.T) {
+	root := t.TempDir()
+	picture := webPPicture(t)
+	writeLegacy(t, filepath.Join(root, ordinary),
+		oldEntry{"ComicInfo.xml", currentXML, zip.Store},
+		oldEntry{"章/10.webp", string(picture), zip.Store},
+		oldEntry{"__MACOSX/._1.jpg", "附件", zip.Store},
+		oldEntry{"章/2.jpg", string(picture[:len(picture)-1]), zip.Deflate})
+	s := emptyTargetLibrary(t, root)
+	targetScan(t, s)
+	_, inv := webPInventory(t, s)
+	if len(inv.Items) != 1 || inv.Items[0].Status != "error" {
+		t.Fatal(inv)
+	}
+	problem := inv.Items[0].Problem
+	if strings.Count(problem, "章/2.jpg") != 1 || !strings.Contains(problem, "第 2 页") || !strings.Contains(problem, "WebP 数据不完整") {
+		t.Fatalf("异常应标明正文页码并只列一次条目名：%s", problem)
 	}
 }
 

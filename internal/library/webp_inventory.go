@@ -1,6 +1,7 @@
 package library
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -11,7 +12,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 
 	"github.com/ulleo/ucm/internal/cbz"
 	"github.com/ulleo/ucm/internal/tasks"
@@ -28,13 +31,15 @@ type WebPItem struct {
 	Backup   bool   `json:"backup"`
 	Problem  string `json:"problem"`
 	checksum string
+	payload  string
 }
 
 type WebPInventory struct {
-	Items     []WebPItem `json:"items"`
-	BackupDir string     `json:"backup_dir"`
-	id, root  string
-	rootInfo  os.FileInfo
+	Items        []WebPItem `json:"items"`
+	BackupDir    string     `json:"backup_dir"`
+	id, root     string
+	rootInfo     os.FileInfo
+	descriptions targetDescriptionCache
 }
 
 // Rebuild the conflict index on each run, including unregistered CBZs.
@@ -50,7 +55,7 @@ type webPLibrary struct {
 	files    map[string]targetCandidate
 }
 
-func openWebPLibrary(db *sql.DB, p Paths, report tasks.Report, stopped func() bool) (*webPLibrary, error) {
+func openWebPLibrary(db *sql.DB, p Paths, report tasks.Report, check targetCheck) (*webPLibrary, error) {
 	if p.Kavita == "" {
 		return nil, errors.New("请先在设置中选择目标书库。")
 	}
@@ -69,7 +74,7 @@ func openWebPLibrary(db *sql.DB, p Paths, report tasks.Report, stopped func() bo
 		conn.Close()
 		return nil, errors.New("目标书库不可用，请检查磁盘。")
 	}
-	inv, err := inventoryTarget(lib.Root(), report, stopped)
+	inv, err := inventoryTarget(lib.Root(), report, check)
 	if err != nil {
 		conn.Close()
 		return nil, err
@@ -83,7 +88,8 @@ func openWebPLibrary(db *sql.DB, p Paths, report tasks.Report, stopped func() bo
 
 func (s *Service) StartWebPInventory() (string, error) {
 	return s.startTask(webPInventoryPhase, func(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) {
-		l, err := openWebPLibrary(db, p, report, nil)
+		descriptions := make(targetDescriptionCache)
+		l, err := openWebPLibrary(db, p, report, targetCheck{save: descriptions})
 		if err != nil {
 			return tasks.Result{}, err
 		}
@@ -94,6 +100,7 @@ func (s *Service) StartWebPInventory() (string, error) {
 		}
 		progress, _ := s.tasks.Progress("")
 		inv.id = progress.ID
+		inv.descriptions = descriptions
 		inv.BackupDir = s.webPBackup
 		s.webp.Store(&inv)
 		return tasks.Result{Total: len(inv.Items)}, nil
@@ -127,26 +134,74 @@ func (l *webPLibrary) inventory(report tasks.Report) (WebPInventory, error) {
 	if err := rows.Err(); err != nil {
 		return inv, err
 	}
-	for i := range inv.Items {
-		item := &inv.Items[i]
-		report(i+1, len(inv.Items), "正在核对 "+item.Title)
-		old, err := l.registered(item.GID)
-		if err != nil {
-			item.Status, item.Problem = "error", err.Error()
-			continue
-		}
-		item.Bytes, item.checksum = old.file.info.Size(), old.checksum
-		if old.info.Ready {
-			item.Status = "skip"
-			continue
-		}
-		matched, err := webPOriginalMatches(l, old.book, old.info)
-		if err != nil {
-			return inv, err
-		}
-		item.Status, item.Backup = "ready", !matched
+	return inv, l.inspectItems(inv.Items, report)
+}
+
+const webPInventoryLimit = 8
+
+// Each worker owns one result slot. Keep the conflict index read-only,
+// serialize progress and wait for all readers before releasing the connection.
+func (l *webPLibrary) inspectItems(items []WebPItem, report tasks.Report) error {
+	if len(items) == 0 {
+		return nil
 	}
-	return inv, nil
+	report(0, len(items), "正在核对 "+items[0].Title)
+	var workers sync.WaitGroup
+	var mu sync.Mutex
+	var next, completed int
+	var failed error
+	take := func() *WebPItem {
+		mu.Lock()
+		defer mu.Unlock()
+		if failed != nil || next == len(items) {
+			return nil
+		}
+		item := &items[next]
+		next++
+		return item
+	}
+	for range min(webPInventoryLimit, runtime.GOMAXPROCS(0), len(items)) {
+		workers.Go(func() {
+			for item := take(); item != nil; item = take() {
+				err := l.inspectItem(item)
+				mu.Lock()
+				if err != nil {
+					if failed == nil {
+						failed = err
+					}
+				} else {
+					completed++
+					report(completed, len(items), "已核对 "+item.Title)
+				}
+				mu.Unlock()
+			}
+		})
+	}
+	workers.Wait()
+	return failed
+}
+
+func (l *webPLibrary) inspectItem(item *WebPItem) error {
+	old, err := l.lookupWebP(item.GID)
+	if err == nil {
+		err = old.inspectInventory()
+	}
+	if err != nil {
+		item.Status, item.Problem = "error", err.Error()
+		return nil
+	}
+	item.Bytes = old.file.info.Size()
+	if old.info.Ready {
+		item.Status = "skip"
+		return nil
+	}
+	matched, err := webPOriginalMatches(l, old.book, old.info)
+	if err != nil {
+		return err
+	}
+	item.Status, item.Backup = "ready", !matched
+	item.checksum, item.payload = old.checksum, old.info.Payload
+	return nil
 }
 
 type webPArchive struct {
@@ -157,6 +212,14 @@ type webPArchive struct {
 }
 
 func (l *webPLibrary) registered(gid string) (webPArchive, error) {
+	old, err := l.lookupWebP(gid)
+	if err == nil {
+		old.info, old.checksum, err = verifyWebPArchive(old.file, old.book, old.registered)
+	}
+	return old, err
+}
+
+func (l *webPLibrary) lookupWebP(gid string) (webPArchive, error) {
 	var old webPArchive
 	b, err := cbz.Load(l, gid)
 	if err != nil {
@@ -195,8 +258,18 @@ func (l *webPLibrary) registered(gid string) (webPArchive, error) {
 	}
 	old.book, old.file, old.registered = b, c.archivePath, expected
 	old.file.rel = b.PackedPath
-	old.info, old.checksum, err = verifyWebPArchive(old.file, b, expected)
-	return old, err
+	return old, nil
+}
+
+func checkWebPDescription(z *zip.Reader, path archivePath, b cbz.Book) error {
+	doc, xml, err := readTargetDescription(z)
+	if err != nil {
+		return err
+	}
+	if doc.IDs[0] != b.GID || !bytes.Equal(xml, b.ComicInfo) {
+		return fmt.Errorf("%s 的 ComicInfo 与工作库不一致", filepath.Base(path.dest))
+	}
+	return nil
 }
 
 // Check the actual ZIP too. Payload identities intentionally ignore such
@@ -208,19 +281,12 @@ func verifyWebPArchive(path archivePath, b cbz.Book, expected string) (webPInspe
 		return info, "", err
 	}
 	defer f.Close()
-	doc, xml, err := readTargetDescription(z)
-	if err != nil {
+	if err := checkWebPDescription(z, path, b); err != nil {
 		return info, "", err
 	}
-	if doc.IDs[0] != b.GID || !bytes.Equal(xml, b.ComicInfo) {
-		return info, "", fmt.Errorf("%s 的 ComicInfo 与工作库不一致", filepath.Base(path.dest))
-	}
-	info, err = inspectWebP(z, b)
+	info, err = inspectWebP(z, b, expected)
 	if err != nil {
 		return info, "", err
-	}
-	if expected != "" && info.Payload != expected {
-		return info, "", errPayloadChanged
 	}
 	sum, err := archiveChecksum(f)
 	return info, sum, err

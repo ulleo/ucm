@@ -18,13 +18,22 @@ import (
 )
 
 type PackResult struct {
-	Path    string   `json:"path"`
-	Pages   int      `json:"pages"`
-	Rebuild bool     `json:"rebuild"`
-	Skipped []string `json:"skipped"`
+	Path             string   `json:"path"`
+	Pages            int      `json:"pages"`
+	ForcedColorPages int      `json:"forced_color_pages"`
+	Rebuild          bool     `json:"rebuild"`
+	Skipped          []string `json:"skipped"`
 }
 
 func (s *Service) Pack(gid string) (*PackResult, error) {
+	return s.pack(gid, packStorage{})
+}
+
+func (s *Service) PackForceColor(gid string) (*PackResult, error) {
+	return s.pack(gid, packStorage{forceColor: true})
+}
+
+func (s *Service) pack(gid string, disk packStorage) (*PackResult, error) {
 	if err := s.reserveWriter(); err != nil {
 		return nil, err
 	}
@@ -34,7 +43,7 @@ func (s *Service) Pack(gid string) (*PackResult, error) {
 		return nil, err
 	}
 	defer s.closeLiveWriter(db)
-	return PackOne(db, p, gid)
+	return disk.PackOne(db, p, gid)
 }
 
 // PackOne runs within WithWritable, including any post-commit cleanup.
@@ -43,10 +52,11 @@ func PackOne(db *sql.DB, p Paths, gid string) (*PackResult, error) {
 }
 
 type packStorage struct {
-	Progress func(tasks.PackProgress)
-	Sync     func(*os.File) error
-	Link     func(*os.Root, string, string) error
-	Commit   func(*sql.Tx) error
+	Progress   func(tasks.PackProgress)
+	Sync       func(*os.File) error
+	Link       func(*os.Root, string, string) error
+	Commit     func(*sql.Tx) error
+	forceColor bool
 }
 
 func (disk packStorage) PackOne(db *sql.DB, p Paths, gid string) (*PackResult, error) {
@@ -61,6 +71,9 @@ func (disk packStorage) PackOne(db *sql.DB, p Paths, gid string) (*PackResult, e
 func (disk packStorage) packOne(db *packSession, p Paths, gid string) (*PackResult, error) {
 	if p.Kavita == "" {
 		return nil, errors.New("请先在设置中选择目标书库。")
+	}
+	if disk.forceColor && p.DisableWebP {
+		return nil, errors.New("请先在设置中开启「转换图片为 WebP」，再强制转换。")
 	}
 	book, err := db.loadBook(db, p, gid)
 	var job *packJob
@@ -133,7 +146,6 @@ type packJob struct {
 	publication
 	payload      cbz.Payload
 	webp         bool
-	number       int
 	local        *localInput
 	digest       string
 	source       string
@@ -158,7 +170,7 @@ func (disk packStorage) startPack(db *packSession, p Paths, book cbz.Book) (*pac
 	if err != nil {
 		return nil, err
 	}
-	return job, job.openTemp()
+	return job, job.openTemp(false)
 }
 
 func (disk packStorage) plan(db *packSession, p Paths, book cbz.Book) (*packJob, error) {
@@ -214,8 +226,8 @@ func (disk packStorage) plan(db *packSession, p Paths, book cbz.Book) (*packJob,
 	}, nil
 }
 
-func (j *packJob) openTemp() error {
-	dir, err := openOutputDir(filepath.Dir(j.target.dest))
+func (j *packJob) openTemp(prefetch bool) error {
+	dir, err := openOutputDir(filepath.Dir(j.target.dest), prefetch)
 	if err != nil {
 		return err
 	}
@@ -251,7 +263,7 @@ func (j *packJob) writeTemp(buffer *bufio.Writer) {
 	j.writeTime = time.Since(started)
 	j.tempErr = err
 	if j.meter != nil {
-		j.meter.tracker.advance(0, 1-j.meter.share, true)
+		j.meter.advance(0, 1-j.meter.share, true)
 	}
 }
 
@@ -280,19 +292,25 @@ func (j *packJob) syncTemp() {
 			j.stage = "sync"
 		}
 	}
+	j.tempErr = errors.Join(j.tempErr, j.closeTemp())
+}
+
+// Capture the identity for safe removal even when abandoning a speculative
+// write. A discarded file does not need to be synced.
+func (j *packJob) closeTemp() error {
+	f := j.file
 	prepared, statErr := f.Stat()
 	closeErr := f.Close()
 	j.file = nil
-	j.tempErr = errors.Join(j.tempErr, closeErr)
 	if statErr != nil {
-		j.tempErr = errors.Join(j.tempErr, fmt.Errorf("无法核对临时文件 %s：%w", j.tmp, statErr))
-		return
+		return errors.Join(closeErr, fmt.Errorf("无法核对临时文件 %s：%w", j.tmp, statErr))
 	}
 	// Windows may set the final modification time only when the write handle closes.
 	if closed, err := j.dir.Lstat(j.tmp); err == nil && os.SameFile(prepared, closed) && closed.Size() == prepared.Size() {
 		prepared = closed
 	}
 	j.prepared = prepared
+	return closeErr
 }
 
 func (j *packJob) removeTemp() error {

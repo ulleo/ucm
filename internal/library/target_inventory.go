@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
+	"github.com/ulleo/ucm/internal/local"
 	"github.com/ulleo/ucm/internal/safepath"
 	"github.com/ulleo/ucm/internal/tasks"
 )
@@ -23,17 +25,36 @@ type targetInventory struct {
 	files      []targetCandidate
 	gaps       []string
 	paths, ids map[string]int
+	reused     int
 }
 
 var errInventoryStopped = errors.New("已停止盘点")
 
+// Only a successfully decoded, single GID is reusable. Path and GID
+// conflicts depend on the other files present on this particular walk.
+type cachedDescription struct {
+	version local.FileSnapshot
+	gid     string
+}
+
+type targetDescriptionCache map[string]cachedDescription
+
+type targetCheck struct {
+	save, reuse targetDescriptionCache
+	stopped     func() bool
+}
+
 // Count every readable Gid before claiming any candidate. Even an archive
 // rejected for duplicate descriptions or a bad page can conflict with another.
-func inventoryTarget(root string, report tasks.Report, stopped func() bool) (targetInventory, error) {
+func inventoryTarget(root string, report tasks.Report, check targetCheck) (targetInventory, error) {
 	inv := targetInventory{paths: make(map[string]int), ids: make(map[string]int)}
+	before := time.Now().Unix()
 	seen := 0
+	if check.reuse != nil {
+		report(0, 0, "正在复核书库变化")
+	}
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
-		if stopped != nil && stopped() {
+		if check.stopped != nil && check.stopped() {
 			return errInventoryStopped
 		}
 		if err != nil {
@@ -54,19 +75,33 @@ func inventoryTarget(root string, report tasks.Report, stopped func() bool) (tar
 		rel = filepath.ToSlash(rel)
 		// A file can disappear or become unreadable before it enters inv.files.
 		seen++
-		report(seen, 0, "正在盘点 "+rel)
 		c := targetCandidate{archivePath: archivePath{rel: rel, dest: path}}
 		inv.paths[safepath.Key(rel)]++
 		c.info, c.problem = entry.Info()
-		if c.problem == nil {
-			var ids []string
-			ids, c.problem = c.inspect()
-			for _, id := range ids {
-				inv.ids[strings.TrimSpace(id)]++
+		var ids []string
+		// WalkDir skips links. A hit contributes only the GID to conflict
+		// detection. Selected paths are resolved and verified independently.
+		if saved, ok := check.reuse[path]; ok && c.problem == nil && c.info.Mode().IsRegular() && saved.version.MatchesPath(path) {
+			ids = []string{saved.gid}
+			inv.reused++
+			if seen == 1 || seen%100 == 0 {
+				report(seen, 0, fmt.Sprintf("正在复核书库变化 · 已复用 %d 本的编号", inv.reused))
+			}
+		} else {
+			if check.reuse == nil {
+				report(seen, 0, "正在盘点 "+rel)
+			} else {
+				report(seen, 0, "正在复核书库变化 · 重读 "+rel)
 			}
 			if c.problem == nil {
-				c.gid = ids[0]
+				ids, c.problem = c.inspect(check.save, before)
 			}
+		}
+		for _, id := range ids {
+			inv.ids[strings.TrimSpace(id)]++
+		}
+		if c.problem == nil {
+			c.gid = ids[0]
 		}
 		if errors.Is(c.problem, fs.ErrPermission) || errors.Is(c.problem, fs.ErrNotExist) {
 			inv.gaps = append(inv.gaps, fmt.Sprintf("%s 未核验：%v", path, c.problem))
@@ -92,7 +127,7 @@ func inventoryTarget(root string, report tasks.Report, stopped func() bool) (tar
 	return inv, nil
 }
 
-func (c *targetCandidate) inspect() ([]string, error) {
+func (c *targetCandidate) inspect(save targetDescriptionCache, before int64) ([]string, error) {
 	if c.info == nil || !c.info.Mode().IsRegular() {
 		return nil, errors.New("CBZ 不是普通文件，已跳过链接")
 	}
@@ -100,12 +135,24 @@ func (c *targetCandidate) inspect() ([]string, error) {
 	if err != nil || actual != c.dest {
 		return nil, errors.New("CBZ 路径存在重定向")
 	}
-	f, z, err := c.openArchive()
+	f, err := os.Open(c.dest)
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
+	var version local.FileSnapshot
+	var stable bool
+	if save != nil {
+		version, stable = local.SnapshotFile(f, before)
+	}
+	z, err := c.archiveReader(f)
+	if err != nil {
+		return nil, err
+	}
 	doc, _, err := readTargetDescription(z)
+	if err == nil && stable && version.Matches(f) {
+		save[c.dest] = cachedDescription{version, doc.IDs[0]}
+	}
 	return doc.IDs, err
 }
 
@@ -152,7 +199,7 @@ func checkReview(db sqliteReader, dest string) error {
 	return nil
 }
 
-func (c targetCandidate) unchanged() bool {
+func (c archivePath) unchanged() bool {
 	info, err := os.Lstat(c.dest)
 	return err == nil && sameVersion(c.info, info) && singleLink(c.dest, info)
 }

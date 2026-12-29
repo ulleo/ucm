@@ -172,7 +172,7 @@ func (s *scanner) walk(dir string, r Rule, merged *group) (bool, error) {
 }
 
 // PageWriter consumes the complete original under its projected archive name.
-type PageWriter func(name string, size uint64, src io.Reader) error
+type PageWriter func(name string, info os.FileInfo, src io.Reader) error
 
 // Stream reads just one accepted original, using the same projection as the
 // preview. With a nil output it checks the current pages for removal review.

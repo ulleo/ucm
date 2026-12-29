@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -82,10 +84,20 @@ func TestActivityLifecyclePrivacyAndPack(t *testing.T) {
 		t.Fatalf("启动日志与设置页版本不符 %v, %q", start, d.AppVersion())
 	}
 	p := Paths{Database: filepath.Join(root, "private.db"), Download: sampleBooks(t, 2), Kavita: filepath.Join(root, "target")}
+	// This batch needs one successful conversion. The benchmark fixtures
+	// contain only zeros and are rejected when WebP conversion is enabled.
+	var page bytes.Buffer
+	if err := jpeg.Encode(&page, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(p.Download, "1-Book1", "1.jpg"), page.Bytes(), 0600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.Configure(Setup{Mode: "create", Paths: p, Cookie: new("private-cookie")}); err != nil {
 		t.Fatal(err)
 	}
 	d.RecordAction("Search", "ok", 7)
+	d.RecordAction("PackForceColor", "ok", 9)
 	d.RecordAction("Search", "private-cookie", 8)
 	d.RecordAction("private-title", "ok", 10)
 	d.RecordAction("TaskProgress", "ok", 1)
@@ -130,7 +142,7 @@ func TestActivityLifecyclePrivacyAndPack(t *testing.T) {
 			t.Fatalf("日志含未授权内容 %q", private)
 		}
 	}
-	for _, expected := range []string{`"event":"app_start"`, `"event":"app_stop"`, `"name":"Search"`, `"elapsed_ms":7`, `"new":2`, `"event":"pack_summary"`, `"failed":1`, `"outcome":"partial"`, `"outcome":"error"`, id, pack} {
+	for _, expected := range []string{`"event":"app_start"`, `"event":"app_stop"`, `"name":"Search"`, `"name":"PackForceColor"`, `"elapsed_ms":7`, `"new":2`, `"event":"pack_summary"`, `"failed":1`, `"outcome":"partial"`, `"outcome":"error"`, id, pack} {
 		if !strings.Contains(data, expected) {
 			t.Fatalf("missing %s in %s", expected, data)
 		}

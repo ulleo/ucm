@@ -54,7 +54,7 @@ func (s *Service) startWebP(phase, id string, gids []string, backupDir string, d
 		if stopRequested() {
 			return finish(true)
 		}
-		l, err := openWebPLibrary(db, p, report, stopRequested)
+		l, err := openWebPLibrary(db, p, report, targetCheck{reuse: inv.descriptions, stopped: stopRequested})
 		if errors.Is(err, errInventoryStopped) {
 			return finish(true)
 		}
@@ -77,20 +77,27 @@ func (s *Service) startWebP(phase, id string, gids []string, backupDir string, d
 			}
 			defer l.backups.dir.Close()
 		}
+		q := webPPipeline{webPLibrary: l, descriptions: inv.descriptions}
+		stop := func() (tasks.Result, error) {
+			if err := q.discard(); err != nil {
+				r.Warnings = append(r.Warnings, err.Error())
+			}
+			return finish(true)
+		}
 		for i, item := range items {
 			if stopRequested() {
-				return finish(true)
+				return stop()
 			}
 			if err := l.available(); err != nil {
 				r.Errors = append(r.Errors, err.Error())
-				return finish(true)
+				return stop()
 			}
 			report(i+1, r.Total, "正在处理 "+item.Title)
-			if err := l.convert(item, &r); err != nil {
+			if err := q.convert(items[i:], &r, stopRequested); err != nil {
 				r.Failed++
 				r.Errors = append(r.Errors, fmt.Sprintf("%s（%s）：%v", item.Title, item.GID, err))
 				if stopWebPBatch(err) || l.available() != nil {
-					return finish(true)
+					return stop()
 				}
 			}
 		}
@@ -164,31 +171,20 @@ func (l *webPLibrary) openWebPTemp(j *packJob) error {
 	return nil
 }
 
-func (l *webPLibrary) convert(item WebPItem, r *tasks.Result) (err error) {
-	old, err := l.registered(item.GID)
-	if err != nil {
-		return err
-	}
-	if old.file.rel != item.Path || old.checksum != item.checksum {
-		return errors.New("盘点后 CBZ 已变化，请重新盘点。")
-	}
-	j := l.replacement(old)
-	if err := l.openWebPTemp(j); err != nil {
-		return err
-	}
+func (l *webPLibrary) complete(c *webPConversion, r *tasks.Result) (err error) {
+	j, old, item := c.job, c.old, c.item
 	defer func() {
 		if j.dir != nil {
 			err = errors.Join(err, j.close(l.paths))
 		}
 	}()
-	changed, err := j.encode(old)
-	if err != nil {
-		return err
+	if j.tempErr != nil {
+		return j.tempErr
 	}
 	// Publication can append cleanup warnings, which do not represent pages.
 	retained := j.result.Skipped
 	after := item.Bytes
-	if changed {
+	if c.changed {
 		staged := j.stagedWebP()
 		_, sum, err := verifyWebPArchive(staged, old.book, j.digest)
 		if err != nil {
@@ -208,7 +204,7 @@ func (l *webPLibrary) convert(item WebPItem, r *tasks.Result) (err error) {
 			return err
 		}
 	}
-	if changed {
+	if c.changed {
 		r.Success++
 	} else {
 		r.Skipped++
@@ -302,18 +298,6 @@ func checkWebPFile(path, expected string) error {
 		return fmt.Errorf("文件内容已变化：%s", path)
 	}
 	return nil
-}
-
-func (j *packJob) encode(old webPArchive) (bool, error) {
-	changed := false
-	f, z, err := old.file.openArchive()
-	if err == nil {
-		changed, err = j.convertWebP(z, old.info.Payload)
-		f.Close()
-	}
-	j.tempErr = err
-	j.syncTemp()
-	return changed, j.tempErr
 }
 
 func (j *packJob) stagedWebP() archivePath {

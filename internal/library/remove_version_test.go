@@ -52,8 +52,12 @@ func TestRemovalAllowsPackingAgain(t *testing.T) {
 	if got := removeConfirmed(t, s, "ehv:42"); got.Warning != "" {
 		t.Fatal("原件、附件和元数据都一致", got.Warning)
 	}
-	if r, err := s.Pack("ehv:42"); err != nil || r.Path != ordinary || r.Rebuild || !bytes.Equal(readBytes(t, path), old) || !bytes.Equal(readBytes(t, bin), old) {
+	if r, err := s.Pack("ehv:42"); err != nil || r.Path != ordinary || r.Rebuild {
 		t.Fatal(r, err)
+	}
+	checkRepackedCBZ(t, old, path)
+	if !bytes.Equal(readBytes(t, bin), old) {
+		t.Fatal("重打改写了回收站中的旧包")
 	}
 	if string(readBytes(t, filepath.Join(p.Download, "42-Book", "2.jpg"))) != "two" {
 		t.Fatal("原件被改写")

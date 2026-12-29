@@ -16,11 +16,6 @@ type packSession struct {
 	verified         *cbz.Library // consecutive read-only verifications only
 	tags             cbz.TagIndex
 	version, changes int64
-
-	// Remaining jobs retain the catalog they were planned against, even
-	// if an earlier job in this group has to be prepared again.
-	ahead       []*packJob
-	plannedWith *cbz.Catalog
 }
 
 func (db *packSession) Query(q string, args ...any) (*sql.Rows, error) {

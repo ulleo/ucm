@@ -51,12 +51,19 @@ func (p *archivePath) openArchive() (*os.File, *zip.Reader, error) {
 }
 
 func (p *archivePath) archiveReader(f *os.File) (*zip.Reader, error) {
+	if err := p.checkArchiveFile(f); err != nil {
+		return nil, err
+	}
+	return zip.NewReader(f, p.info.Size())
+}
+
+func (p *archivePath) checkArchiveFile(f *os.File) error {
 	info, err := f.Stat()
 	if err != nil || !sameVersion(info, p.info) || !singleLink(p.dest, info) {
-		return nil, errors.New("CBZ 已变化或存在硬链接")
+		return errors.New("CBZ 已变化或存在硬链接")
 	}
 	p.info = info // Windows resolves the file ID lazily for path-based FileInfo.
-	return zip.NewReader(f, info.Size())
+	return nil
 }
 
 var errUnknownArchive = errors.New("CBZ 归属不明")
@@ -187,10 +194,16 @@ func chooseArchive(lib *cbz.Library, book cbz.Book, previous archivePath) (archi
 
 // Paths from Resolve are physical. Use the verified parent handle for each
 // mkdir, and retain the leaf handle for every publication and rollback.
-func openOutputDir(path string) (*os.Root, error) {
+func openOutputDir(path string, prefetch bool) (*os.Root, error) {
 	dir, err := os.OpenRoot(path)
 	if os.IsNotExist(err) && filepath.Dir(path) != path {
-		parent, err := openOutputDir(filepath.Dir(path))
+		// A previous book can still need a new title or its fallback
+		// name after a trigger or a conflict. Never reserve a potential
+		// archive filename by creating a directory ahead of its turn.
+		if prefetch && strings.EqualFold(filepath.Ext(path), ".cbz") {
+			return nil, errors.New("请按入库顺序创建与 CBZ 同名的目录")
+		}
+		parent, err := openOutputDir(filepath.Dir(path), prefetch)
 		if err != nil {
 			return nil, err
 		}
