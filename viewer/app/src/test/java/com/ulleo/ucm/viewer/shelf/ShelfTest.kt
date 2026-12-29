@@ -48,6 +48,28 @@ class ShelfTest {
         assertEquals(catalog, Shelf(remote, history).cachedCatalog())
     }
 
+    @Test fun coldShelfPreviewsOnlyTheLastCommittedIndexBeforeLoadingTheWholeCatalog() = runBlocking {
+        val books = List(128) { rain.copy(cardId = "book:$it") }
+        val shelf = Shelf(remote, history)
+        remote.replies.add(page(books))
+        val complete = shelf.refresh(null)
+        remote.replies.add(page(listOf(seasons), cursor = "s1.1", version = "v2"))
+        remote.replies.add("offline")
+        assertTrue(runCatching { shelf.refresh(complete) }.isFailure)
+        val window = Browse(history)
+        val reopened = Shelf(remote, history).cachedCatalog { preview ->
+            window.show(preview)
+            assertTrue(window.cards.isNotEmpty() && window.cards.size < books.size)
+            assertEquals(books.take(window.cards.size), window.cards)
+            assertEquals("", window.catalog?.version)
+            window.open(window.cards.first())
+        }
+        assertEquals(books.first(), window.detail)
+        assertEquals(complete, reopened)
+        remote.library = library.copy(targetId = "other")
+        assertNull(Shelf(remote, history).cachedCatalog { fail("不同书库不可预览") })
+    }
+
     @Test fun interruptedOrMixedBatchesCannotReplaceCatalogOrClearReadMarks() = runBlocking {
         val shelf = Shelf(remote, history)
         history.displayed(ReadingProgress("one", "1", 2, 3, 1, false))

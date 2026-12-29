@@ -12,6 +12,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.nio.ByteBuffer
 
 @Serializable
 internal data class Group(val groupId: String, val name: String, val kind: String)
@@ -35,8 +36,35 @@ internal class Shelf(
     private val covers = Semaphore(3)
     private val pending = mutableMapOf<String, CompletableDeferred<Unit>>()
 
-    suspend fun cachedCatalog(): Catalog? = withContext(Dispatchers.IO) {
-        runCatching { cache.read("catalog")?.let { protocol.decodeFromString<Catalog>(it.decodeToString()) } }.getOrNull()
+    // One atomic cache entry contains both the preview and its complete
+    // index. A preview has no version and cannot validate a refresh or scan.
+    private fun encodeCatalog(catalog: Catalog): ByteArray {
+        val all = protocol.encodeToString(catalog).encodeToByteArray()
+        if (catalog.cards.size <= 24) return all
+        val first = Catalog("", catalog.cards.take(24), catalog.groups)
+        val preview = protocol.encodeToString(first).encodeToByteArray()
+        if (preview.size > 128 * 1024) return all
+        return ByteBuffer.allocate(8 + preview.size + all.size)
+            .putInt(preview.size).putInt(all.size).put(preview).put(all).array()
+    }
+
+    suspend fun cachedCatalog(preview: (Catalog) -> Unit = {}): Catalog? {
+        val bytes = withContext(Dispatchers.IO) { cache.read("catalog") } ?: return null
+        var start = 0
+        if (bytes.size > 8 && bytes[0] == 0.toByte()) {
+            val header = ByteBuffer.wrap(bytes)
+            val size = header.int
+            if (size !in 1..minOf(128 * 1024, bytes.size - 9) || header.int != bytes.size - 8 - size) return null
+            start = 8 + size
+            val first = withContext(Dispatchers.Default) {
+                runCatching { protocol.decodeFromString<Catalog>(bytes.decodeToString(8, start)) }.getOrNull()
+            }
+            if (first != null && first.version.isEmpty()) preview(first)
+        }
+        return withContext(Dispatchers.Default) {
+            runCatching { protocol.decodeFromString<Catalog>(bytes.decodeToString(start)) }.getOrNull()
+                ?.takeIf { it.version.isNotEmpty() }
+        }
     }
 
     private suspend fun batch(request: JSONObject): Batch = withContext(Dispatchers.IO) {
@@ -68,7 +96,7 @@ internal class Shelf(
         if (cards.distinctBy(Card::cardId).size != cards.size) invalid()
         val catalog = Catalog(first.version, cards, first.groups)
         withContext(Dispatchers.IO) {
-            val bytes = protocol.encodeToString(catalog).encodeToByteArray()
+            val bytes = encodeCatalog(catalog)
             ensureActive()
             cache.store("catalog", bytes)
         }
