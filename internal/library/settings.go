@@ -57,7 +57,7 @@ func (s *Service) Resume() (*Page, error) {
 	}
 	page, err := s.activate(p, nil, nil)
 	if err != nil && s.activity != nil {
-		if s.rememberLibrary(p.Database) == nil {
+		if s.rememberLibrary(p.Database, false) == nil {
 			s.prepareLog(p)
 		} else {
 			s.activity.disable()

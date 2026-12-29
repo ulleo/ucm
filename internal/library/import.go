@@ -152,7 +152,7 @@ func (s *Service) inspect(path string, outputs ...string) (map[string]location, 
 	if err := checkSchema(db, true); err != nil {
 		return nil, err
 	}
-	if _, err := s.protectSources(db, outputs...); err != nil {
+	if _, err := s.protectSources(db, false, outputs...); err != nil {
 		return nil, err
 	}
 	return checkLocations(db)

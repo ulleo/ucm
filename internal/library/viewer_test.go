@@ -845,3 +845,49 @@ func TestViewerSettingsNeverReplaceUnrecognizedFiles(t *testing.T) {
 		}
 	}
 }
+
+func TestViewerOpensReadOnlyCatalogWithoutSourceColumn(t *testing.T) {
+	path := database(t, schema+`;
+	 ALTER TABLE manga DROP COLUMN source_path;
+	 ALTER TABLE manga DROP COLUMN packed_path;
+	 CREATE TABLE config(key TEXT, value TEXT);
+	 INSERT INTO manga(gid,title,status,updated_at) VALUES ('ehv:9','雨','packed',CURRENT_TIMESTAMP)`)
+	source := t.TempDir()
+	data, err := json.Marshal(body{"root": source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO config VALUES ('desktop.local_source:1',?)", string(data)); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	before := readBytes(t, path)
+	s := library.NewDesktop(func() (string, error) { return path, nil }, filepath.Join(t.TempDir(), "desktop.yaml"))
+	library.EnableDiagnostics(s)
+	defer s.ServiceShutdown()
+	v := viewerAt(t, s, t.TempDir())
+	if _, err := s.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	page, err := s.Open()
+	if err != nil || page.Writable || page.Total != 1 {
+		t.Fatal("只读打开", page, err)
+	}
+	got := ask(t, v, "catalog", body{}, "")
+	if !got.Library.ReadOnly || len(got.Cards) != 1 || got.Cards[0].Title != "雨" {
+		t.Fatal(got)
+	}
+	if err := v.ExportAPK(filepath.Join(source, "viewer.apk"), []byte("apk")); err == nil {
+		t.Fatal("只读库的本地来源也须受保护")
+	}
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: filepath.Join(t.TempDir(), "new.db")}}); err != nil {
+		t.Fatal("无法从只读浏览切回工作库", err)
+	}
+	if !bytes.Equal(readBytes(t, path), before) {
+		t.Fatal("修改了只读库")
+	}
+}

@@ -400,7 +400,7 @@ node package.mjs --test ./internal/pagecodec -run '^$' -bench '^BenchmarkSampleP
 
 | 操作 | 读写边界 |
 | --- | --- |
-| [只读打开](../internal/library/library.go) | `Open` 只浏览整理库，不升级或替换已保存的工作库设置。拒绝存在未合并日志的数据库 |
+| [只读打开](../internal/library/library.go) | `Open` 只浏览整理库，不升级或替换已保存的工作库设置。拒绝存在未合并日志的数据库。Viewer 与日志共用一次来源扫描，只读浏览时确认缺少 `source_path` 列才跳过逐册来源，仍检查 `config` 的本地来源，见[只读精简库测试](../internal/library/viewer_test.go) |
 | [从旧库导入](../internal/library/import.go) | 先制作并核验备份，再从备份恢复到新文件。只在副本上[升级](../internal/library/upgrade.go)，按 GID 核对升级前后的 `source_path` 与 `packed_path` |
 | [在当前工作库保存新书库目录](../internal/library/archive_root.go) | `saveLibrarySwitch` 不打开新目录的 CBZ。登记在其他书库的已入库作品转为待重打，旧归属和路径保留。用户之后可扫描目标书库，或逐本打包重新登记 |
 | [打开或导入另一工作库](../internal/library/setup.go) | 工作库或目标路径变化、存在已入库记录且书库可访问时，`activate` 可调用 `verifyLibrarySwitch` 核验异库登记。单独导入没有旧配置的数据库时保留原状态 |
