@@ -38,8 +38,10 @@ class ReaderTest {
         val desktop = Desktop()
         val reader = Reader(desktop, ReadingStart("seasons", first))
         val end = reader.start().copy(page = 4)
-        desktop.problem = "busy"
-        assertEquals("busy", runCatching { reader.turn(end, 1) }.code())
+        for (failure in listOf("busy", "retry")) {
+            desktop.problem = failure
+            assertEquals(failure, runCatching { reader.turn(end, 1) }.code())
+        }
         desktop.problem = "unavailable"
         assertEquals(special, reader.turn(end, 1)!!.book.member)
         assertEquals(special, Reader(desktop, ReadingStart("seasons", combined, 15)).start().book.member)
@@ -132,8 +134,10 @@ class ReaderTest {
         val end = reader.start()
         val prepared = reader.turn(end, 1, prefetch = true)!!
         reader.prefetch(prepared, 0)
-        desktop.problem = "busy"
-        assertEquals("busy", runCatching { reader.turn(end, 1) }.code())
+        for (failure in listOf("busy", "retry")) {
+            desktop.problem = failure
+            assertEquals(failure, runCatching { reader.turn(end, 1) }.code())
+        }
         desktop.problem = "unavailable"
         assertEquals("unavailable", runCatching { reader.chapter(combined) }.code())
         assertEquals(special, reader.turn(end, 1)!!.book.member)

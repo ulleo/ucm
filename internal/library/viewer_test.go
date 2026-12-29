@@ -2,6 +2,7 @@ package library_test
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -639,6 +640,63 @@ func TestViewerDetailPausesOnlyCardsContainingTheReplacedBook(t *testing.T) {
 			}
 			if checked != 2 || !ask(t, v, "detail", requests["ehv:42"], "").Unchanged {
 				t.Fatal("换包后应可复核原详情")
+			}
+		})
+	}
+}
+
+// Reproduce the race without sleeps. The lookup sees a missing package,
+// then publication completes at the request's cancellation check before reply.
+type publishBeforeReply struct {
+	context.Context
+	publish func()
+	entered bool
+}
+
+func (c *publishBeforeReply) Err() error {
+	if c.entered && c.publish != nil {
+		publish := c.publish
+		c.publish = nil
+		publish()
+	}
+	c.entered = true
+	return c.Context.Err()
+}
+
+func TestViewerReplacementCompletedBeforeReplyNeverSkipsChapter(t *testing.T) {
+	for _, route := range []string{"open", "check", "page"} {
+		t.Run(route, func(t *testing.T) {
+			s, path := viewerBooks(t, coverPNG(t, 15, 16))
+			v := viewerAt(t, s, t.TempDir())
+			open, req := openViewer(t, v)
+			if route != "open" {
+				req = body{"epoch": req["epoch"], "session": open.Session, "packageVersion": open.PackageVersion, "operation": "turn", "page": 1}
+			}
+			if err := os.Rename(path, path+".old"); err != nil {
+				t.Fatal(err)
+			}
+			ask(t, v, route, req, "unavailable")
+			ctx := &publishBeforeReply{Context: library.WithViewerDevice(t.Context(), "phone"), publish: func() {
+				if err := os.Rename(path+".old", path); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.Pack("ehv:42"); err != nil {
+					t.Fatal(err)
+				}
+			}}
+			data, err := json.Marshal(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := httptest.NewRecorder()
+			v.ServeHTTP(w, httptest.NewRequestWithContext(ctx, "POST", "/v1/"+route, bytes.NewReader(data)))
+			if w.Code != 503 || !strings.Contains(w.Body.String(), `"code":"retry"`) {
+				t.Fatalf("换包期间的缺包不能作为跳章依据，实际 %d %.300s", w.Code, w.Body.String())
+			}
+			if route == "open" {
+				ask(t, v, route, req, "")
+			} else {
+				ask(t, v, route, req, "updated")
 			}
 		})
 	}
