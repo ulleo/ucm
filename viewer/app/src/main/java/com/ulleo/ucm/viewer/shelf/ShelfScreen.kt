@@ -50,8 +50,8 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updat
     var layout by remember { mutableIntStateOf(device.getInt("layout", 3)) }
     var menu by remember { mutableStateOf(false) }
     var reset by remember { mutableIntStateOf(0) }
-    var message by remember { mutableStateOf("") }
-    var loading by remember { mutableStateOf(true) }
+    var message by remember(state.refresh) { mutableStateOf("") }
+    var loading by remember(state.refresh) { mutableStateOf(true) }
     var offline by remember { mutableStateOf(false) }
     val grid = key(reset) { rememberLazyGridState() }
 
@@ -61,11 +61,9 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updat
     }
     LaunchedEffect(state.refresh) {
         if (state.refresh == 0) return@LaunchedEffect
-        loading = true
-        message = ""
         try {
-            val current = state.catalog?.takeIf { it.version.isNotEmpty() } ?: shelf.cachedCatalog()
-            if (current != null && state.catalog == null) state.show(current)
+            val current = state.catalog?.takeIf { it.version.isNotEmpty() }
+                ?: shelf.cachedCatalog(state::show)?.also(state::show)
             state.show(shelf.refresh(current, state::show))
             offline = false
         } catch (e: CancellationException) {
@@ -74,7 +72,7 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updat
             offline = e is ViewerFailure && e.code == "offline"
             message = (e as? ViewerFailure)?.message ?: "暂时无法取得书目"
         } finally {
-            loading = false
+            if (isActive) loading = false
         }
     }
 
@@ -161,7 +159,7 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updat
                         Column(Modifier.weight(1f).fillMaxWidth().padding(24.dp),
                             verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                             val empty = when {
-                                incomplete -> if (loading) "" else "暂时无法取得完整书目"
+                                incomplete -> if (message.isEmpty()) "" else "暂时无法取得完整书目"
                                 state.category == Recent -> "本机还没有阅读记录"
                                 state.category == Updates -> "书库暂无漫画"
                                 else -> "这个分组还没有漫画"
