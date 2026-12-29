@@ -309,8 +309,9 @@ internal class ReaderState(
                     val pixels = (bounds.height * .8f * direction).roundToInt()
                     val moved = window.scroll(current, pixels, tv)
                     if (moved.progress == current.progress && moved.blocked == current.blocked) {
-                        if (tv && direction > 0 && moved.boundary != null) display(window.load(moved.boundary))
-                        else edge(direction)
+                        if (direction > 0 && moved.boundary != null) {
+                            display(if (tv) window.load(moved.boundary) else moved)
+                        } else edge(direction)
                     } else display(moved)
                 }
                 vertical && verticalTarget != null -> {
