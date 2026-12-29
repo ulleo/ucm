@@ -140,6 +140,13 @@ func (v *Viewer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(problem)
 		return
 	}
+	if !req.Prefetch && (r.URL.Path == "/v1/page" || r.URL.Path == "/v1/check") {
+		v.mu.Lock()
+		if session := v.sessions[req.Session]; session != nil {
+			session.displayed = true
+		}
+		v.mu.Unlock()
+	}
 	if img, ok := data.(viewerImage); ok {
 		w.Header().Set("X-Version", img.version)
 		if img.imageID != "" {
@@ -209,7 +216,11 @@ func (v *Viewer) yieldToPacking(req viewerRequest, route string) bool {
 		case "/v1/open":
 			return active*2 >= cap(pageSlots)
 		case "/v1/check", "/v1/page":
-			return len(pageSlots) >= cap(pageSlots)
+			v.mu.Lock()
+			session := v.sessions[req.Session]
+			first := session != nil && !session.displayed
+			v.mu.Unlock()
+			return len(pageSlots) >= cap(pageSlots) || first && active*2 >= cap(pageSlots)
 		}
 	}
 	return false
