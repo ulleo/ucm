@@ -124,7 +124,8 @@ func (v *Viewer) openViewer(ctx context.Context, scope viewerScope, req viewerRe
 	if problem != nil {
 		return nil, problem
 	}
-	if !slices.ContainsFunc(sel.card.Members, func(m viewerMember) bool { return m.BookID == req.BookID }) {
+	index := slices.IndexFunc(sel.card.Members, func(m viewerMember) bool { return m.BookID == req.BookID })
+	if index < 0 {
 		return nil, goneViewer
 	}
 	e := sel.editions[req.BookID]
@@ -154,6 +155,11 @@ func (v *Viewer) openViewer(ctx context.Context, scope viewerScope, req viewerRe
 	defer v.mu.Unlock()
 	if v.current != scope {
 		return nil, changedLibrary
+	}
+	// A fresh detail can open a newly packed volume before the next catalog.
+	book := shelfBook{viewerMember: sel.card.Members[index], rel: e.path.rel}
+	if err := v.rememberPathsLocked(scope, []shelfBook{book}); err != nil {
+		return nil, retryViewer
 	}
 	if v.sessions == nil {
 		v.sessions = make(map[string]*viewerSession)

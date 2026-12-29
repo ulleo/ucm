@@ -206,9 +206,9 @@ func TestViewerPaginationPinsCommittedIndex(t *testing.T) {
 	ask(t, v, "catalog", next, "changed")
 }
 
-func viewerBooks(t *testing.T, pages ...string) (*library.Service, string) {
+func viewerSource(t *testing.T, pages ...string) *library.Service {
 	t.Helper()
-	s, p := packSetup(t)
+	s, _ := packSetup(t)
 	legacyPacking(t, s)
 	dir := t.TempDir()
 	for i, data := range append(pages, "attachment") {
@@ -221,11 +221,17 @@ func viewerBooks(t *testing.T, pages ...string) (*library.Service, string) {
 		}
 	}
 	editPack(t, s, "UPDATE manga SET source_path=?,notes='private-marker',token='private-marker'", dir)
+	return s
+}
+
+func viewerBooks(t *testing.T, pages ...string) (*library.Service, string) {
+	t.Helper()
+	s := viewerSource(t, pages...)
 	pack, err := s.Pack("ehv:42")
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, filepath.Join(p.Kavita, pack.Path)
+	return s, filepath.Join(s.Settings().Kavita, pack.Path)
 }
 
 func TestViewerDetailRevalidatesPackAndProgressPath(t *testing.T) {
@@ -411,10 +417,53 @@ func TestViewerLayoutImagesAndSegments(t *testing.T) {
 	}
 }
 
+// The shelf is deliberately stale. Only detail has seen this new registration.
+func openNewlyPacked(t *testing.T, s *library.Service, v *library.Viewer) (string, body) {
+	t.Helper()
+	if err := os.MkdirAll(s.Settings().Kavita, 0700); err != nil {
+		t.Fatal(err)
+	}
+	shelf := ask(t, v, "catalog", body{}, "")
+	card := shelf.Cards[0]
+	if card.Members[0].PathID != "" {
+		t.Fatal("打包前已有登记")
+	}
+	pack, err := s.Pack(card.Members[0].BookID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	detail := ask(t, v, "detail", body{"epoch": shelf.Library.Epoch, "cardId": card.CardID}, "")
+	m := detail.Card.Members[0]
+	req := body{"epoch": shelf.Library.Epoch, "bookId": m.BookID, "pathId": m.PathID}
+	opened := ask(t, v, "open", req, "")
+	page := body{"epoch": shelf.Library.Epoch, "session": opened.Session, "packageVersion": opened.PackageVersion, "operation": "1", "page": 1}
+	if got := viewerCall(t, v, "phone", "page", page); got.Code != 200 {
+		t.Fatal("未读到新包", got.Code)
+	}
+	return filepath.Join(s.Settings().Kavita, pack.Path), req
+}
+
+func TestViewerCleanupAfterOpeningNewPackWithoutShelfRefresh(t *testing.T) {
+	s := viewerSource(t, coverPNG(t, 20, 30))
+	dir := t.TempDir()
+	path, req := openNewlyPacked(t, s, viewerAt(t, s, dir))
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	v := viewerAt(t, s, dir)
+	if got := targetScan(t, s); got.Missing != 1 {
+		t.Fatal(got)
+	}
+	next := ask(t, v, "catalog", body{}, "")
+	if len(next.Removed) != 1 || next.Removed[0].PathID != req["pathId"] {
+		t.Fatal("未补取新开册的路径清理信息", next.Removed)
+	}
+}
+
 func TestViewerReuseRequiresVerifiedRegistration(t *testing.T) {
-	s, path := viewerBooks(t, coverPNG(t, 20, 30))
+	s := viewerSource(t, coverPNG(t, 20, 30))
 	v := viewerAt(t, s, t.TempDir())
-	_, req := openViewer(t, v)
+	path, req := openNewlyPacked(t, s, v)
 	original := v.Library()
 	next := s.Settings()
 	next.Kavita = t.TempDir()
@@ -424,8 +473,8 @@ func TestViewerReuseRequiresVerifiedRegistration(t *testing.T) {
 	if v.Library().TargetID == original.TargetID {
 		t.Fatal("新书库用了旧身份")
 	}
-	bindings := v.Bindings()
-	if len(bindings) != 1 || v.Reuse(bindings[0].ID) == nil {
+	_, bindings, ok := v.DesktopState()
+	if !ok || len(bindings) != 1 || v.Reuse(bindings[0].ID) == nil {
 		t.Fatal("未验证搬迁", bindings)
 	}
 	newPath := filepath.Join(next.Kavita, "Artist", "Book.cbz")
@@ -445,7 +494,9 @@ func TestViewerReuseRequiresVerifiedRegistration(t *testing.T) {
 	before := v.Library()
 	editPack(t, s, `INSERT INTO manga(gid,title,source_path,packed_path,status,created_at,updated_at)
  VALUES('ehv:2','其他','','artist\BOOK.CBZ','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`)
-	if v.Reuse(bindings[0].ID) == nil || v.Library() != before || !slices.Equal(bindings, v.Bindings()) {
+	reuseErr := v.Reuse(bindings[0].ID)
+	after, remaining, ok := v.DesktopState()
+	if reuseErr == nil || !ok || after != before || !slices.Equal(bindings, remaining) {
 		t.Fatal("冲突登记不能用作搬迁证据，两个书库均须保留原身份")
 	}
 	editPack(t, s, `DELETE FROM manga WHERE gid='ehv:2'`)
