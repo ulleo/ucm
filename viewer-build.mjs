@@ -15,7 +15,7 @@ const manifestFile = join(dir, manifestName)
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const tools = join(sdk ?? '', 'build-tools', '37.0.0')
 const windows = process.platform === 'win32'
-const notes = '手机和电视均可连接桌面 UCM、浏览书架、阅读已入库漫画，并保留各自的进度。'
+const notes = '手机和电视均可连接桌面 UCM、浏览书架、阅读已入库漫画。修复内存回收后 GIF 和动态 WebP 停播的问题。'
 const development = process.env.UCM_RELEASE_TAG === undefined
 
 function sourceDigest() {

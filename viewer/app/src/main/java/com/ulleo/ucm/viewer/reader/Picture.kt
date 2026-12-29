@@ -81,19 +81,23 @@ internal fun PageTile(tile: Tile, play: Boolean) {
     val movie = picture.movie
     val paint = remember { Paint(Paint.FILTER_BITMAP_FLAG) }
     var frame by remember(picture) { mutableIntStateOf(0) }
-    DisposableEffect(picture, play) {
-        if (movie != null && play) {
-            frame = 0
-            movie.callback = object : Drawable.Callback {
+    if (movie != null && play) {
+        // Drawable holds its callback weakly. Keep it for this visible tile.
+        val callback = remember(picture) {
+            object : Drawable.Callback {
                 override fun invalidateDrawable(who: Drawable) { frame++ }
                 override fun scheduleDrawable(who: Drawable, what: Runnable, time: Long) {}
                 override fun unscheduleDrawable(who: Drawable, what: Runnable) {}
             }
-            movie.start()
         }
-        onDispose {
-            movie?.callback = null
-            movie?.stop()
+        DisposableEffect(picture) {
+            frame = 0
+            movie.callback = callback
+            movie.start()
+            onDispose {
+                movie.callback = null
+                movie.stop()
+            }
         }
     }
     Canvas(Modifier.fillMaxSize()) {
