@@ -113,6 +113,34 @@ class WindowTest {
         }
     }
 
+    @Test fun visibleStripChaptersAreReadButResumeKeepsTheTopImageAndOffset() = runBlocking {
+        val history = History()
+        val state = ReaderState(this, Desktop(), prefs, entry, false, history::displayed)
+        try {
+            state.resume()
+            state.resize(IntSize(100, 400))
+            withTimeout(3000) {
+                while (state.scene == null) delay(10)
+                state.shown(state.scene!!)
+                delay(50)
+                state.beginGesture()
+                state.scroll(900f)
+                while (state.scene?.offset != 900 && state.problem == null) delay(10)
+                assertNull(state.problem)
+                state.shown(state.scene!!)
+            }
+            state.flush()
+            assertTrue(history.isRead(chapters[0]))
+            assertTrue(history.isRead(chapters[1]))
+            assertFalse(history.isRead(chapters[2]))
+            val plan = history.plan(Card("series", "四季", chapters, "seasons"))
+            assertEquals(chapters[0].bookId, plan.lastRead?.bookId)
+            assertEquals(entry.copy(imageId = "spring", offset = .9f), plan.resume)
+        } finally {
+            state.close()
+        }
+    }
+
     @Test fun continuousStripsMeetWithoutAGapAndOfferTheNormalChapterAtTheEnd() = runBlocking {
         val first = window.load(reader.start())
         val across = window.scroll(first, 900, tv = false)
@@ -128,6 +156,19 @@ class WindowTest {
         val regular = window.scroll(bottom, 320, tv = true)
         assertFalse(regular.strip)
         assertEquals(chapters[2], regular.pos.book.member)
+    }
+
+    @Test fun phoneScrollFromStripToOrdinaryChapterGoesToItsLastPage() = runBlocking {
+        val reader = Reader(Desktop(total = 3), entry.copy(member = chapters[1]))
+        val window = ReadingWindow(reader) {
+            Viewport(100, 400, if (it.book.member == chapters[0]) Layout.Whole else Layout.Strip)
+        }
+        val start = window.load(reader.start())
+        val prior = window.scroll(start, -80, tv = false)
+        assertEquals(chapters[0], prior.pos.book.member)
+        assertEquals(3, prior.pos.page)
+        assertFalse(prior.strip)
+        assertEquals(1, reader.chapter(chapters[0]).page)
     }
 
     @Test fun stripCanResumeReverseAndRejectAnOffsetFromADifferentImage() = runBlocking {

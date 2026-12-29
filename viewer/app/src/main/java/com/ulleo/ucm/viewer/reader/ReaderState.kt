@@ -180,14 +180,27 @@ internal class ReaderState(
     fun shown(drawn: Scene) {
         if (drawn !== scene || !foreground || drawn === lastDrawn || problem != null) return
         val previous = lastDrawn
-        val last = previous?.progress
+        val last = previous?.anchor
         lastDrawn = drawn
-        if (last != drawn.progress) {
+        // In a strip, every visible chapter has been read. Save the top
+        // chapter last so returning to this viewport restores the exact seam.
+        var added = false
+        if (drawn.acrossChapters) {
+            for (tile in drawn.tiles.distinctBy { it.slice.pos.book }) {
+                val chapter = tile.slice.pos
+                if (chapter.book == drawn.pos.book || previous?.tiles?.any { it.slice.pos.book == chapter.book } == true) continue
+                val mark = drawn.view.progress(chapter, 0, tile.picture.imageId)
+                val bottom = tile.slice.top + drawn.view.imageHeight(chapter)
+                onProgress(mark.copy(finished = mark.finished && bottom <= drawn.view.height))
+                added = true
+            }
+        }
+        if (last != drawn.anchor || added) {
             // Persist page changes immediately. Coalesce motion within a strip
             // instead of rewriting device preferences on every display frame.
-            pendingPosition = drawn.progress
-            if (last?.registration != drawn.progress.registration || last.page != drawn.progress.page ||
-                last.finished != drawn.progress.finished) flush()
+            pendingPosition = drawn.anchor
+            if (added || last?.registration != drawn.anchor.registration || last.page != drawn.anchor.page ||
+                last.finished != drawn.anchor.finished) flush()
             else if (savePosition?.isActive != true) savePosition = scope.launch { delay(180); flush() }
         }
         if (ahead?.isActive == true && drawn.samePictures(previous)) return
