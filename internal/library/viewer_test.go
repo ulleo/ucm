@@ -664,3 +664,14 @@ func TestViewerPrefetchedBookStillRequiresAdmissionOnFirstDisplay(t *testing.T) 
 	ask(t, v, "check", check(next), "")
 	library.WithViewerPackingPressure(t, s, func() { ask(t, v, "check", check(next), "") })
 }
+
+func TestViewerReadOnlyCatalogWithoutRegistrationColumn(t *testing.T) {
+	s := openBrowsingSample(t, `
+ ALTER TABLE manga DROP COLUMN packed_path;
+ INSERT INTO manga(gid,title,status,updated_at) VALUES ('ehv:1','春','organized',CURRENT_TIMESTAMP);`)
+	v := viewerAt(t, s, t.TempDir())
+	got := ask(t, v, "catalog", body{}, "")
+	if !got.Library.ReadOnly || len(got.Cards) != 1 || got.Cards[0].Members[0].Readable {
+		t.Fatal(got)
+	}
+}
