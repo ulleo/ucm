@@ -130,6 +130,9 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		result["computerName"] = s.options.ComputerName
 		result["library"] = library.ViewerLibrary{}
 		if code == "ok" && s.viewer != nil {
+			if s.options.LoginLaunch {
+				s.viewer.ResumeForLogin()
+			}
 			result["library"] = s.viewer.Library()
 		}
 		result["updateAvailable"] = s.apk != nil

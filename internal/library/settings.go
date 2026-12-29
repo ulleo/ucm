@@ -37,6 +37,17 @@ func (s *Service) NetworkSettings() Network {
 }
 
 func (s *Service) Resume() (*Page, error) {
+	s.resumeMu.Lock()
+	defer s.resumeMu.Unlock()
+	if s.resumedForViewer {
+		// Reuse the active library without invalidating open reading sessions.
+		s.resumedForViewer = false
+		return s.List(1)
+	}
+	return s.resume()
+}
+
+func (s *Service) resume() (*Page, error) {
 	if err := s.lockWrite(); err != nil {
 		// A reloaded WebView can reattach to this worker without reopening
 		// the database, rewriting settings, or resetting task progress.

@@ -15,12 +15,13 @@ func loginLaunch(args []string) bool {
 }
 
 type desktopTray struct {
-	app      *application.App
-	window   *application.WebviewWindow
-	viewer   *remote.Service
-	quitting atomic.Bool
-	icon     *application.SystemTray
-	menu     *application.Menu
+	app           *application.App
+	window        *application.WebviewWindow
+	viewer        *remote.Service
+	quitting      atomic.Bool
+	icon          *application.SystemTray
+	menu          *application.Menu
+	pendingWindow bool // only accessed on the UI thread
 }
 
 func (t *desktopTray) open() {
@@ -29,6 +30,10 @@ func (t *desktopTray) open() {
 			return
 		}
 		showInDock()
+		if t.pendingWindow {
+			t.pendingWindow = false
+			t.window.SetURL("/")
+		}
 		t.app.Show()
 		if t.window.IsMinimised() {
 			t.window.UnMinimise()
