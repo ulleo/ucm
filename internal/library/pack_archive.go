@@ -181,7 +181,7 @@ func (j *packJob) verifyOutput(db sqliteReader) error {
 	if j.local != nil {
 		hash, digest, err = local.Fingerprints(z)
 	} else {
-		digest, err = cbz.PayloadFingerprint(z)
+		digest, err = cbz.EhViewerFingerprint(z)
 	}
 	f.Close()
 	if err != nil {
@@ -215,7 +215,11 @@ func (j *packJob) verifyOutput(db sqliteReader) error {
 		return err
 	}
 	defer f.Close()
-	previous, err = cbz.PayloadFingerprint(z)
+	if j.local != nil {
+		previous, err = cbz.PayloadFingerprint(z)
+	} else {
+		previous, err = cbz.EhViewerFingerprint(z)
+	}
 	if err != nil {
 		return err
 	}

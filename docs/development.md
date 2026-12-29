@@ -198,7 +198,7 @@
 ### 校验能证明什么
 
 - [`VerifyMetadata`](../internal/cbz/verify.go) 检查登记路径、ZIP 结构、唯一的根级 `ComicInfo.xml` 和至少一个其他普通文件。描述与工作库生成结果逐字节比较。批量打包跳过已入库作品前通过 [`verifyForPacking`](../internal/library/archive_check.go) 额外核对 CRC 和已登记的内容指纹。旧 EhViewer 包允许尚未登记指纹。
-- [内容指纹](../internal/cbz/payload.go) 依据普通文件名、内容和顺序计算，忽略目录条目、根级 `ComicInfo.xml`、压缩方式和时间戳。其他 XML 按附件处理。[完整扫描核验](../internal/library/archive_check.go) 发现指纹与上次记录不同时，保护存疑路径。已入库状态、CRC 和包内指纹都不能单独证明原件已收齐或图片可解码。
+- [内容指纹](../internal/cbz/payload.go) 依据普通文件名、内容和顺序计算，忽略目录条目、根级 `ComicInfo.xml`、压缩方式和时间戳。其他 XML 按附件处理。日常打包用 `EhViewerFingerprint` 核验所有普通文件，允许在仅有附件的旧包上补齐图片，原件只剩附件时仍保留旧包中的图片。[完整扫描核验](../internal/library/archive_check.go) 发现指纹与上次记录不同时，保护存疑路径。已入库状态、CRC 和包内指纹都不能单独证明原件已收齐或图片可解码。
 - [`SetOrigin` 和 `CheckOrigin`](../internal/cbz/origin.go)用 ZIP 注释 `ucm:webp:1:` 保存原件指纹及校验和。校验和覆盖原件指纹、成品指纹和描述，工作库登记前两者的组合摘要，元数据另核对。更新描述时重新计算注释。旧包没有这项注释时沿用原校验。校验和不提供数字签名，空库无法识别连同校验和一起重新生成的伪造包。
 - [目标书库盘点](../internal/library/target_inventory.go) 先查路径和 GID 冲突，再逐包核验。[新建记录](../internal/library/target_description.go) 要求规范的目录层级、`ComicInfo.xml` 中唯一的 `ehv:数字` 或 `local:UUID` 编号，以及可还原的路径和描述。EhViewer 包调用 `PayloadFingerprint`，额外要求至少一个文件具有受支持的图片扩展名。[本地包](../internal/local/archive.go)除描述外只允许根级图片，检查重名和页序。核验通过才登记为已入库。
 - [目标复扫](../internal/library/target_scan.go) 确认缺包时保留路径并让已入库作品待重打。目录不可访问时单列未核验。自动跟随分组移动要求同库完整盘点、旧位置已空、内容指纹一致、分组以下的相对路径不变，且没有多系列或待重打的分组冲突。
