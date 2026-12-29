@@ -55,6 +55,11 @@ func scanTarget(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) 
 	if err != nil {
 		return tasks.Result{}, fmt.Errorf("目标书库扫描提交失败，已回滚：%w", err)
 	}
+	if v := p.viewer; v != nil && len(inv.gaps) == 0 {
+		if err := v.committedScan(lib.Root(), rootInfo, inv); err != nil {
+			result.Warnings = append(result.Warnings, "未能保存远程阅读清理记录，已保留设备历史，请稍后重扫。")
+		}
+	}
 	return result, nil
 }
 

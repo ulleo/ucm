@@ -1,0 +1,148 @@
+package pagecodec
+
+import (
+	"bufio"
+	"bytes"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"io"
+
+	"golang.org/x/image/bmp"
+	"golang.org/x/image/tiff"
+	"golang.org/x/image/webp"
+)
+
+// ViewerPage describes display-space pixels. ZIP header reads do not decode
+// full pages or animations. An unknown dimension keeps its place in the book.
+type ViewerPage struct {
+	Width       int `json:"width"`
+	Height      int `json:"height"`
+	Parts       int `json:"parts"`
+	orientation int
+	ext         string
+	animated    bool
+}
+
+func ViewerDimensions(src io.Reader) (page ViewerPage) {
+	page.Parts = 1
+	defer func() {
+		if recover() != nil {
+			page = ViewerPage{Parts: 1}
+		}
+	}()
+	r := bufio.NewReader(io.LimitReader(src, 256<<10))
+	head, _ := r.Peek(32)
+	page.ext = Extension(head)
+	header := readHeader[page.ext]
+	var prefix bytes.Buffer
+	var input io.Reader = r
+	switch page.ext {
+	case ".webp":
+		header = webp.DecodeConfig
+		page.animated = len(head) >= 30 && string(head[12:16]) == "VP8X" && head[20]&2 != 0
+	case ".gif":
+		page.animated = true
+	case ".jpg", ".tiff":
+		input = io.TeeReader(r, &prefix)
+	case ".png", ".bmp":
+	default:
+		return page
+	}
+	cfg, err := header(input)
+	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > previewPixels/cfg.Height {
+		return page
+	}
+	var m metadata
+	if page.ext == ".jpg" {
+		_ = m.jpeg(prefix.Bytes())
+	}
+	if page.ext == ".tiff" {
+		_ = m.tiff(prefix.Bytes(), true)
+	}
+	page.orientation = m.orientation
+	page.Width, page.Height = cfg.Width, cfg.Height
+	if m.orientation >= 5 {
+		page.Width, page.Height = page.Height, page.Width
+	}
+	if !page.animated {
+		rows := max(1, min(4096, (4<<20)/page.Width))
+		page.Parts = (page.Height + rows - 1) / rows
+	}
+	return page
+}
+
+// Part never converts animated content to a still image. Validate the frame
+// budget before passing the original bytes and their exact playback controls.
+func (p ViewerPage) Part(data []byte, part int) (out *Display) {
+	if p.Width <= 0 || part < 0 || part >= p.Parts || p != ViewerDimensions(bytes.NewReader(data)) {
+		return nil
+	}
+	defer func() {
+		if recover() != nil {
+			out = nil
+		}
+	}()
+	if p.animated {
+		switch p.ext {
+		case ".gif":
+			n, pixels, err := gifFrames(data, nil)
+			if err != nil || !withinGIFPlaybackBudget(p.Width, p.Height, n, pixels) {
+				return nil
+			}
+			return &Display{Data: data, Type: "image/gif"}
+		case ".webp":
+			if _, ok := webpFrames(data, image.Rect(0, 0, p.Width, p.Height)); !ok {
+				return nil
+			}
+			return &Display{Data: data, Type: "image/webp"}
+		}
+	}
+	var src image.Image
+	var err error
+	r := bytes.NewReader(data)
+	switch p.ext {
+	case ".jpg":
+		if p.orientation <= 1 && p.Parts == 1 {
+			return &Display{Data: data, Type: "image/jpeg"}
+		}
+		src, err = jpeg.Decode(r)
+	case ".png":
+		if p.Parts == 1 {
+			return &Display{Data: data, Type: "image/png"}
+		}
+		src, err = png.Decode(r)
+	case ".webp":
+		if p.Parts == 1 {
+			return &Display{Data: data, Type: "image/webp"}
+		}
+		src, err = decodeWebP(r)
+	case ".bmp":
+		src, err = bmp.Decode(r)
+	case ".tiff":
+		src, err = tiff.Decode(r)
+	default:
+		return nil
+	}
+	if err != nil {
+		return nil
+	}
+	if p.orientation >= 2 {
+		src = (&metadata{orientation: p.orientation}).image(src)
+	}
+	rect := image.Rect(0, p.Height*part/p.Parts, p.Width, p.Height*(part+1)/p.Parts)
+	if !rect.In(src.Bounds()) {
+		return nil
+	}
+	section, ok := src.(interface {
+		SubImage(image.Rectangle) image.Image
+	})
+	if !ok {
+		return nil
+	}
+	var buf bytes.Buffer
+	if png.Encode(&buf, section.SubImage(rect)) != nil || buf.Len() > PreviewBytes {
+		return nil
+	}
+	return &Display{Data: buf.Bytes(), Type: "image/png"}
+}

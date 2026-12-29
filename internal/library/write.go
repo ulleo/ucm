@@ -91,6 +91,7 @@ func (s *Service) openWorking() (*sql.DB, Paths, error) {
 		return nil, p, errors.New("工作库文件已替换，请重新打开。")
 	}
 	protected := s.snapshot(p)
+	p.viewer = s.viewer.Load()
 	p.protected = &protected
 	db, err := openWritable(p.Database)
 	return db, p, err

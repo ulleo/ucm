@@ -41,8 +41,10 @@ type Manga struct {
 }
 
 type Service struct {
-	removal *removalPlan
-	trash   func(string) (string, error)
+	viewer           atomic.Pointer[Viewer]
+	viewerGeneration uint64
+	removal          *removalPlan
+	trash            func(string) (string, error)
 	sourceHistory
 	activity     *activityLog
 	restoredTask string
@@ -89,11 +91,21 @@ func (s *Service) Open() (*Page, error) {
 		if err := s.rememberLibrary(s.path); err != nil {
 			return nil, err
 		}
+		if v := s.viewer.Load(); v != nil {
+			if err := s.rememberLibrary(path); err != nil {
+				return nil, err
+			}
+			v.protect(s.current)
+			if err := v.CheckDirectory(); err != nil {
+				return nil, err
+			}
+		}
 		s.tasks.Restore(tasks.Progress{})
 		s.preview.Store(nil)
 		s.webp.Store(nil)
 		s.restoredTask = ""
 		s.path = path
+		s.viewerGeneration++
 		if s.activity.directory() != "" {
 			if err := s.rememberLibrary(path); err != nil {
 				s.activity.disable()
