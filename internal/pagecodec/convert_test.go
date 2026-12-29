@@ -31,6 +31,9 @@ func TestAlreadyWebP(t *testing.T) {
 	if !bytes.Equal(src, convertedWebP(t, src)) {
 		t.Fatal("已有 WebP 被改写")
 	}
+	if out, err := pagecodec.Convert(src[:len(src)-1]); err == nil || out.Data != nil {
+		t.Fatal("放行了字节数不足的 WebP")
+	}
 }
 
 func TestActualImageExtension(t *testing.T) {
@@ -161,6 +164,15 @@ func TestFallbackKeepsEveryByte(t *testing.T) {
 			t.Fatal(err)
 		}
 		keep(t, in.Bytes(), ".png")
+		// A size or color limit must not hide a missing IEND or bad IDAT CRC.
+		data := in.Bytes()
+		if out, err := pagecodec.Convert(data[:len(data)-12]); err == nil || out.Data != nil {
+			t.Errorf("放行了缺少结尾的 %T %v", src, src.Bounds())
+		}
+		data[len(data)-13] ^= 1
+		if out, err := pagecodec.Convert(data); err == nil || out.Data != nil {
+			t.Errorf("放行了校验失败的 %T %v", src, src.Bounds())
+		}
 	}
 	keep(t, []byte("RIFFabcdWAVE"), "")
 }

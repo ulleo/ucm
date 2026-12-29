@@ -18,6 +18,7 @@ import (
 
 	"github.com/ulleo/ucm/internal/library"
 	"github.com/ulleo/ucm/internal/local"
+	"github.com/ulleo/ucm/internal/pagecodec"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/basicfont"
 	"golang.org/x/image/math/fixed"
@@ -383,5 +384,24 @@ func TestWebPStreamsOversizedPageAndKeepsItsActualFormat(t *testing.T) {
 	}
 	if !bytes.Equal(digest(io.NewSectionReader(f, 0, size)), digest(reader)) {
 		t.Fatal("原图字节变化")
+	}
+}
+
+func TestWebPRejectsTruncatedOversizedPNG(t *testing.T) {
+	// A real IHDR followed by a 64 MiB IDAT that ends before its declared size.
+	prefix := []byte(coverPNG(t, 1, 1))[:41]
+	binary.BigEndian.PutUint32(prefix[33:], pagecodec.MaxBytes)
+	dir := t.TempDir()
+	name := filepath.Join(dir, "long.jpg")
+	if err := os.WriteFile(name, prefix, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(name, pagecodec.MaxBytes+1); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := packSetup(t)
+	editPack(t, s, "UPDATE manga SET source_path=?", dir)
+	if _, err := s.Pack("ehv:42"); err == nil || !strings.Contains(err.Error(), "long.jpg") || !strings.Contains(err.Error(), "PNG") {
+		t.Fatal("未拦截超限且截断的 PNG", err)
 	}
 }

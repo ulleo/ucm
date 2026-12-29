@@ -578,12 +578,18 @@ func TestWebPBatchStopsWhenWorkingCopyReplacedDuringEncoding(t *testing.T) {
 	}
 }
 
-func TestWebPConversionOnlyRenumbersExistingWebPAndKeepsAttachments(t *testing.T) {
-	s, p := webPBooks(t, "春")
+func webPPicture(t *testing.T) []byte {
+	t.Helper()
 	picture, err := base64.StdEncoding.DecodeString("UklGRiIAAABXRUJQVlA4IBYAAAAwAQCdASoBAAEADsD+JaQAA3AAAAAA")
 	if err != nil {
 		t.Fatal(err)
 	}
+	return picture
+}
+
+func TestWebPConversionOnlyRenumbersExistingWebPAndKeepsAttachments(t *testing.T) {
+	s, p := webPBooks(t, "春")
+	picture := webPPicture(t)
 	if err := os.WriteFile(filepath.Join(p.Download, "1-春", "page.png"), picture, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -602,6 +608,37 @@ func TestWebPConversionOnlyRenumbersExistingWebPAndKeepsAttachments(t *testing.T
 	}
 }
 
+func TestWebPRejectsTruncatedOriginalBeforeCopyOrSkip(t *testing.T) {
+	s, p := webPBooks(t, "春")
+	dir := filepath.Join(p.Download, "1-春")
+	src := filepath.Join(dir, "page.png")
+	picture := webPPicture(t)
+	if err := os.WriteFile(src, picture[:len(picture)-1], 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"page.png", "0001.webp"} {
+		if name != "page.png" {
+			if err := os.Rename(src, filepath.Join(dir, name)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.Pack("ehv:1"); err != nil {
+			t.Fatal(err)
+		}
+		_, inv := webPInventory(t, s)
+		if item := inv.Items[0]; item.Status != "error" || !strings.Contains(item.Problem, name) {
+			t.Errorf("截断的 WebP 未标记为异常：%+v", item)
+		}
+	}
+	p.DisableWebP = false
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pack("ehv:1"); err == nil || !strings.Contains(err.Error(), "0001.webp") {
+		t.Fatal("日常打包未拦截截断的 WebP", err)
+	}
+}
+
 func TestWebPConversionRejectsDamagedPages(t *testing.T) {
 	// Four-frame APNG from the codec composition test. Damage the last frame
 	// inside a ZIP whose own CRC and registered payload will still be valid.
@@ -612,7 +649,9 @@ func TestWebPConversionRejectsDamagedPages(t *testing.T) {
 	apng[bytes.LastIndex(apng, []byte("fdAT"))+9] ^= 1
 	png := []byte(coverPNG(t, 4, 3))
 	png[bytes.Index(png, []byte("IDAT"))+4] ^= 1
-	for name, data := range map[string][]byte{"PNG": png, "APNG": apng, "empty": nil} {
+	long := []byte(coverPNG(t, 1, 16384))
+	long[len(long)-13] ^= 1
+	for name, data := range map[string][]byte{"PNG": png, "APNG": apng, "oversizedPNG": long, "empty": nil} {
 		t.Run(name, func(t *testing.T) {
 			s, p := webPBooks(t, "春", "夏")
 			_, inv := webPInventory(t, s)

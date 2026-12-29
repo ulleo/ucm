@@ -20,6 +20,81 @@ func corruptPNG(err error) bool {
 	return errors.Is(err, errInvalidPNG) || errors.As(err, new(png.FormatError)) || errors.Is(err, zlib.ErrChecksum)
 }
 
+// CopyPNG checks chunk boundaries and CRCs through IEND without allocating
+// a frame or buffering a full chunk. Preserve any bytes following the image.
+func CopyPNG(dst io.Writer, src io.Reader) (int64, error) {
+	r := io.TeeReader(src, dst)
+	read := func(p []byte) error {
+		_, err := io.ReadFull(r, p)
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return errInvalidPNG
+		}
+		return err
+	}
+	var header [8]byte
+	if err := read(header[:]); err != nil {
+		return 0, err
+	}
+	if Extension(header[:]) != ".png" {
+		return 0, errInvalidPNG
+	}
+	total := int64(len(header))
+	buf := make([]byte, 32<<10)
+	var idat, awaitingData bool
+	var declared, frames uint32
+	for {
+		if err := read(header[:]); err != nil {
+			return 0, err
+		}
+		n := int64(binary.BigEndian.Uint32(header[:]))
+		if total == 8 && (string(header[4:]) != "IHDR" || n != 13) {
+			return 0, errInvalidPNG
+		}
+		crc := crc32.ChecksumIEEE(header[4:])
+		for left := n; left > 0; {
+			p := buf[:min(left, int64(len(buf)))]
+			if err := read(p); err != nil {
+				return 0, err
+			}
+			crc = crc32.Update(crc, crc32.IEEETable, p)
+			left -= int64(len(p))
+		}
+		if err := read(header[:4]); err != nil {
+			return 0, err
+		}
+		if crc != binary.BigEndian.Uint32(header[:]) {
+			return 0, errInvalidPNG
+		}
+		total += 12 + n
+		switch string(header[4:]) {
+		case "acTL":
+			if n == 8 {
+				declared = binary.BigEndian.Uint32(buf)
+			}
+		case "fcTL":
+			if awaitingData {
+				return 0, errInvalidPNG
+			}
+			frames++
+			awaitingData = true
+		case "IDAT":
+			if n > 0 {
+				idat, awaitingData = true, false
+			}
+		case "fdAT":
+			if n > 4 {
+				awaitingData = false
+			}
+		case "IEND":
+			if n != 0 || !idat || awaitingData || frames != declared {
+				return 0, errInvalidPNG
+			}
+			tail, err := io.Copy(dst, src)
+			return total + tail, err
+		}
+	}
+}
+
 type pngFrame struct {
 	area    image.Rectangle
 	delay   int

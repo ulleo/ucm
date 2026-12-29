@@ -30,7 +30,11 @@ func inspectWebP(z *zip.Reader, b cbz.Book) (webPInspection, error) {
 			if _, err := io.ReadFull(src, head[:min(entry.UncompressedSize64, 12)]); err != nil {
 				return err
 			}
-			ready = ready && entry.Name == fmt.Sprintf("%04d.webp", number) && pagecodec.Extension(head[:]) == ".webp"
+			ext, err := pagecodec.CheckedExtension(head[:], entry.UncompressedSize64)
+			if err != nil {
+				return err
+			}
+			ready = ready && entry.Name == fmt.Sprintf("%04d.webp", number) && ext == ".webp"
 		}
 		_, err := io.Copy(io.Discard, src)
 		return err
