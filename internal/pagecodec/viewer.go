@@ -131,6 +131,16 @@ func (p ViewerPage) Part(data []byte, part int) (out *Display) {
 			return &Display{Data: data, Type: "image/webp"}
 		}
 	}
+	// Map the display interval back to source coordinates before any
+	// orientation conversion so rotation never needs a second full canvas.
+	start, end := p.Height*part/p.Parts, p.Height*(part+1)/p.Parts
+	if p.orientation == 3 || p.orientation == 4 || p.orientation == 7 || p.orientation == 8 {
+		start, end = p.Height-end, p.Height-start
+	}
+	rect := image.Rect(0, start, p.Width, end)
+	if p.orientation >= 5 {
+		rect = image.Rect(start, 0, end, p.Width)
+	}
 	var src image.Image
 	var err error
 	r := bytes.NewReader(data)
@@ -144,7 +154,7 @@ func (p ViewerPage) Part(data []byte, part int) (out *Display) {
 		if p.orientation <= 1 && p.Parts == 1 {
 			return &Display{Data: data, Type: "image/png"}
 		}
-		src, err = png.Decode(r)
+		src, err = viewerPNGSection(data, rect)
 	case ".webp":
 		if p.Parts == 1 {
 			return &Display{Data: data, Type: "image/webp"}
@@ -160,10 +170,6 @@ func (p ViewerPage) Part(data []byte, part int) (out *Display) {
 	if err != nil {
 		return nil
 	}
-	if p.orientation >= 2 {
-		src = (&metadata{orientation: p.orientation}).image(src)
-	}
-	rect := image.Rect(0, p.Height*part/p.Parts, p.Width, p.Height*(part+1)/p.Parts)
 	if !rect.In(src.Bounds()) {
 		return nil
 	}
@@ -173,8 +179,12 @@ func (p ViewerPage) Part(data []byte, part int) (out *Display) {
 	if !ok {
 		return nil
 	}
+	src = section.SubImage(rect)
+	if p.orientation >= 2 {
+		src = (&metadata{orientation: p.orientation}).image(src)
+	}
 	var buf bytes.Buffer
-	if png.Encode(&buf, section.SubImage(rect)) != nil || buf.Len() > PreviewBytes {
+	if png.Encode(&buf, src) != nil || buf.Len() > PreviewBytes {
 		return nil
 	}
 	return &Display{Data: buf.Bytes(), Type: "image/png"}

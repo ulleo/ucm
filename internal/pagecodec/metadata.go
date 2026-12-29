@@ -164,6 +164,8 @@ func (m *metadata) image(src image.Image) *image.NRGBA {
 		rect = image.Rect(0, 0, h, w)
 	}
 	dst := image.NewNRGBA(rect)
+	origin := src.Bounds().Min
+	pixels, _ := src.(*image.NRGBA)
 	for y := range h {
 		for x := range w {
 			dx, dy := x, y
@@ -183,7 +185,11 @@ func (m *metadata) image(src image.Image) *image.NRGBA {
 			case 8:
 				dx, dy = y, w-1-x
 			}
-			dst.SetNRGBA(dx, dy, color.NRGBAModel.Convert(src.At(x, y)).(color.NRGBA))
+			if pixels != nil {
+				dst.SetNRGBA(dx, dy, pixels.NRGBAAt(origin.X+x, origin.Y+y))
+			} else {
+				dst.SetNRGBA(dx, dy, color.NRGBAModel.Convert(src.At(origin.X+x, origin.Y+y)).(color.NRGBA))
+			}
 		}
 	}
 	return dst
