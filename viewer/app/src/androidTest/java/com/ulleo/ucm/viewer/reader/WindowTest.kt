@@ -72,6 +72,26 @@ class WindowTest {
         }
     }
 
+    @Test fun unavailableNextChapterPrefetchLeavesTheCurrentPageReadable() = runBlocking {
+        val desktop = Desktop(rejectPrefetch = true)
+        val state = ReaderState(this, desktop, prefs, entry, false) {}
+        try {
+            state.resume()
+            state.resize(IntSize(100, 1000))
+            withTimeout(3000) {
+                while (state.scene == null) delay(10)
+                state.shown(state.scene!!)
+                desktop.ready.complete(Unit)
+                desktop.prepared.await()
+                yield()
+            }
+            assertNull(state.problem)
+            assertEquals(chapters.first(), state.scene!!.pos.book.member)
+        } finally {
+            state.close()
+        }
+    }
+
     @Test fun aDragKeepsItsImagePositionWhenTheWidthChangesDuringAuthorization() = runBlocking {
         val desktop = Desktop()
         val state = ReaderState(this, desktop, prefs, entry.copy(imageId = "spring", offset = .2f), false) {}
@@ -122,7 +142,7 @@ class WindowTest {
         assertEquals(600, window.scroll(next, -320, tv = true).offset)
     }
 
-    private inner class Desktop(private val total: Int = 1) : ViewerRemote {
+    private inner class Desktop(private val total: Int = 1, private val rejectPrefetch: Boolean = false) : ViewerRemote {
         var opens = 0
         var pages = 0
         val ready = CompletableDeferred<Unit>()
@@ -153,6 +173,7 @@ class WindowTest {
             if (request.getBoolean("prefetch")) {
                 ready.await()
                 prepared.complete(Unit)
+                if (rejectPrefetch) throw ViewerFailure("unavailable", "下一章未入库")
             }
             val id = request.getString("session")
             val bitmap = Bitmap.createBitmap(100, if (id == "fall") 100 else 500, Bitmap.Config.ARGB_8888)

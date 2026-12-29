@@ -126,6 +126,19 @@ class ReaderTest {
         assertEquals(listOf(2), view.slices(page, -2490).map { it.part })
     }
 
+    @Test fun automaticTurnRechecksPreparedChapterAndSkipsOnlyWhenUnavailable() = runBlocking {
+        val desktop = Desktop()
+        val reader = Reader(desktop, ReadingStart("seasons", first, 4))
+        val end = reader.start()
+        val prepared = reader.turn(end, 1, prefetch = true)!!
+        reader.prefetch(prepared, 0)
+        desktop.problem = "busy"
+        assertEquals("busy", runCatching { reader.turn(end, 1) }.code())
+        desktop.problem = "unavailable"
+        assertEquals("unavailable", runCatching { reader.chapter(combined) }.code())
+        assertEquals(special, reader.turn(end, 1)!!.book.member)
+    }
+
     @Test fun nearChapterEndCanPrepareButCannotDisplayWithoutANewCheck() = runBlocking {
         val desktop = Desktop()
         val reader = Reader(desktop, ReadingStart("seasons", combined, 18))
@@ -133,10 +146,10 @@ class ReaderTest {
         val pending = reader.turn(last, 1, prefetch = true)!!
         reader.prefetch(pending, 0)
         desktop.problem = "offline"
-        val next = reader.turn(last, 1)!!
-        assertEquals("offline", runCatching { reader.page(next, 0) }.code())
+        assertEquals("offline", runCatching { reader.turn(last, 1) }.code())
         desktop.allowBinary = false
         desktop.problem = null
+        val next = reader.turn(last, 1)!!
         assertEquals("img-1", reader.page(next, 0).imageId)
         reader.close()
         assertTrue(desktop.sessions.isEmpty())
