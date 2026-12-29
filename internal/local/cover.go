@@ -25,7 +25,7 @@ func Cover(src Source, rec Record, limit int64) ([]byte, error) {
 // ArchiveCover reads a previously identified CBZ in stored page order.
 func ArchiveCover(z *zip.Reader, limit int64) ([]byte, error) {
 	for _, entry := range z.File {
-		if archiveImage(entry) {
+		if ArchiveImage(entry) {
 			return readPageEntry(entry, limit)
 		}
 	}

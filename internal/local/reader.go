@@ -49,14 +49,16 @@ func listPages(src Source, rec Record) (*Pages, error) {
 func ArchivePages(z *zip.Reader) *Pages {
 	p := &Pages{}
 	for _, entry := range z.File {
-		if archiveImage(entry) {
+		if ArchiveImage(entry) {
 			p.files = append(p.files, file{entry: entry})
 		}
 	}
 	return p
 }
 
-func archiveImage(entry *zip.File) bool {
+// ArchiveImage reports whether the CBZ entry is visible in the reader.
+// Hidden files and unsafe paths remain attachments during conversion.
+func ArchiveImage(entry *zip.File) bool {
 	name := archiveName(entry)
 	return cbz.ImageName(name) && !strings.ContainsAny(name, ":\x00")
 }

@@ -23,14 +23,14 @@ type webPInspection struct {
 func inspectWebP(z *zip.Reader, b cbz.Book) (webPInspection, error) {
 	number := 0
 	ready := true
-	info, err := readWebPArchive(z, b, func(name string, size uint64, src io.Reader) error {
-		if cbz.ImageName(name) {
+	info, err := readWebPArchive(z, b, func(entry *zip.File, page bool, src io.Reader) error {
+		if page {
 			number++
 			var head [12]byte
-			if _, err := io.ReadFull(src, head[:min(size, 12)]); err != nil {
+			if _, err := io.ReadFull(src, head[:min(entry.UncompressedSize64, 12)]); err != nil {
 				return err
 			}
-			ready = ready && name == fmt.Sprintf("%04d.webp", number) && pagecodec.Extension(head[:]) == ".webp"
+			ready = ready && entry.Name == fmt.Sprintf("%04d.webp", number) && pagecodec.Extension(head[:]) == ".webp"
 		}
 		_, err := io.Copy(io.Discard, src)
 		return err
@@ -39,7 +39,7 @@ func inspectWebP(z *zip.Reader, b cbz.Book) (webPInspection, error) {
 	return info, err
 }
 
-func readWebPArchive(z *zip.Reader, b cbz.Book, consume local.PageWriter) (webPInspection, error) {
+func readWebPArchive(z *zip.Reader, b cbz.Book, consume func(*zip.File, bool, io.Reader) error) (webPInspection, error) {
 	var info webPInspection
 	var files, images cbz.Payload
 	isLocal := strings.HasPrefix(b.GID, "local:")
@@ -53,7 +53,8 @@ func readWebPArchive(z *zip.Reader, b cbz.Book, consume local.PageWriter) (webPI
 		if !entry.Mode().IsRegular() {
 			return info, errors.New("CBZ 包含非普通文件条目")
 		}
-		if cbz.ImageName(name) {
+		page := local.ArchiveImage(entry)
+		if page {
 			hasImage = true
 		} else {
 			key := strings.ToLower(name)
@@ -67,7 +68,7 @@ func readWebPArchive(z *zip.Reader, b cbz.Book, consume local.PageWriter) (webPI
 			if isLocal {
 				src = io.TeeReader(src, images.Entry(""))
 			}
-			return consume(name, entry.UncompressedSize64, src)
+			return consume(entry, page, src)
 		}); err != nil {
 			return info, err
 		}
@@ -123,9 +124,8 @@ func (j *packJob) convertWebP(z *zip.Reader, expectedPayload string) (bool, erro
 			}
 		}
 	}
-	j.webp = true
-	info, err := readWebPArchive(z, j.book, func(name string, size uint64, src io.Reader) error {
-		return j.writePage(out, name, size, src)
+	info, err := readWebPArchive(z, j.book, func(entry *zip.File, page bool, src io.Reader) error {
+		return j.writeFile(out, entry.Name, entry.UncompressedSize64, src, page)
 	})
 	if err != nil {
 		return false, err
