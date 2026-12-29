@@ -78,7 +78,10 @@ func (d *ViewerSettings) open() (*os.Root, error) {
 		return nil, err
 	}
 	for _, part := range strings.Split(rel, string(os.PathSeparator)) {
-		if err := root.Mkdir(part, 0700); err != nil {
+		// Resume may have created the profile for diagnostics after startup.
+		// Accept only an intermediate directory, subject to the same checks below.
+		base := filepath.Join(d.base, part)
+		if err := root.Mkdir(part, 0700); err != nil && (base == d.dir || !os.IsExist(err)) {
 			root.Close()
 			return nil, err
 		}
@@ -88,7 +91,6 @@ func (d *ViewerSettings) open() (*os.Root, error) {
 			return nil, err
 		}
 		root = child
-		base := filepath.Join(d.base, part)
 		info, err := root.Stat(".")
 		if err != nil || !sameDirectory(root, base) || d.CheckDirectory() != nil {
 			root.Close()
