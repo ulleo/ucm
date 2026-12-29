@@ -72,7 +72,7 @@ func (s *Service) validatePaths(p Paths) error {
 			return err
 		}
 		defer db.Close()
-		if _, err := s.protectSources(db, s.outputs(p)...); err != nil {
+		if _, err := s.protectSources(db, s.identity == nil, s.outputs(p)...); err != nil {
 			return err
 		}
 	}

@@ -217,7 +217,7 @@ func (s *Service) protectPaths(outputs, sources []string) error {
 	return nil
 }
 
-func (s *Service) rememberLibrary(path string) error {
+func (s *Service) rememberLibrary(path string, browsing bool) error {
 	if path == "" {
 		return nil
 	}
@@ -229,11 +229,11 @@ func (s *Service) rememberLibrary(path string) error {
 		return err
 	}
 	defer db.Close()
-	_, err = s.protectSources(db)
+	_, err = s.protectSources(db, browsing)
 	return err
 }
 
-func (s *Service) protectSources(db *sql.DB, outputs ...string) (hasLocal bool, err error) {
+func (s *Service) protectSources(db *sql.DB, browsing bool, outputs ...string) (hasLocal bool, err error) {
 	// A local root can be empty or disabled. A catalog opened without its
 	// desktop profile still protects the whole root, including unscanned books.
 	var hasConfig bool
@@ -249,6 +249,17 @@ func (s *Service) protectSources(db *sql.DB, outputs ...string) (hasLocal bool, 
 		hasLocal = len(roots) > 0
 		for _, src := range roots {
 			sources = append(sources, src.Root)
+		}
+	}
+	// Some list-only copies omit the source column. Still protect config
+	// roots and fail on any schema or query error, including on import.
+	if browsing {
+		var hasSource bool
+		if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_xinfo('manga') WHERE lower(name)='source_path')").Scan(&hasSource); err != nil {
+			return false, err
+		}
+		if !hasSource {
+			return hasLocal, s.protectPaths(outputs, sources)
 		}
 	}
 	if err := visitSources(db, func(source string) {

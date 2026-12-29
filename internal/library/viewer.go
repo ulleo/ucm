@@ -70,7 +70,7 @@ func NewViewer(books *Service, stateDir string) (*Viewer, error) {
 	if err := v.checkDatabase(books.path); err != nil {
 		return nil, err
 	}
-	if err := books.rememberLibrary(books.path); err != nil {
+	if err := books.rememberLibrary(books.path, books.identity == nil); err != nil {
 		return nil, err
 	}
 	v.protect(books.current)

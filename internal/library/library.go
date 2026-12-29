@@ -88,14 +88,15 @@ func (s *Service) Open() (*Page, error) {
 	defer s.unlockWrite()
 	page, err := readPage(path, 1)
 	if err == nil {
-		if err := s.rememberLibrary(s.path); err != nil {
+		if err := s.rememberLibrary(s.path, s.identity == nil); err != nil {
 			return nil, err
 		}
-		if v := s.viewer.Load(); v != nil {
+		v := s.viewer.Load()
+		if v != nil {
 			if err := v.checkDatabase(path); err != nil {
 				return nil, err
 			}
-			if err := s.rememberLibrary(path); err != nil {
+			if err := s.rememberLibrary(path, true); err != nil {
 				return nil, err
 			}
 			v.protect(s.current)
@@ -110,7 +111,7 @@ func (s *Service) Open() (*Page, error) {
 		s.path = path
 		s.viewerGeneration++
 		if s.activity.directory() != "" {
-			if err := s.rememberLibrary(path); err != nil {
+			if v == nil && s.rememberLibrary(path, true) != nil {
 				s.activity.disable()
 			} else {
 				s.prepareLog(s.current)

@@ -129,7 +129,7 @@ func (s *Service) checkWorking(p Paths) (os.FileInfo, error) {
 		return nil, err
 	}
 
-	hasLocal, err := s.protectSources(db, s.outputs(p)...)
+	hasLocal, err := s.protectSources(db, false, s.outputs(p)...)
 	if err != nil {
 		return nil, err
 	}
