@@ -65,19 +65,12 @@ func (l *webPLibrary) restore(path string, r *tasks.Result) (err error) {
 
 	// The backup supplies no authorization to replace a file. Only the exact
 	// before/after pair committed in this working copy can be restored.
-	key := webPBackupKey(old.book.GID, sum)
+	if old.registered == "" {
+		return errors.New("缺少转换后的 CBZ 登记，已停止还原。")
+	}
+	receipt := webPBackupReceipt{before: sum, after: old.checksum}
 	check := func(db sqliteReader) error {
-		var ok bool
-		err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM config c JOIN manga m ON m.gid=?
-          WHERE c.key=? AND c.updated_at=m.updated_at AND c.value=`+webPBackupValue+`)`,
-			old.book.GID, key, old.checksum, l.lib.Root(), old.file.rel).Scan(&ok)
-		if err != nil {
-			return err
-		}
-		if !ok || old.registered == "" {
-			return errors.New("备份、转换后的文件或工作库整理记录不匹配，已停止还原。")
-		}
-		return nil
+		return receipt.check(db, old.book.GID, l.lib.Root(), old.file.rel)
 	}
 	if err := check(l); err != nil {
 		return err

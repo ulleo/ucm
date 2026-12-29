@@ -261,7 +261,7 @@ func TestWebPRestoreRejectsConflictsAndRecoversExactBytes(t *testing.T) {
 }
 
 func TestWebPBatchFailuresPreserveCopiesAndStopOnSystemErrors(t *testing.T) {
-	for _, failure := range []string{"backup", "full", "commit", "receipt", "offline"} {
+	for _, failure := range []string{"backup", "full", "commit", "receipt", "offline", "lostReceipt", "path", "payload"} {
 		t.Run(failure, func(t *testing.T) {
 			s, p := webPBooks(t, "春", "夏", "秋")
 			if err := os.Rename(p.Download, p.Download+"离线"); err != nil {
@@ -279,6 +279,14 @@ func TestWebPBatchFailuresPreserveCopiesAndStopOnSystemErrors(t *testing.T) {
 			if failure == "receipt" {
 				editPack(t, s, `CREATE TRIGGER refuse BEFORE INSERT ON config WHEN NEW.key LIKE 'desktop.webp_backup:ehv:2:%'
  BEGIN SELECT RAISE(IGNORE); END;`)
+			}
+			if change := map[string]string{
+				"lostReceipt": "DELETE FROM config WHERE key=NEW.key",
+				"path":        "UPDATE manga SET packed_path='wrong.cbz' WHERE gid='ehv:2'",
+				"payload":     "UPDATE config SET value='wrong' WHERE key='desktop.archive_payload:ehv:2'",
+			}[failure]; change != "" {
+				editPack(t, s, `CREATE TRIGGER redirect AFTER INSERT ON config WHEN NEW.key LIKE 'desktop.webp_backup:ehv:2:%'
+ BEGIN `+change+`; END;`)
 			}
 			commits := 0
 			disk := library.PackStorage{
