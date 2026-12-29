@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/ulleo/ucm/internal/library"
+	"github.com/ulleo/ucm/internal/remote"
 )
 
 func TestRemoteContentFollowsLibraryAndRejectsPreviousEpoch(t *testing.T) {
@@ -56,6 +57,14 @@ func TestRemoteContentFollowsLibraryAndRejectsPreviousEpoch(t *testing.T) {
 	if got := v.post(t, "session", token, protocols, 200)["library"].(map[string]any); got["epoch"] == next["epoch"] {
 		t.Fatal("重启后沿用旧代次")
 	}
+	s.ServiceShutdown()
+	restarted := remote.New(opt)
+	defer restarted.ServiceShutdown()
+	if got := v.post(t, "catalog", token, catalog, 409); got["code"] != "changed" {
+		t.Fatal("电脑重启后应提示仍在运行的客户端重新协商", got)
+	}
+	fresh := v.post(t, "session", token, protocols, 200)["library"].(map[string]any)
+	v.post(t, "catalog", token, fmt.Sprintf(`{"epoch":"%s"}`, fresh["epoch"]), 200)
 }
 
 func TestRevocationAndStopDoNotWaitForLibraryWriter(t *testing.T) {
