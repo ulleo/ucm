@@ -249,7 +249,7 @@
 
 ### 验证与样本
 
-[《四季》WebP 验收](../acceptance/webp_test.go)用不同半透明像素标记 EhViewer、ZIP、图片目录和合并目录的页面。逐页解码后核对顺序，断开来源后验证标签编辑、试转和备份，再从正式书库恢复并接回原件，在原工作库还原旧包。另见[打包与指纹测试](../internal/library/webp_pack_test.go)、[转换与故障测试](../internal/library/webp_batch_test.go)及[选择和确认测试](../frontend/src/WebP.test.ts)。
+[《四季》WebP 验收](../acceptance/webp_test.go)用不同半透明像素标记 EhViewer、ZIP、图片目录和合并目录的页面。逐页解码后核对顺序，断开来源后验证标签编辑、试转和备份，再从正式书库恢复并接回原件，在原工作库还原旧包。[打包与指纹测试](../internal/library/webp_pack_test.go)从实际 CBZ 解码比原图更大的 WebP，逐像素核对细字和网点。另见[转换与故障测试](../internal/library/webp_batch_test.go)及[选择和确认测试](../frontend/src/WebP.test.ts)。
 
 ```sh
 go test -tags production,nodynamic ./internal/pagecodec ./internal/library ./acceptance

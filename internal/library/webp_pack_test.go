@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/binary"
 	"image"
+	"image/color"
+	"image/png"
 	"io"
 	"io/fs"
 	"os"
@@ -16,8 +18,57 @@ import (
 
 	"github.com/ulleo/ucm/internal/library"
 	"github.com/ulleo/ucm/internal/local"
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/basicfont"
+	"golang.org/x/image/math/fixed"
 	"golang.org/x/image/webp"
 )
+
+func TestWebPPackKeepsLargerLosslessPage(t *testing.T) {
+	page := image.NewGray(image.Rect(0, 0, 128, 32))
+	text := font.Drawer{Dst: page, Src: image.White, Face: basicfont.Face7x13, Dot: fixed.P(1, 13)}
+	text.DrawString("1a * #59")
+	for y := 16; y < 32; y++ {
+		for x := range 128 {
+			shade := uint8(x * y)
+			if (x+y)%4 == 0 {
+				shade = 255
+			}
+			page.SetGray(x, y, color.Gray{Y: shade})
+		}
+	}
+	var in bytes.Buffer
+	if err := png.Encode(&in, page); err != nil {
+		t.Fatal(err)
+	}
+	s, src := newLocalSource(t)
+	localPage(t, src.Root, "网点", in.String())
+	gid := groupedLocalBook(t, s, src, "网点")
+	packed, err := s.Pack(gid)
+	if err != nil || len(packed.Skipped) != 0 {
+		t.Fatal(packed, err)
+	}
+	z, err := zip.OpenReader(filepath.Join(s.Settings().Kavita, packed.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	out, err := fs.ReadFile(z, "0001.webp")
+	if err != nil || len(out) <= in.Len() {
+		t.Fatalf("应能打包体积增大的 WebP，原图 %d，成品 %d：%v", in.Len(), len(out), err)
+	}
+	t.Logf("细字网点样本 PNG %d 字节，包内 WebP %d 字节", in.Len(), len(out))
+	got, err := webp.Decode(bytes.NewReader(out))
+	if err != nil || got.Bounds() != page.Bounds() {
+		t.Fatal(err)
+	}
+	for i, want := range page.Pix {
+		x, y := i%page.Stride, i/page.Stride
+		if color.NRGBAModel.Convert(got.At(x, y)) != (color.NRGBA{R: want, G: want, B: want, A: 255}) {
+			t.Fatalf("细字或网点发生变化 (%d, %d)", x, y)
+		}
+	}
+}
 
 func TestWebPPreferenceSurvivesReopen(t *testing.T) {
 	s, p := packSetup(t)
