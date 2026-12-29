@@ -257,7 +257,7 @@ async function load(restore = false) {
         </template>
         <button v-else-if="page" class="secondary" :disabled="busy || running" @click="load()"><UiIcon name="folder" />只读打开…</button>
         <span v-if="page" class="mx-1 h-5 border-l border-slate-200"></span>
-        <button class="hover:bg-slate-100" aria-haspopup="dialog" :disabled="busy || running" @click="settings = true">
+        <button class="hover:bg-slate-100" aria-haspopup="dialog" :disabled="busy" @click="settings = true">
           <UiIcon name="settings" />设置
         </button>
       </div>
@@ -313,7 +313,7 @@ async function load(restore = false) {
   <LocalPreviewDialog v-if="ready" :key="ready.task" ref="review" :task="ready.task" @detail="browser?.showDetail($event)" />
   <WebPDialog v-if="inventory && target" :key="inventory" ref="webp" :task="inventory" :target="target"
               @rescan="convertWebP(true)" @detail="browser?.showDetail($event)" />
-  <Settings v-if="settings" :writable="!!page?.writable" :draft-count="browser?.draftCount" @opened="opened" @synced="browser?.refresh()"
+  <Settings v-if="settings" :writable="!!page?.writable" :running="running" :draft-count="browser?.draftCount" @opened="opened" @synced="browser?.refresh()"
             @saved="saved" @cancel="settings = false" />
   <dialog v-if="confirmTask" ref="taskDialog" role="dialog" aria-labelledby="task-heading" aria-describedby="task-description"
           class="m-auto w-full max-w-md rounded-2xl bg-white p-6 text-slate-800 shadow-xl backdrop:bg-slate-950/30"

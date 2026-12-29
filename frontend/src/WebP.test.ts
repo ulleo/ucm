@@ -223,7 +223,7 @@ it('重开接续转换进度，停止只发一次，分列未处理、备份占�
   expect(invoke.mock.calls.filter(([name]) => name.endsWith('.StopWebPTask'))).toEqual([[service + '.StopWebPTask', 'C']])
   expect(bar().text()).toContain('当前一本完成后停止')
   expect(bar().text()).not.toContain('预计剩余')
-  expect(button('设置').element.disabled).toBe(true)
+  expect(button('设置').element.disabled).toBe(false)
   await push({ ...running, status: 'completed', result: {
     total: 4, success: 1, skipped: 0, failed: 1, errors: ['冬（4）：文件已变化'],
     webp: { ...webp, after_bytes: 1500000, backup_bytes: 2000000, backup_dir: '/backup/batch1', stopped: true },

@@ -789,7 +789,7 @@ it('大目录扫描在后台更新实测进度，可搜索，关闭完成提示�
   const bar = app.get('[aria-label="后台任务"]')
   expect(bar.text()).toContain('EX')
   expect(bar.get('progress').attributes('value')).toBeUndefined()
-  expect(button('设置').element.matches(':disabled')).toBe(true)
+  expect(button('设置').element.matches(':disabled')).toBe(false)
   expect(button('漫画来源').element.matches(':disabled')).toBe(true)
   expect(button('添加漫画来源').element.matches(':disabled')).toBe(true)
   await pushTask({ ...running, current: 4, total: 62, message: 'EX · 根目录项 · 已读 398 页' })
