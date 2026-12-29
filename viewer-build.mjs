@@ -15,7 +15,7 @@ const manifestFile = join(dir, manifestName)
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const tools = join(sdk ?? '', 'build-tools', '37.0.0')
 const windows = process.platform === 'win32'
-const notes = '手机和电视取消收藏前会显示分组名，选择「保留」或返回可避免误删。手机支持旋转保留阅读位置、放大后滑到边缘翻页、工具栏展开时用音量键翻页。书架支持下拉刷新、侧栏搜索与收藏，单列显示页数和章数。'
+const notes = '手机和电视提前加载相邻几页，短时复用已确认的内容。预加载失败时等翻到该页再试。手机优化横划、条漫连读和分类抽屉，等待时显示页码并平滑过渡，按住音量键可连续翻页。首连、书架、详情和设置统一字号与间距，阅读设置移到右下角。普通更新改在侧栏「设置」旁用圆点提示。'
 const development = process.env.UCM_RELEASE_TAG === undefined
 
 function sourceDigest() {
