@@ -3,9 +3,24 @@ package pagecodec
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"image"
+	"image/color"
 	"image/draw"
 	"image/gif"
 )
+
+// A GIF can declare a transparent index even when no pixel uses it.
+// Without that index, decoders expose black, the global background color,
+// or transparency. Track just the region where that difference can show.
+func gifBackground(area image.Rectangle, palette color.Palette) image.Rectangle {
+	for _, c := range palette {
+		if _, _, _, a := c.RGBA(); a == 0 {
+			return image.Rectangle{}
+		}
+	}
+	return area
+}
 
 // gif.DecodeAll allocates all frame rectangles. Count their enclosing
 // blocks first so even a GIF made entirely of tiny updates is bounded.
@@ -81,12 +96,19 @@ func convertGIF(data []byte, w, h int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	background := gifBackground(a.canvas.Rect, g.Image[0].Palette)
 	for i, img := range g.Image {
+		// Only a visible background is ambiguous. A full opaque repaint hides it.
+		if !background.Empty() && (!background.In(img.Rect) || !img.SubImage(background).(*image.Paletted).Opaque()) {
+			return nil, errors.New("无法可靠保留 GIF 背景色")
+		}
 		d := retain
 		switch g.Disposal[i] {
 		case 0, gif.DisposalNone:
+			background = image.Rectangle{}
 		case gif.DisposalBackground:
 			d = clearArea
+			background = gifBackground(img.Rect, img.Palette)
 		case gif.DisposalPrevious:
 			d = restore
 		default:

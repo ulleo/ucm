@@ -171,6 +171,48 @@ func keep(t *testing.T, in []byte, ext string) {
 	}
 }
 
+func TestGIFBackground(t *testing.T) {
+	palette := color.Palette{color.RGBA{R: 255, A: 255}, color.RGBA{G: 255, A: 255}, color.RGBA{B: 255, A: 255}}
+	config := image.Config{ColorModel: palette, Width: 3, Height: 1}
+	frame := func(x, end int, index uint8) *image.Paletted {
+		img := image.NewPaletted(image.Rect(x, 0, end, 1), palette)
+		for ; x < end; x++ {
+			img.SetColorIndex(x, 0, index)
+		}
+		return img
+	}
+	encode := func(first, second *image.Paletted, disposal byte) []byte {
+		t.Helper()
+		var in bytes.Buffer
+		err := gif.EncodeAll(&in, &gif.GIF{
+			Config: config, BackgroundIndex: 2,
+			Image: []*image.Paletted{first, second}, Disposal: []byte{disposal, gif.DisposalNone},
+			LoopCount: -1, Delay: []int{40, 60},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return in.Bytes()
+	}
+	full, patch, last := frame(0, 3, 0), frame(1, 2, 0), frame(2, 3, 1)
+	// A partial first frame or incomplete repaint can expose the blue background.
+	keep(t, encode(patch, last, gif.DisposalNone), ".gif")
+	keep(t, encode(full, last, gif.DisposalBackground), ".gif")
+	keep(t, encode(full, last, gif.DisposalPrevious), ".gif")
+	checkAnimation(t, encode(full, last, gif.DisposalNone), 1, []int{400, 600}, []string{"RRR", "RRG"})
+	checkAnimation(t, encode(full, frame(0, 3, 1), gif.DisposalBackground), 1, []int{400, 600}, []string{"RRR", "GGG"})
+
+	palette = append(palette, color.Transparent)
+	hole := frame(0, 3, 1)
+	hole.SetColorIndex(1, 0, 3)
+	keep(t, encode(full, hole, gif.DisposalBackground), ".gif")
+	checkAnimation(t, encode(frame(1, 2, 0), frame(2, 3, 1), gif.DisposalBackground), 1, []int{400, 600}, []string{".R.", "..G"})
+
+	// Without a global palette, decoders also disagree between black and transparent.
+	config.ColorModel = nil
+	keep(t, encode(full, last, gif.DisposalBackground), ".gif")
+}
+
 func TestGIFCompositionAndLoop(t *testing.T) {
 	palette := color.Palette{color.Transparent, color.RGBA{255, 0, 0, 255}, color.RGBA{0, 255, 0, 255}}
 	frames := []*image.Paletted{
