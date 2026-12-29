@@ -8,6 +8,8 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -22,7 +24,9 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
     val device = Device(application)
     private val prefs = application.getSharedPreferences("viewer", 0)
     private var job: Job? = null
-    private var checkedLogin = false
+    private var updateCheck: Job? = null
+    var checkedLogin by mutableStateOf(false)
+        private set
     private var connection: Connection? = null
     private var computer: Computer? = null
 
@@ -52,23 +56,34 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
 
     fun start() {
         if (checkedLogin) return
-        checkedLogin = true
         operate {
-            val saved = withContext(Dispatchers.IO) {
-                runCatching { device.restore() }.getOrElse {
-                    device.forget()
-                    throw ViewerFailure("invalid", "本机登录信息已失效，请重新登录")
+            val saved = try {
+                withContext(Dispatchers.IO) {
+                    runCatching { device.restore() }.getOrElse {
+                        device.forget()
+                        throw ViewerFailure("invalid", "本机登录信息已失效，请重新登录")
+                    }
                 }
+            } finally {
+                checkedLogin = true
             } ?: return@operate
             login = saved
-            val peer = saved.computer()
-            val link = peer.connect()
+            val link = saved.computer().connect()
+            val ready = CompletableDeferred<Unit>()
+            attach(link, saved, ready)
+            val cached = remote
             try {
                 resume(link, saved)
-            } catch (e: ViewerFailure) {
-                if (e.code != "offline") throw e
-                attach(link, saved)
+                if (cached === remote) ready.complete(Unit)
+            } catch (e: Exception) {
+                if (e !is ViewerFailure || e.code != "offline") {
+                    stopAccess()
+                    throw e
+                }
+                ready.completeExceptionally(e)
                 message = e.message
+            } finally {
+                ready.cancel()
             }
         }
     }
@@ -103,6 +118,7 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun stopAccess() {
+        updateCheck?.cancel()
         connection?.cancel()
         remote = null
         connection = null
@@ -158,22 +174,42 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
         attach(link, next)
     }
 
-    private fun attach(link: Connection, saved: Login) {
+    private fun attach(link: Connection, saved: Login, ready: Deferred<Unit>? = null) {
+        val reuse = connection === link && remote?.library == saved.session.library
         if (connection !== link) connection?.cancel()
         connection = link
         computer = link.computer
         login = saved
+        updateCheck?.cancel()
+        clearInstaller()
         update = null
         val session = saved.session
         val library = session.library
         if (session.compatibility != "ok" || session.reading != 1 || library.epoch.isEmpty() || library.workspaceId.isEmpty()) {
             remote = null
             panel = Panel.Settings
-        } else {
-            remote = link.remote(saved.token, library, device.cache(saved)) { reason ->
+        } else if (!reuse) {
+            remote = link.remote(saved.token, library, device.cache(saved), ready, onReconnect = { current ->
+                viewModelScope.launch {
+                    if (link === connection && !busy) offerUpdate(link, saved.token, current)
+                }
+            }) { reason ->
                 viewModelScope.launch { if (link === connection) invalidate(reason) }
             }
             panel = Panel.Books
+        }
+        if (ready == null) offerUpdate(link, saved.token, session)
+    }
+
+    private fun offerUpdate(link: Connection, token: String, session: Session) {
+        if (!session.updateAvailable || session.compatibility == "updateUCM") return
+        updateCheck = viewModelScope.launch {
+            try {
+                update = link.newerUpdate(token)
+            } catch (e: ViewerFailure) {
+                // An optional check must not interrupt browsing. Loss of access still takes priority.
+                if (link === connection && e.code in setOf("unauthorized", "identity")) invalidate(e.code)
+            }
         }
     }
 
@@ -233,11 +269,11 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun checkUpdate() = operate {
+        updateCheck?.cancel()
         clearInstaller()
         update = null
-        val info = checkNotNull(connection).update(checkNotNull(login).token)
-        if (info.applicationId != BuildConfig.APPLICATION_ID) invalid()
-        if (info.versionCode > BuildConfig.VERSION_CODE) update = info else message = "已是最新版本"
+        update = checkNotNull(connection).newerUpdate(checkNotNull(login).token)
+        if (update == null) message = "已是最新版本"
     }
 
     fun download() = operate {

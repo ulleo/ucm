@@ -31,6 +31,21 @@ suspend fun Connection.update(token: String): Update = request("update/info", "{
     protocol.decodeFromString<Update>(it.body!!.readBounded(65536).decodeToString())
 }
 
+internal suspend fun Connection.newerUpdate(token: String): Update? {
+    val info = update(token)
+    if (info.applicationId != BuildConfig.APPLICATION_ID) invalid()
+    return info.takeIf { it.versionCode > BuildConfig.VERSION_CODE }
+}
+
+internal fun versionChannel(name: String, preview: Boolean = "preview" in name) = when {
+    "dev" in name -> "开发版"
+    preview -> "预览版"
+    else -> "正式版"
+}
+
+internal val Update.channel get() = versionChannel(versionName, preview)
+internal val Update.notice get() = "可更新至$channel $versionName\n$notes"
+
 private fun verify(value: Boolean) {
     if (!value) throw ViewerFailure("verification", "安装包校验失败，请重新检查更新")
 }

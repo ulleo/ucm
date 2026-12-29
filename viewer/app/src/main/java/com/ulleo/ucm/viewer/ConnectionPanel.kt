@@ -245,11 +245,10 @@ private fun SettingsPanel(model: ViewerModel) {
     Action("重新连接", enabled = !model.busy, onClick = model::retry)
     Action("更换地址", enabled = !model.busy, onClick = model::changeAddress)
     Section("ucm Viewer")
-    val channel = if ("preview" in BuildConfig.VERSION_NAME) "预览版" else if ("dev" in BuildConfig.VERSION_NAME) "开发版" else "正式版"
-    Hint("$channel  ·  ${BuildConfig.VERSION_NAME}")
+    Hint("${versionChannel(BuildConfig.VERSION_NAME)}  ·  ${BuildConfig.VERSION_NAME}")
     Action("检查更新", enabled = !model.busy, onClick = model::checkUpdate)
     model.update?.let { info ->
-        Section((if (info.preview) "预览版" else "正式版") + "  ·  " + info.versionName)
+        Section("${info.channel}  ·  ${info.versionName}")
         Hint(info.notes)
         if (model.installer == null) {
             Action("下载更新", primary = true, enabled = !model.busy, onClick = model::download)

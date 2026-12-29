@@ -35,6 +35,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (canReachLan()) model.start()
         val systemTV = intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER) ||
             intent.component?.className?.endsWith(".TV") == true ||
             resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK == Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -85,9 +86,12 @@ private fun Viewer(model: ViewerModel, tv: Boolean) {
         onPauseOrDispose {}
     }
     LaunchedEffect(permitted) { if (permitted) model.start() }
+    if (permitted && !model.checkedLogin) return
 
     val shelf = model.remote
-    if (permitted && shelf != null) key(shelf) { ShelfScreen(shelf, tv, model::settings) }
+    if (permitted && shelf != null) key(shelf) {
+        ShelfScreen(shelf, tv, model::settings, model.update?.notice)
+    }
     if (!permitted || model.panel != Panel.Books) {
         val content: @Composable () -> Unit = {
             ConnectionPanel(model, tv, permitted) {

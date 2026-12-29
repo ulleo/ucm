@@ -1,5 +1,8 @@
 package com.ulleo.ucm.viewer
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.MockResponse
@@ -71,6 +74,65 @@ class ConnectionTest {
             val rejected = runCatching { remote.fetch("cover", "{}") }.exceptionOrNull()
             assertEquals("unauthorized", (rejected as ViewerFailure).code)
             assertEquals("unauthorized", reason)
+        }
+    }
+
+    @Test fun cachedShelfWaitsForSessionBeforeSendingRequestsAndDropsSupersededReads() = runBlocking {
+        desktop().use { pc ->
+            val connection = probe(Endpoint("127.0.0.1", pc.port)).connect()
+            val last = ViewerLibrary("a", "b", "old", false)
+            val ready = CompletableDeferred<Unit>()
+            val remote = connection.remote("saved", last, File("."), ready) { fail("未重新授权") }
+            pc.enqueue(MockResponse().setBody("stale"))
+            val pending = async(start = CoroutineStart.UNDISPATCHED) { remote.post("detail") }
+            ready.cancel()
+            pending.join()
+            assertTrue(pending.isCancelled)
+            assertEquals(0, pc.requestCount)
+        }
+    }
+
+    @Test fun offlineShelfRechecksAuthorizationBeforeRetryingAStoredDetail() = runBlocking {
+        desktop().use { pc ->
+            val connection = probe(Endpoint("127.0.0.1", pc.port)).connect()
+            val last = ViewerLibrary("a", "b", "old", false)
+            val ready = CompletableDeferred<Unit>()
+            var invalidated = ""
+            val remote = connection.remote("saved", last, File("."), ready) { invalidated = it }
+            val initial = listOf("catalog", "detail").map { path ->
+                async(start = CoroutineStart.UNDISPATCHED) { runCatching { remote.post(path) }.exceptionOrNull() }
+            }
+            pc.enqueue(MockResponse().setResponseCode(401).setBody("""{"code":"unauthorized","message":"请重新登录"}"""))
+            ready.completeExceptionally(ViewerFailure("offline", "无法连接电脑"))
+            initial.forEach { assertEquals("offline", (it.await() as ViewerFailure).code) }
+            assertEquals(0, pc.requestCount)
+            val denied = runCatching { remote.post("detail") }.exceptionOrNull()
+            assertEquals("unauthorized", (denied as ViewerFailure).code)
+            assertEquals("unauthorized", invalidated)
+            assertEquals("/v1/session", pc.takeRequest().path)
+            assertEquals(1, pc.requestCount)
+        }
+    }
+
+    @Test fun bothDevicesSeeNewPreviewNotesButNeverADowngradeOrOtherPackage() = runBlocking {
+        desktop().use { pc ->
+            val connection = probe(Endpoint("127.0.0.1", pc.port)).connect()
+            suspend fun offer(code: Long, app: String = BuildConfig.APPLICATION_ID): Update? {
+                pc.enqueue(MockResponse().setBody("""{"applicationId":"$app","versionCode":$code,
+                    "versionName":"0.2.0-preview.1+20261228.1","preview":true,"notes":"电视：改善遥控器选章",
+                    "size":3,"sha256":"abc","connectionMin":1,"connectionMax":1,"readingMin":1,"readingMax":1}"""))
+                return connection.newerUpdate("saved")
+            }
+            val local = BuildConfig.VERSION_CODE.toLong()
+            val preview = checkNotNull(offer(local + 1))
+            assertEquals("可更新至预览版 0.2.0-preview.1+20261228.1\n电视：改善遥控器选章", preview.notice)
+            val dev = preview.copy(versionName = "dev-abc1234+20261228.2", preview = false)
+            assertEquals("可更新至开发版 dev-abc1234+20261228.2\n电视：改善遥控器选章", dev.notice)
+            assertEquals("正式版", dev.copy(versionName = "0.2.0+20261228.3").channel)
+            assertNull(offer(local))
+            assertNull(offer(local - 1))
+            val wrong = runCatching { offer(local + 1, "other") }.exceptionOrNull()
+            assertEquals("invalid", (wrong as ViewerFailure).code)
         }
     }
 
