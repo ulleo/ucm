@@ -811,6 +811,47 @@ func TestViewerSettingsCannotBeUsedAsDatabase(t *testing.T) {
 	}
 }
 
+func TestViewerSettingsStayReservedAfterFailedStartup(t *testing.T) {
+	_, sample := packSetup(t)
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"corrupt", []byte("{")},
+		{"database", readBytes(t, sample.Database)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			records := filepath.Join(dir, "libraries.json")
+			if err := os.WriteFile(records, tc.data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			s := library.NewDesktop(func() (string, error) { return records, nil }, filepath.Join(t.TempDir(), "desktop.yaml"))
+			if v, err := library.NewViewer(s, dir); err == nil || v != nil {
+				t.Fatal("书库记录异常时不能启用远程服务")
+			}
+			if tc.name == "database" {
+				if _, err := s.Open(); err == nil {
+					t.Error("从书库记录路径只读打开了工作库")
+				}
+				if _, err := s.Configure(library.Setup{Mode: "open", Paths: library.Paths{Database: records}}); err == nil {
+					t.Error("从书库记录路径启用了工作库")
+				}
+			}
+			remote := filepath.Join(dir, "remote.json")
+			if _, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: remote}}); err == nil {
+				t.Error("在设备设置路径创建了工作库")
+			}
+			if _, err := os.Lstat(remote); !os.IsNotExist(err) || !bytes.Equal(readBytes(t, records), tc.data) {
+				t.Error("远程设置被写入")
+			}
+			if _, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: filepath.Join(t.TempDir(), "work.db")}}); err != nil {
+				t.Fatal("正常工作库应可使用", err)
+			}
+		})
+	}
+}
+
 func TestViewerSettingsNeverReplaceUnrecognizedFiles(t *testing.T) {
 	for _, name := range []string{"libraries.json", "remote.json"} {
 		for _, existing := range []bool{false, true} {
