@@ -104,6 +104,9 @@ internal class Reader(private val remote: ViewerRemote, private val entry: Readi
         if (!member.readable) throw ViewerFailure("unavailable", member.reason)
         sessions[member.pathId]?.let {
             valid(it.member.bookId == member.bookId)
+            // Check eligibility while automatic navigation can still skip a
+            // withdrawn chapter. Page delivery retains its own operation check.
+            if (!prefetch) check(Position(it, 1), 0)
             return it
         }
         val body = JSONObject().put("bookId", member.bookId)

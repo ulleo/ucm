@@ -68,7 +68,9 @@ internal class ReadingWindow(
     }
 
     suspend fun scroll(from: Scene, delta: Int, tv: Boolean): Scene {
-        if (tv && delta > 0 && from.progress.finished && from.boundary != null) return load(from.boundary)
+        if (tv && delta > 0 && from.progress.finished && from.boundary != null) {
+            return reader.turn(from.pos, 1)?.let { load(it) } ?: from.copy(boundary = null)
+        }
         var page = from.pos
         var top = from.offset + delta
         val view = from.view
@@ -97,8 +99,15 @@ internal class ReadingWindow(
         if (part in 0 until edge.pos.size.parts) {
             reader.prefetch(edge.pos, part)
         } else {
-            val next = reader.turn(edge.pos, direction, prefetch = true) ?: return
-            reader.prefetch(next, if (direction > 0) 0 else next.size.parts - 1)
+            val crossing = edge.pos.page + direction !in 1..edge.pos.book.data.total
+            try {
+                val next = reader.turn(edge.pos, direction, prefetch = true) ?: return
+                reader.prefetch(next, if (direction > 0) 0 else next.size.parts - 1)
+            } catch (failure: ViewerFailure) {
+                // An adjacent volume never invalidates the visible one.
+                // The foreground turn rechecks it and decides whether to skip.
+                if (!crossing) throw failure
+            }
         }
     }
 }
