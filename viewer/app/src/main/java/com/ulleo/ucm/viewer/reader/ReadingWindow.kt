@@ -13,8 +13,17 @@ internal data class Scene(
     val boundary: Position? = null,
 ) {
     val progress = view.progress(pos, offset, tiles.first().picture.imageId)
-    val acrossChapters = tiles.last().slice.pos.book != pos.book
-    val anchor = if (acrossChapters) progress.copy(finished = false) else progress
+    private val last = tiles.last().slice
+    val acrossChapters = last.pos.book != pos.book
+    // Keep the top image for scrolling and resizing. History can reach the
+    // bottom of a short final page while an earlier page is still at the top.
+    val anchor = when {
+        acrossChapters -> progress.copy(finished = false)
+        last.pos.page != pos.page && last.pos.page == progress.total &&
+            last.part == last.pos.size.parts - 1 && last.bottom <= view.height ->
+            view.progress(last.pos, 0, tiles.last().picture.imageId)
+        else -> progress
+    }
     val strip get() = view.layout == Layout.Strip
 }
 
