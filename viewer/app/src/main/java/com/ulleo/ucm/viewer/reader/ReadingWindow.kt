@@ -114,7 +114,10 @@ internal class ReadingWindow(
     }
 
     suspend fun authorize(scene: Scene) {
-        for (tile in scene.tiles) reader.check(tile.slice.pos, tile.slice.part)
+        for (tile in scene.tiles) {
+            requested = tile.slice.pos
+            reader.check(tile.slice.pos, tile.slice.part)
+        }
     }
 
     suspend fun prepare(scene: Scene, direction: Int) {
