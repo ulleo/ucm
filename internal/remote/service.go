@@ -69,6 +69,7 @@ type Service struct {
 	apk      *Package
 	quit     chan struct{}
 	viewer   *library.Viewer
+	settings *library.ViewerSettings
 }
 
 func New(options Options) *Service {
@@ -103,6 +104,14 @@ func (s *Service) load() error {
 		}
 		s.options.StateDir = dir
 		s.viewer = v
+		s.settings = v.ViewerSettings
+	}
+	if s.settings == nil {
+		var err error
+		s.settings, err = library.NewViewerSettings(s.options.StateDir)
+		if err != nil {
+			return err
+		}
 	}
 	path := filepath.Join(s.options.StateDir, "remote.json")
 	file, err := os.Lstat(path)
@@ -134,30 +143,7 @@ func (s *Service) save(next config) error {
 	if s.closed {
 		return errors.New("正在退出")
 	}
-	if s.viewer != nil {
-		if err := s.viewer.CheckDirectory(); err != nil {
-			return err
-		}
-	}
-	dir := s.options.StateDir
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(dir, ".remote-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(next)
-	if err == nil {
-		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), filepath.Join(dir, "remote.json"))
-	}
+	err := s.settings.SaveRemote(next)
 	if err == nil {
 		s.cfg = next
 	}

@@ -3,6 +3,7 @@ package remote_test
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -119,5 +120,38 @@ func TestRevocationAndStopDoNotWaitForLibraryWriter(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("远程设置等待了工作库写锁")
+	}
+}
+
+func TestRemoteConfigurationRejectsReplacedDirectory(t *testing.T) {
+	for _, initial := range []bool{true, false} {
+		t.Run(fmt.Sprintf("first-save-%t", initial), func(t *testing.T) {
+			opt := options(t)
+			parent := opt.StateDir
+			opt.StateDir = filepath.Join(parent, "viewer")
+			opt.Books = library.NewDesktop(nil, filepath.Join(t.TempDir(), "desktop.yaml"))
+			service := remote.New(opt)
+			defer service.ServiceShutdown()
+			swap := parent
+			if !initial {
+				if _, err := service.SetPassword("before"); err != nil {
+					t.Fatal(err)
+				}
+				swap = opt.StateDir
+			}
+			original := filepath.Join(t.TempDir(), "original")
+			if err := os.Rename(swap, original); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(swap, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := service.SetPassword("after"); err == nil {
+				t.Error("设置目录已更换，仍允许保存密码")
+			}
+			if entries, err := os.ReadDir(swap); err != nil || len(entries) != 0 {
+				t.Fatalf("写入了替换目录 %v %v", entries, err)
+			}
+		})
 	}
 }

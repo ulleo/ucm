@@ -22,8 +22,7 @@ type Viewer struct {
 	images    chan struct{}
 	prefetch  chan struct{}
 	books     *Service
-	dir       string
-	protected atomic.Pointer[sourceSnapshot]
+	*ViewerSettings
 	mu        sync.Mutex
 	bindings  []viewerRecord
 	current   viewerScope
@@ -56,11 +55,11 @@ type viewerScope struct {
 }
 
 func NewViewer(books *Service, stateDir string) (*Viewer, error) {
-	dir, err := safepath.Physical(stateDir)
+	settings, err := NewViewerSettings(stateDir)
 	if err != nil {
 		return nil, err
 	}
-	v := &Viewer{books: books, dir: dir, inFlight: make(chan struct{}, 24), images: make(chan struct{}, 3), prefetch: make(chan struct{}, 1)}
+	v := &Viewer{books: books, ViewerSettings: settings, inFlight: make(chan struct{}, 24), images: make(chan struct{}, 3), prefetch: make(chan struct{}, 1)}
 	books.writer.Lock()
 	defer books.writer.Unlock()
 	if books.settingsFile != "" {
@@ -75,7 +74,7 @@ func NewViewer(books *Service, stateDir string) (*Viewer, error) {
 	if err := v.CheckDirectory(); err != nil {
 		return nil, err
 	}
-	path := v.statePath()
+	path := filepath.Join(v.dir, "libraries.json")
 	if err := checkSettingsFile(path); err != nil {
 		return nil, err
 	}
@@ -92,39 +91,8 @@ func (v *Viewer) protect(p Paths) {
 	v.protected.Store(&snap)
 }
 
-// CheckDirectory can be called while a background job owns the writer.
-func (v *Viewer) CheckDirectory() error {
-	if dir, err := safepath.Physical(v.dir); err != nil || dir != v.dir {
-		return errors.New("远程阅读设置目录已更换。")
-	}
-	_, err := v.protected.Load().check(v.dir)
-	return err
-}
-
-func (v *Viewer) statePath() string { return filepath.Join(v.dir, "libraries.json") }
-
 func (v *Viewer) save(records []viewerRecord) error {
-	if err := v.CheckDirectory(); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(v.dir, 0700); err != nil {
-		return err
-	}
-	f, err := os.CreateTemp(v.dir, ".libraries-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
-	err = json.NewEncoder(f).Encode(records)
-	if err == nil {
-		err = f.Sync()
-	}
-	if e := f.Close(); err == nil {
-		err = e
-	}
-	if err == nil {
-		err = os.Rename(f.Name(), v.statePath())
-	}
+	err := v.saveJSON("libraries.json", records)
 	if err == nil {
 		v.bindings = records
 	}
