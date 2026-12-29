@@ -13,6 +13,8 @@ internal data class Scene(
     val boundary: Position? = null,
 ) {
     val progress = view.progress(pos, offset, tiles.first().picture.imageId)
+    val acrossChapters = tiles.last().slice.pos.book != pos.book
+    val anchor = if (acrossChapters) progress.copy(finished = false) else progress
     val strip get() = view.layout == Layout.Strip
 }
 
@@ -79,7 +81,7 @@ internal class ReadingWindow(
             val direction = if (top < 0) -1 else 1
             val next = reader.turn(page, direction)
             if (next == null || viewport(next).layout != Layout.Strip) {
-                if (tv && next != null) return load(next)
+                if (next != null && (tv || direction < 0)) return load(next)
                 top = if (direction < 0) 0 else view.bottom(page)
                 break
             }
