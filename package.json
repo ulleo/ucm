@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "npm run build && node package.mjs --dev",
     "build": "vue-tsc --noEmit -p frontend && vite build frontend",
-    "test": "node --test version.test.mjs && vitest run --root frontend --environment jsdom",
+    "test": "node --test version.test.mjs viewer-package.test.mjs && vitest run --root frontend --environment jsdom",
     "package": "npm run build && node package.mjs",
     "build:desktop": "npm run build",
     "package:desktop": "npm run package",

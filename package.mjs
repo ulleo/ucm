@@ -5,6 +5,8 @@ import { Resvg } from '@resvg/resvg-js'
 import { Data, NtExecutable, NtExecutableResource, Resource } from 'resedit'
 import { nativeWebP } from './native-webp.mjs'
 import { resolveVersion } from './version.mjs'
+import { desktopViewer } from './viewer-build.mjs'
+import { verifyEmbedded } from './viewer-package.mjs'
 
 process.chdir(import.meta.dirname)
 const name = 'ucm'
@@ -33,13 +35,15 @@ if (dev) {
   process.exit(0)
 }
 
+const viewer = desktopViewer(version)
 const svg = readFileSync('frontend/dist/ucm.svg')
 const png = size => new Resvg(svg, {
   font: { loadSystemFonts: false },
   fitTo: { mode: 'width', value: size },
 }).render().asPng()
 const build = (output, flags) => {
-  execFileSync('go', ['build', vcs, overlay, '-tags', 'production,' + tags, '-ldflags', `${flags} ${versionFlag}`, '-o', output, '.'], { stdio: 'inherit' })
+  const buildTags = 'production,' + tags + (viewer ? ',viewer_apk' : '')
+  execFileSync('go', ['build', vcs, overlay, '-tags', buildTags, '-ldflags', `${flags} ${versionFlag}`, '-o', output, '.'], { stdio: 'inherit' })
 }
 
 if (platform === 'windows') {
@@ -65,6 +69,7 @@ if (platform === 'windows') {
   info.outputToResourceEntries(resources.entries)
   resources.outputResource(exe)
   writeFileSync(output, Buffer.from(exe.generate()))
+  if (viewer) verifyEmbedded(readFileSync(output), viewer)
 } else if (platform === 'darwin') {
   const app = join('build', name + '.app')
   const contents = join(app, 'Contents')
@@ -92,9 +97,12 @@ if (platform === 'windows') {
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>${minimum}</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSBonjourServices</key><array><string>_ucm._tcp</string></array>
+  <key>NSLocalNetworkUsageDescription</key><string>允许局域网中的手机和电视发现这台电脑，并向已授权的 ucm Viewer 提供阅读服务。</string>
 </dict></plist>
 `)
   execFileSync('codesign', ['--force', '--sign', '-', app], { stdio: 'inherit' })
+  if (viewer) verifyEmbedded(readFileSync(join(contents, 'MacOS', name)), viewer)
 } else {
   throw new Error('请在 macOS 或 Windows 上构建桌面版')
 }
