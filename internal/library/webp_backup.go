@@ -69,15 +69,37 @@ func (s *Service) openWebPBackups(p Paths, selection string) (*webPBackups, erro
 		dir.Close()
 		return nil, errors.New("备份目录已变化")
 	}
-	if previous := s.webPBackup; previous != root {
-		s.webPBackup = root
-		if err := s.saveProfile(s.settingsFile, s.current); err != nil {
-			s.webPBackup = previous
-			dir.Close()
-			return nil, err
-		}
+	if err := s.rememberWebPBackup(p, root); err != nil {
+		dir.Close()
+		return nil, err
 	}
 	return &webPBackups{dir: dir, selection: selection}, nil
+}
+
+func (s *Service) rememberWebPBackup(p Paths, root string) error {
+	previous := s.webPBackup
+	if previous == root {
+		return nil
+	}
+	// Directory aliases can move during inventory. Resolve only the parent
+	// so the settings file itself must still be an independent regular file.
+	dir, err := safepath.ResolveExisting(filepath.Dir(s.settingsFile))
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(dir, filepath.Base(s.settingsFile))
+	if err := checkSettingsFile(path); err != nil {
+		return err
+	}
+	if _, err := p.protectedSources().check(path); err != nil {
+		return err
+	}
+	s.webPBackup = root
+	if err := s.saveProfile(path, s.current); err != nil {
+		s.webPBackup = previous
+		return err
+	}
+	return nil
 }
 
 func (b *webPBackups) check(p Paths) error {
@@ -85,7 +107,7 @@ func (b *webPBackups) check(p Paths) error {
 	if current, err := safepath.ResolveExisting(b.selection); err != nil || current != root || !sameDirectory(b.dir, root) {
 		return errors.New("备份目录已离线或变化。")
 	}
-	if _, err := p.protectedSources().check(root); err != nil {
+	if _, err := p.protectedSources().check(root, p.Kavita); err != nil {
 		return err
 	}
 	return isolate([]string{root}, p.Kavita)

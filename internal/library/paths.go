@@ -38,9 +38,16 @@ func isolate(outputs []string, sources ...string) error {
 	return nil
 }
 
-func (s *Service) validatePaths(p Paths) error {
-	if info, err := os.Lstat(s.settingsFile); err == nil && (!info.Mode().IsRegular() || !singleLink(s.settingsFile, info)) {
+func checkSettingsFile(path string) error {
+	if info, err := os.Lstat(path); err == nil && (!info.Mode().IsRegular() || !singleLink(path, info)) {
 		return errors.New("桌面设置不可使用符号链接或硬链接。")
+	}
+	return nil
+}
+
+func (s *Service) validatePaths(p Paths) error {
+	if err := checkSettingsFile(s.settingsFile); err != nil {
+		return err
 	}
 	if strings.EqualFold(filepath.Ext(p.Database), ".backup") {
 		return errors.New("备份只能只读打开，请导入到新的工作库文件。")
