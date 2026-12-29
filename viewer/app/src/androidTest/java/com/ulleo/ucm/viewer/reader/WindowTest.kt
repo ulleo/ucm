@@ -1,22 +1,96 @@
 package com.ulleo.ucm.viewer.reader
 
 import android.graphics.Bitmap
+import androidx.compose.ui.unit.IntSize
+import androidx.test.platform.app.InstrumentationRegistry
 import com.ulleo.ucm.viewer.*
 import com.ulleo.ucm.viewer.shelf.*
 import java.io.ByteArrayOutputStream
 import java.io.File
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
 
 class WindowTest {
+    private val prefs = InstrumentationRegistry.getInstrumentation().context.getSharedPreferences("reader-test", 0)
     private val chapters = listOf("spring", "summer", "fall").map { Member(it, "id-$it", readable = true) }
     private val entry = ReadingStart("seasons", chapters.first())
     private val reader = Reader(Desktop(), entry)
     private val window = ReadingWindow(reader) {
         Viewport(100, 400, if (it.book.data.strip) Layout.Strip else Layout.Whole)
+    }
+
+    @Test fun hidingSystemBarsOpensAndDownloadsASinglePageOnlyOnce() = runBlocking {
+        val desktop = Desktop()
+        val state = ReaderState(this, desktop, prefs, entry.copy(member = chapters.last()), false) {}
+        try {
+            state.resume()
+            state.resize(IntSize(100, 110))
+            withTimeout(3000) {
+                while (desktop.opens == 0) yield()
+                state.resize(IntSize(100, 120))
+                while (desktop.pages == 0) yield()
+                state.resize(IntSize(100, 130))
+                while (state.scene?.view?.height != 130) delay(10)
+                state.shown(state.scene!!)
+                state.resize(IntSize(100, 140))
+                while (state.scene?.view?.height != 140) delay(10)
+            }
+            assertEquals(20, state.scene!!.tiles.single().slice.top)
+            assertEquals(1, desktop.opens)
+            assertEquals(1, desktop.pages)
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun resizingDuringPrefetchDoesNotRepeatItOrSkipAuthorizationOnTurn() = runBlocking {
+        val desktop = Desktop(total = 2)
+        val state = ReaderState(this, desktop, prefs, entry.copy(member = chapters.last()), false) {}
+        try {
+            state.resume()
+            state.resize(IntSize(100, 110))
+            withTimeout(3000) {
+                while (state.scene == null) delay(10)
+                state.shown(state.scene!!)
+                while (desktop.pages < 2) yield()
+                state.resize(IntSize(100, 140))
+                while (state.scene?.view?.height != 140) delay(10)
+                state.shown(state.scene!!)
+                desktop.ready.complete(Unit)
+                desktop.prepared.await()
+                state.step(1)
+                while (state.problem == null && state.scene!!.pos.page == 1) delay(10)
+            }
+            assertEquals(2, desktop.pages)
+            assertEquals("expired", state.problem?.code)
+            assertEquals(1, state.scene!!.pos.page)
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun aDragKeepsItsImagePositionWhenTheWidthChangesDuringAuthorization() = runBlocking {
+        val desktop = Desktop()
+        val state = ReaderState(this, desktop, prefs, entry.copy(imageId = "spring", offset = .2f), false) {}
+        try {
+            state.resume()
+            state.resize(IntSize(100, 200))
+            withTimeout(3000) {
+                while (state.scene == null) delay(10)
+                state.beginGesture()
+                state.scroll(80f)
+                desktop.checking.await()
+                state.resize(IntSize(200, 400))
+                while (state.scene?.view?.width != 200) delay(10)
+            }
+            assertEquals(.28f, state.scene!!.progress.offset, .001f)
+            assertEquals(560, state.scene!!.offset)
+        } finally {
+            state.close()
+        }
     }
 
     @Test fun continuousStripsMeetWithoutAGapAndOfferTheNormalChapterAtTheEnd() = runBlocking {
@@ -48,20 +122,38 @@ class WindowTest {
         assertEquals(600, window.scroll(next, -320, tv = true).offset)
     }
 
-    private inner class Desktop : ViewerRemote {
+    private inner class Desktop(private val total: Int = 1) : ViewerRemote {
+        var opens = 0
+        var pages = 0
+        val ready = CompletableDeferred<Unit>()
+        val prepared = CompletableDeferred<Unit>()
+        val checking = CompletableDeferred<Unit>()
         override val computerId = "test"
         override val library = ViewerLibrary("work", "target", "current", false)
         override val cacheDir: File get() = error("正文不可写入磁盘")
         override suspend fun post(path: String, body: String): String {
+            if (path == "check") {
+                checking.complete(Unit)
+                yield()
+                if (prepared.isCompleted) throw ViewerFailure("expired", "会话已过期")
+            }
             if (path != "open") return body
+            opens++
+            yield()
             val id = JSONObject(body).getString("bookId")
             val strip = id != "fall"
             val size = if (strip) PageSize(100, 1000, 2) else PageSize(100, 100, 1)
-            return Json.encodeToString(Session(id, "v", 1, chapters, 1, strip, listOf(size)))
+            return Json.encodeToString(Session(id, "v", 1, chapters, total, strip, List(total) { size }))
         }
 
         override suspend fun fetch(path: String, body: String): ViewerBytes {
+            pages++
+            yield()
             val request = JSONObject(body)
+            if (request.getBoolean("prefetch")) {
+                ready.await()
+                prepared.complete(Unit)
+            }
             val id = request.getString("session")
             val bitmap = Bitmap.createBitmap(100, if (id == "fall") 100 else 500, Bitmap.Config.ARGB_8888)
             val buffer = ByteArrayOutputStream()
