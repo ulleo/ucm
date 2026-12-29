@@ -49,7 +49,7 @@ jobs:
       - name: 验证桌面功能、产物启动、重开与旧库恢复
         env:
           EHV_TEST_LAUNCH: '1'
-        run: go test -count=1 ./...
+        run: node package.mjs --test -count=1 ./...
       - name: 分别制作 Apple 芯片和 Intel 安装镜像
         if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'macOS'
         run: |
@@ -80,9 +80,9 @@ jobs:
         if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'Windows'
         run: |
           Copy-Item LICENSE build/LICENSE.txt
-          Compress-Archive -Path build/ucm.exe, build/LICENSE.txt -DestinationPath build/ucm.zip
+          Compress-Archive -Path build/ucm.exe, build/LICENSE.txt, build/libwebp.txt -DestinationPath build/ucm.zip
           Expand-Archive -Path build/ucm.zip -DestinationPath build/unpacked
-          foreach ($file in 'ucm.exe', 'LICENSE.txt') {
+          foreach ($file in 'ucm.exe', 'LICENSE.txt', 'libwebp.txt') {
             if ((Get-FileHash "build/$file").Hash -ne (Get-FileHash "build/unpacked/$file").Hash) {
               throw "ZIP 内容与验收文件不一致 $file"
             }

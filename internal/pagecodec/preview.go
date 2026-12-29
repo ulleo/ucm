@@ -13,6 +13,31 @@ import (
 	"golang.org/x/image/webp"
 )
 
+// Inspect originals with the same limits as the reader and covers.
+const (
+	PreviewBytes   = 24 << 20
+	previewPixels  = 24_000_000
+	ReaderSide     = 3840
+	playbackPixels = 64 << 20 // APNG and animated WebP
+)
+
+// The WebView plays the original bytes. Conversion has to encode a full
+// canvas for every frame and uses its own limits in checkAnimation.
+func withinPlaybackBudget(w, h, count, pixels int) bool {
+	return count >= 1 && count <= 1024 && w*h <= pixels/count
+}
+
+func withinGIFPlaybackBudget(w, h, count int, updatePixels int64) bool {
+	const maxUpdatePixels = 96 << 20
+	// Small GIF canvases can contain hundreds of partial updates. Bound
+	// both the pixels in those updates and the cost of full composited frames.
+	canvasLimit := maxUpdatePixels
+	if w*h <= 1<<20 {
+		canvasLimit = 448 << 20
+	}
+	return updatePixels <= maxUpdatePixels && withinPlaybackBudget(w, h, count, canvasLimit)
+}
+
 type Display struct {
 	Data       []byte
 	Type       string
@@ -38,7 +63,7 @@ func Preview(data []byte, maxSide, quality int, play bool) (result *Display) {
 	}
 	cfg, err := header(bytes.NewReader(data))
 	w, h := cfg.Width, cfg.Height
-	if err != nil || w <= 0 || h <= 0 || w > 24_000_000/h {
+	if err != nil || w <= 0 || h <= 0 || w > previewPixels/h {
 		return nil
 	}
 	r := bytes.NewReader(data)
@@ -46,9 +71,10 @@ func Preview(data []byte, maxSide, quality int, play bool) (result *Display) {
 	canvas := image.Rect(0, 0, w, h)
 	var src image.Image
 	var firstFrame bool
+	var stillPNG *pngFile
 	switch ext {
 	case ".jpg":
-		src, err = jpeg.Decode(r)
+		src, err = decodeJPEG(data, nil, false)
 	case ".bmp":
 		src, err = bmp.Decode(r)
 	case ".tiff":
@@ -59,10 +85,11 @@ func Preview(data []byte, maxSide, quality int, play bool) (result *Display) {
 			return nil
 		}
 		if p.count == 0 {
+			stillPNG = p
 			src, err = png.Decode(r)
 			break
 		}
-		if play && withinFrameBudget(w, h, p.count) {
+		if play && withinPlaybackBudget(w, h, p.count, playbackPixels) {
 			return &Display{Data: data, Type: "image/png"}
 		}
 		firstFrame = true
@@ -86,9 +113,9 @@ func Preview(data []byte, maxSide, quality int, play bool) (result *Display) {
 			src, err = decodeWebP(r)
 		}
 	case ".gif":
-		count, parseErr := gifFrames(data, nil)
+		count, updatePixels, parseErr := gifFrames(data, nil)
 		firstFrame = count > 1 || parseErr != nil
-		if firstFrame && play && parseErr == nil && withinFrameBudget(w, h, count) {
+		if firstFrame && play && parseErr == nil && withinGIFPlaybackBudget(w, h, count, updatePixels) {
 			return &Display{Data: data, Type: "image/gif"}
 		}
 		src, err = gif.Decode(r)
@@ -98,6 +125,22 @@ func Preview(data []byte, maxSide, quality int, play bool) (result *Display) {
 	}
 	if err != nil || src == nil {
 		return nil
+	}
+	if _, gray := src.(*image.Gray); gray && !firstFrame {
+		// Use the same tone curve as conversion. Unsupported metadata must
+		// not prevent reading an otherwise decodable original.
+		var m metadata
+		switch ext {
+		case ".jpg":
+			err = m.jpeg(data)
+		case ".tiff":
+			err = m.tiff(data, true)
+		case ".png":
+			err = m.png(stillPNG)
+		}
+		if err == nil {
+			_ = m.applyGrayICC(src)
+		}
 	}
 	return displayJPEG(src, maxSide, quality, firstFrame)
 }

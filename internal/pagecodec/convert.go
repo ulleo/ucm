@@ -24,10 +24,11 @@ import (
 // MaxBytes caps the input buffer. Callers stream larger entries unchanged.
 const MaxBytes = 64 << 20
 
-// Two pack writers can run together. Admit large or animated pages alone.
+const maxParallelPages = 6
+
 // The embedded lossless encoder peaked at 89 bytes/pixel on high-noise
-// samples. Allow headroom for the decoded image and keep most RAM free.
-var encoders sync.RWMutex
+// samples. Keep the limit for accepting a single page independent of the
+// smaller budget for running several encoders at once.
 var maxPixels = func() int {
 	ram := memory.TotalMemory()
 	if ram == 0 {
@@ -36,21 +37,68 @@ var maxPixels = func() int {
 	return int(min(ram/(6*112), 32<<20))
 }()
 
+// Parallelism bounds queued inputs and completed pages across all CBZ writers.
+func Parallelism() int {
+	cpus := runtime.GOMAXPROCS(0)
+	if cpus < 4 {
+		return 1
+	}
+	// Allow room for a typical two-megapixel page in each slot.
+	return min(cpus, maxParallelPages, max(1, encoders.limit/(2<<20)))
+}
+
+type pixelBudget struct {
+	cond        *sync.Cond
+	limit, used int
+}
+
+var encoders = pixelBudget{cond: sync.NewCond(&sync.Mutex{}), limit: min(maxPixels/2, 12<<20)}
+
+// A full-budget request runs alone. Hold this only while encoding or
+// inspecting pixels, never while waiting for an earlier page to be written.
+func (b *pixelBudget) reserve(pixels int) func() {
+	pixels = min(pixels, b.limit)
+	b.cond.L.Lock()
+	for b.used+pixels > b.limit {
+		b.cond.Wait()
+	}
+	b.used += pixels
+	b.cond.L.Unlock()
+	return func() {
+		b.cond.L.Lock()
+		b.used -= pixels
+		b.cond.Broadcast()
+		b.cond.L.Unlock()
+	}
+}
+
 type Conversion struct {
-	Data      []byte
-	Extension string
-	Warning   string
+	Data        []byte
+	Extension   string
+	Warning     string
+	ForcedColor bool
 }
 
 // Convert keeps the original bytes with a warning if a complete page cannot
 // be encoded safely. An integrity error leaves no usable output.
-func Convert(data []byte) (out Conversion, err error) {
+func Convert(data []byte) (Conversion, error) {
+	return convertPage(data, false)
+}
+
+func convertPage(data []byte, forceColor bool) (out Conversion, err error) {
 	if len(data) == 0 {
 		return Conversion{}, errors.New("图片文件为空")
 	}
 	ext, err := CheckedExtension(data, uint64(len(data)))
 	if err != nil {
 		return Conversion{}, err
+	}
+	if ext == "" {
+		var page unknownPage
+		page.Write(data)
+		if err := page.check(); err != nil {
+			return Conversion{}, err
+		}
 	}
 	out = Conversion{Data: data, Extension: ext}
 	// Metadata, dimensions or timing can rule out PNG conversion before the
@@ -75,18 +123,22 @@ func Convert(data []byte) (out Conversion, err error) {
 		out.Warning = "无法识别图片格式"
 		return out, nil
 	}
-	encoded, err := convert(data, out.Extension)
-	if err != nil {
-		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.As(err, new(jpeg.FormatError)) {
+	encoded, encodeErr := convert(data, out.Extension)
+	forced := forceColor && errors.Is(encodeErr, errColor)
+	if forced {
+		encoded, encodeErr = retryColor(data, out.Extension)
+	}
+	if encodeErr != nil {
+		if errors.Is(encodeErr, io.ErrUnexpectedEOF) || errors.Is(encodeErr, io.EOF) || errors.As(encodeErr, new(jpeg.FormatError)) {
 			return Conversion{}, errors.New("图片数据不完整或损坏")
 		}
-		if out.Extension == ".png" && corruptPNG(err) {
+		if out.Extension == ".png" && corruptPNG(encodeErr) {
 			return Conversion{}, errInvalidPNG
 		}
-		out.Warning = err.Error()
+		out.Warning = encodeErr.Error()
 		return out, nil
 	}
-	return Conversion{Data: encoded, Extension: ".webp"}, nil
+	return Conversion{Data: encoded, Extension: ".webp", ForcedColor: forced}, nil
 }
 
 var readHeader = map[string]func(io.Reader) (image.Config, error){
@@ -96,6 +148,14 @@ var readHeader = map[string]func(io.Reader) (image.Config, error){
 }
 
 func convert(data []byte, ext string) ([]byte, error) {
+	// Some header decoders may buffer the input, so reserve large files
+	// before inspecting dimensions. Animations also own the whole budget.
+	exclusive := runtime.GOMAXPROCS(0) < 4 || len(data) > MaxBytes/2 ||
+		ext == ".gif" || ext == ".png" && bytes.Contains(data, []byte("acTL"))
+	if exclusive {
+		release := encoders.reserve(encoders.limit)
+		defer release()
+	}
 	cfg, err := readHeader[ext](bytes.NewReader(data))
 	if err != nil {
 		// After the GIF signature has matched, DecodeConfig only reads
@@ -112,13 +172,13 @@ func convert(data []byte, ext string) ([]byte, error) {
 	case color.RGBA64Model, color.NRGBA64Model, color.Gray16Model, color.CMYKModel:
 		return nil, errColor
 	}
-	anim := ext == ".gif" || (ext == ".png" && bytes.Contains(data, []byte("acTL")))
-	if runtime.GOMAXPROCS(0) < 4 || cfg.Width*cfg.Height > maxPixels/2 || len(data) > MaxBytes/2 || anim {
-		encoders.Lock()
-		defer encoders.Unlock()
-	} else {
-		encoders.RLock()
-		defer encoders.RUnlock()
+	if !exclusive {
+		units := cfg.Width * cfg.Height
+		if ext == ".jpg" {
+			units = (units + jpegPixelsPerUnit - 1) / jpegPixelsPerUnit
+		}
+		release := encoders.reserve(units)
+		defer release()
 	}
 	var meta metadata
 	var img image.Image
@@ -129,10 +189,7 @@ func convert(data []byte, ext string) ([]byte, error) {
 	case ".gif":
 		return convertGIF(data, cfg.Width, cfg.Height)
 	case ".jpg":
-		if err := meta.jpeg(data); err != nil {
-			return nil, err
-		}
-		img, err = jpeg.Decode(r)
+		img, err = decodeJPEG(data, &meta, false)
 	case ".tiff":
 		if err := meta.tiff(data, true); err != nil {
 			return nil, err

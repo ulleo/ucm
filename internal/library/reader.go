@@ -76,7 +76,7 @@ func (b *Book) Page(ctx context.Context, number int, play bool) (*pagecodec.Disp
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	result := pagecodec.Preview(data, 3840, 92, play)
+	result := pagecodec.Preview(data, pagecodec.ReaderSide, 92, play)
 	if result == nil {
 		return nil, errors.New("图片损坏、过大或格式不受支持")
 	}

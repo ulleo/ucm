@@ -78,6 +78,33 @@ func TestAPNGCompositionAndPoster(t *testing.T) {
 	}
 }
 
+func TestAPNGPlaybackBudget(t *testing.T) {
+	// One transparent poster and tiny updates on a one-megapixel canvas.
+	// APNG counts each composited canvas, even for single-pixel updates.
+	var poster bytes.Buffer
+	w := zlib.NewWriter(&poster)
+	w.Write(make([]byte, (1+4*1024)*1024))
+	w.Close()
+	pixel := scanline("R")
+	for _, count := range []byte{64, 65} {
+		data := []byte("\x89PNG\r\n\x1a\n")
+		add := func(name string, p []byte) { data = append(data, chunk(name, p)...) }
+		add("IHDR", []byte{0, 0, 4, 0, 0, 0, 4, 0, 8, 6, 0, 0, 0})
+		add("acTL", []byte{0, 0, 0, count, 0, 0, 0, 0})
+		add("IDAT", poster.Bytes())
+		for i := range count {
+			add("fcTL", []byte{0, 0, 0, 2 * i, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 10, 0, 0})
+			add("fdAT", append([]byte{0, 0, 0, 2*i + 1}, pixel...))
+		}
+		add("IEND", nil)
+		if count == 65 {
+			firstFrame(t, data, true)
+		} else if p := pagecodec.Preview(data, pagecodec.ReaderSide, 92, true); p == nil || p.Type != "image/png" || !bytes.Equal(p.Data, data) {
+			t.Fatal("达到播放上限的 APNG 应原样返回")
+		}
+	}
+}
+
 func TestPNGIntegrityErrors(t *testing.T) {
 	src := apng(false)
 	header := bytes.Clone(src)
@@ -151,4 +178,39 @@ func TestAPNGTransparentBlend(t *testing.T) {
 	if got := img.At(0, 0); got != (color.NRGBA{15, 92, 131, 1}) {
 		t.Fatalf("与透明画布合成改变了像素 %v", got)
 	}
+}
+
+func TestPNGTrailingData(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewGray(image.Rect(0, 0, 2, 2))); err != nil {
+		t.Fatal(err)
+	}
+	original := buf.Bytes()
+	for _, tail := range [][]byte{{0}, []byte("auxiliary data with acTL and IEND\x00")} {
+		src := append(bytes.Clone(original), tail...)
+		for _, play := range []bool{false, true} {
+			want := pagecodec.Preview(original, 3840, 92, play)
+			got := pagecodec.Preview(src, 3840, 92, play)
+			if want == nil || got == nil || got.Type != "image/jpeg" || got.FirstFrame || !bytes.Equal(got.Data, want.Data) {
+				t.Errorf("带尾部数据的静态 PNG 预览不一致，播放=%v", play)
+			}
+		}
+		keep(t, src, ".png")
+		var copy bytes.Buffer
+		if n, err := pagecodec.CopyPNG(&copy, bytes.NewReader(src)); err != nil || int(n) != len(src) || !bytes.Equal(src, copy.Bytes()) {
+			t.Fatal("流式复制丢失了尾部数据")
+		}
+		src[len(original)-1] ^= 1
+		if pagecodec.Preview(src, 3840, 92, true) != nil {
+			t.Fatal("接受了 IEND 校验失败的图片")
+		}
+		if out, err := pagecodec.Convert(src); err == nil || out.Data != nil {
+			t.Fatal("尾部数据掩盖了损坏")
+		}
+	}
+	anim := append(apng(false), 0)
+	if pagecodec.Preview(anim, 3840, 92, true) != nil {
+		t.Fatal("不能直接向阅读窗口传输有附加数据的 APNG")
+	}
+	keep(t, anim, ".png")
 }

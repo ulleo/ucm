@@ -23,13 +23,13 @@ func gifBackground(area image.Rectangle, palette color.Palette) image.Rectangle 
 	return area
 }
 
-// gif.DecodeAll allocates all frame rectangles. Count their enclosing
-// blocks first so even a GIF made entirely of tiny updates is bounded.
+// gif.DecodeAll allocates all frame rectangles. Inspect their size and
+// count before conversion or playback without decoding any pixels.
 // Conversion also needs the disposal for each image: DecodeAll can carry
 // the preceding value into a frame with no graphic control extension.
-func gifFrames(b []byte, disposals []byte) (int, error) {
+func gifFrames(b []byte, disposals []byte) (count int, updatePixels int64, err error) {
 	if len(b) < 13 {
-		return 0, io.ErrUnexpectedEOF
+		return 0, 0, io.ErrUnexpectedEOF
 	}
 	table := func(flags byte) int {
 		if flags&128 == 0 {
@@ -39,48 +39,48 @@ func gifFrames(b []byte, disposals []byte) (int, error) {
 	}
 	word := func(pos int) int { return int(binary.LittleEndian.Uint16(b[pos:])) }
 	width, height := word(6), word(8)
-	count := 0
 	var disposal byte
 	for pos := 13 + table(b[10]); pos < len(b); {
 		switch b[pos] {
 		case 0x3b:
 			if count == 0 {
-				return 0, io.ErrUnexpectedEOF
+				return 0, 0, io.ErrUnexpectedEOF
 			}
-			return count, nil
+			return count, updatePixels, nil
 		case 0x2c:
 			if pos+10 > len(b) {
-				return 0, io.ErrUnexpectedEOF
+				return 0, 0, io.ErrUnexpectedEOF
 			}
 			w, h := word(pos+5), word(pos+7)
 			if w == 0 || h == 0 || word(pos+1)+w > width || word(pos+3)+h > height {
-				return 0, errFrames
+				return 0, 0, errFrames
 			}
 			if disposals != nil {
 				if count == len(disposals) {
-					return 0, errAnimationLimit
+					return 0, 0, errAnimationLimit
 				}
 				disposals[count], disposal = disposal, 0
 			}
 			count++
+			updatePixels += int64(w) * int64(h)
 			pos += 11 + table(b[pos+9]) // descriptor, local palette and LZW width
 			if pos >= len(b) || b[pos] == 0 {
-				return 0, io.ErrUnexpectedEOF
+				return 0, 0, io.ErrUnexpectedEOF
 			}
 		case 0x21:
 			if disposals != nil {
 				switch {
 				case bytes.HasPrefix(b[pos:], []byte("\x21\xff\x0bICCRGBG1012")):
-					return 0, errColor
+					return 0, 0, errColor
 				case bytes.HasPrefix(b[pos:], []byte("\x21\x01")):
-					return 0, errors.New("无法可靠保留 GIF 文本绘制块")
+					return 0, 0, errors.New("无法可靠保留 GIF 文本绘制块")
 				case pos+4 <= len(b) && bytes.HasPrefix(b[pos:], []byte("\x21\xf9\x04")):
 					disposal = b[pos+3] >> 2 & 7
 				}
 			}
 			pos += 2
 		default:
-			return 0, errFrames
+			return 0, 0, errFrames
 		}
 		for pos < len(b) {
 			n := int(b[pos])
@@ -90,12 +90,12 @@ func gifFrames(b []byte, disposals []byte) (int, error) {
 			}
 		}
 	}
-	return 0, io.ErrUnexpectedEOF
+	return 0, 0, io.ErrUnexpectedEOF
 }
 
 func convertGIF(data []byte, w, h int) ([]byte, error) {
-	var disposals [maxAnimationFrames]byte
-	count, err := gifFrames(data, disposals[:])
+	var disposals [maxConversionFrames]byte
+	count, _, err := gifFrames(data, disposals[:])
 	if err != nil {
 		return nil, err
 	}

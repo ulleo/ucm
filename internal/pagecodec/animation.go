@@ -11,21 +11,17 @@ import (
 
 var errAnimationLimit = errors.New("动画超出安全转码范围")
 
-const maxAnimationFrames = 1024
+const maxConversionFrames = 1024
 
 func checkAnimation(w, h, count, plays int) error {
 	if err := checkSize(w, h); err != nil {
 		return err
 	}
 	// A tiny canvas can still contain an excessive number of tiny frames.
-	if !withinFrameBudget(w, h, count) || plays < 0 || plays > 65535 {
+	if count < 1 || count > maxConversionFrames || w*h > (64<<20)/count || plays < 0 || plays > 65535 {
 		return errAnimationLimit
 	}
 	return nil
-}
-
-func withinFrameBudget(w, h, count int) bool {
-	return count >= 1 && count <= maxAnimationFrames && w*h <= (64<<20)/count
 }
 
 // Composite one frame at a time. Writing independent, full-canvas ANMF

@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	imageBytes = 24 << 20
+	imageBytes = pagecodec.PreviewBytes
 	coverSide  = 480 // The preview is at most 160 CSS pixels tall.
 )
 

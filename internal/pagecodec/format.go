@@ -4,14 +4,19 @@ import (
 	"bytes"
 	"encoding/binary"
 	"errors"
+	"fmt"
+	"io"
 )
 
 // CheckedExtension also checks the RIFF extent before copying or skipping
 // a WebP. RIFF counts bytes after its first 8 and may omit trailing data.
 func CheckedExtension(prefix []byte, size uint64) (string, error) {
 	ext := Extension(prefix)
-	if ext == ".webp" && uint64(binary.LittleEndian.Uint32(prefix[4:]))+8 > size {
-		return "", errors.New("WebP 数据不完整")
+	if ext == ".webp" {
+		declared := uint64(binary.LittleEndian.Uint32(prefix[4:])) + 8
+		if declared > size {
+			return "", fmt.Errorf("WebP 数据不完整（文件头声明 %d 字节，实际 %d 字节）", declared, size)
+		}
 	}
 	return ext, nil
 }
@@ -52,4 +57,42 @@ func Extension(prefix []byte) string {
 		}
 	}
 	return ""
+}
+
+// Only inspect unrecognized pages. An unsupported format alone is not
+// evidence of damage. Keep the same small sample for buffered and streamed pages.
+type unknownPage struct {
+	head [64]byte
+	used int
+	tail [2]byte
+}
+
+func (p *unknownPage) Write(data []byte) (int, error) {
+	p.used += copy(p.head[p.used:], data)
+	if n := len(data); n >= 2 {
+		copy(p.tail[:], data[n-2:])
+	} else if n == 1 {
+		p.tail[0], p.tail[1] = p.tail[1], data[0]
+	}
+	return len(data), nil
+}
+
+func (p *unknownPage) check() error {
+	if p.tail == [2]byte{0xff, 0xd9} {
+		return errors.New("无法识别图片格式，疑似 JPEG 文件头损坏")
+	}
+	if p.head == [64]byte{} {
+		return errors.New("图片文件头全为零，无法识别图片格式")
+	}
+	return nil
+}
+
+// CopyUnknown checks oversized unrecognized pages during the original copy.
+func CopyUnknown(dst io.Writer, src io.Reader) (int64, error) {
+	var page unknownPage
+	n, err := io.Copy(io.MultiWriter(dst, &page), src)
+	if err != nil {
+		return n, err
+	}
+	return n, page.check()
 }

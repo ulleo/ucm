@@ -1,22 +1,26 @@
 package pagecodec
 
 import (
-	"bytes"
 	"encoding/binary"
+	"errors"
 	"image"
-
-	"github.com/gen2brain/webp"
 )
 
+const webPQuality, webPMethod = 90, 0
+
+var errEncode = errors.New("webp: encode failed")
+
 func (m *metadata) encode(src image.Image, lossless bool) ([]byte, error) {
-	img := m.image(src)
-	var out bytes.Buffer
-	if err := webp.Encode(&out, img, webp.Options{Lossless: lossless, Quality: 90, Exact: true, Method: 0}); err != nil {
+	if err := m.applyGrayICC(src); err != nil {
 		return nil, err
 	}
-	data := out.Bytes()
+	img := m.image(src)
+	data, err := encodeWebP(img, lossless)
+	if err != nil {
+		return nil, err
+	}
 	if len(data) < 20 || Extension(data) != ".webp" {
-		return nil, webp.ErrEncode
+		return nil, errEncode
 	}
 	if len(m.icc) == 0 {
 		return data, nil
@@ -36,10 +40,15 @@ func (m *metadata) encode(src image.Image, lossless bool) ([]byte, error) {
 	return finishWebP(append(header, payload...)), nil
 }
 
+func validRGBICC(icc []byte) bool {
+	return len(icc) >= 128 && len(icc) <= maxICC && int(binary.BigEndian.Uint32(icc)) == len(icc) &&
+		string(icc[16:20]) == "RGB " && string(icc[36:40]) == "acsp"
+}
+
 func extendedWebP(rect image.Rectangle, flags byte, icc []byte) ([]byte, error) {
 	b := []byte("RIFF....WEBPVP8X\x0a\x00\x00\x00")
 	if len(icc) > 0 {
-		if len(icc) < 128 || len(icc) > maxICC || int(binary.BigEndian.Uint32(icc)) != len(icc) || string(icc[16:20]) != "RGB " || string(icc[36:40]) != "acsp" {
+		if !validRGBICC(icc) {
 			return nil, errColor
 		}
 		flags |= 0x20
