@@ -48,7 +48,23 @@ func Convert(data []byte) (out Conversion, err error) {
 	if len(data) == 0 {
 		return Conversion{}, errors.New("图片文件为空")
 	}
-	out = Conversion{Data: data, Extension: Extension(data)}
+	ext, err := CheckedExtension(data, uint64(len(data)))
+	if err != nil {
+		return Conversion{}, err
+	}
+	out = Conversion{Data: data, Extension: ext}
+	// Metadata, dimensions or timing can rule out PNG conversion before the
+	// decoder has seen all the chunks. Only recheck the original on fallback.
+	defer func() {
+		if recover() != nil {
+			out.Warning = "图片解码或编码异常"
+		}
+		if out.Extension == ".png" && out.Warning != "" {
+			if _, check := CopyPNG(io.Discard, bytes.NewReader(data)); check != nil {
+				out, err = Conversion{}, errInvalidPNG
+			}
+		}
+	}()
 	switch {
 	case out.Extension == ".webp":
 		return out, nil
@@ -59,13 +75,6 @@ func Convert(data []byte) (out Conversion, err error) {
 		out.Warning = "无法识别图片格式"
 		return out, nil
 	}
-	// Some third-party parsers panic on malformed metadata. A codec failure
-	// must never lose the complete entry or interrupt other books.
-	defer func() {
-		if recover() != nil {
-			out.Warning = "图片解码或编码异常"
-		}
-	}()
 	encoded, err := convert(data, out.Extension)
 	if err != nil {
 		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.As(err, new(jpeg.FormatError)) {

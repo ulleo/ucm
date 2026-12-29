@@ -3,7 +3,18 @@ package pagecodec
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 )
+
+// CheckedExtension also checks the RIFF extent before copying or skipping
+// a WebP. RIFF counts bytes after its first 8 and may omit trailing data.
+func CheckedExtension(prefix []byte, size uint64) (string, error) {
+	ext := Extension(prefix)
+	if ext == ".webp" && uint64(binary.LittleEndian.Uint32(prefix[4:]))+8 > size {
+		return "", errors.New("WebP 数据不完整")
+	}
+	return ext, nil
+}
 
 // Extension identifies the encoded format from a prefix (12 bytes for WebP).
 // APNG uses the PNG signature. Unknown content has no inferred extension.

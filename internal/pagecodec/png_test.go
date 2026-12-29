@@ -89,6 +89,26 @@ func TestPNGIntegrityErrors(t *testing.T) {
 	}
 }
 
+func TestAPNGFallbackChecksAllFrames(t *testing.T) {
+	src := apng(false)
+	first := bytes.Index(src, []byte("fcTL"))
+	control := src[first+4 : first+30]
+	control[23] = 3 // 2/3 s cannot be represented in whole milliseconds.
+	copy(src[first-4:], chunk("fcTL", control))
+	keep(t, src, ".png")
+	for _, name := range []string{"fcTL", "fdAT"} {
+		last := bytes.LastIndex(src, []byte(name))
+		incomplete := append(bytes.Clone(src[:last-4]), chunk("IEND", nil)...)
+		if out, err := pagecodec.Convert(incomplete); err == nil || out.Data != nil {
+			t.Errorf("放行了缺少最后一帧 %s 的动画", name)
+		}
+	}
+	src[len(src)-13] ^= 1
+	if out, err := pagecodec.Convert(src); err == nil || out.Data != nil {
+		t.Fatal("动画时长回退掩盖了最后一帧校验失败")
+	}
+}
+
 func TestPNGPaletteRetainsUnassociatedAlpha(t *testing.T) {
 	colors := color.Palette{color.NRGBA{15, 92, 131, 1}, color.NRGBA{7, 90, 12, 71}, color.NRGBA{210, 180, 120, 255}}
 	src := image.NewPaletted(image.Rect(0, 0, len(colors), 1), colors)
