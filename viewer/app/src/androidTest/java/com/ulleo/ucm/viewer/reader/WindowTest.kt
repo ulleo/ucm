@@ -183,7 +183,46 @@ class WindowTest {
         assertEquals(600, window.scroll(next, -320, tv = true).offset)
     }
 
-    private inner class Desktop(private val total: Int = 1, private val rejectPrefetch: Boolean = false) : ViewerRemote {
+    @Test fun shortLastStripPageMustReachTheBottomBeforeFinishing() = runBlocking {
+        checkShortLastPage(tv = false)
+        checkShortLastPage(tv = true)
+    }
+
+    private suspend fun CoroutineScope.checkShortLastPage(tv: Boolean) {
+        val history = History()
+        val card = Card("series", "四季", chapters, "seasons")
+        val start = ReadingStart("seasons", chapters[1], 2, "summer", if (tv) .38f else .699f)
+        val state = ReaderState(this, Desktop(total = 3, shortLast = true), prefs, start, tv, history::displayed)
+        try {
+            state.resume()
+            state.resize(IntSize(100, 400))
+            withTimeout(3000) {
+                while (state.scene == null) delay(10)
+                state.shown(state.scene!!)
+                state.flush()
+                assertEquals(start, history.plan(card).resume)
+                if (tv) state.step(1) else {
+                    state.beginGesture()
+                    state.scroll(1f)
+                }
+                while (state.scene?.offset != 700 && state.problem == null) delay(10)
+                assertNull(state.problem)
+                state.shown(state.scene!!)
+                state.flush()
+            }
+            assertEquals(ReadingStart("seasons", chapters[2]), history.plan(card).resume)
+            val waiting = history.plan(card.copy(members = chapters.take(2) + chapters[2].copy(readable = false)))
+            assertNull(waiting.resume)
+            assertEquals(3, waiting.lastRead?.page)
+            assertEquals(entry, history.plan(card.copy(members = chapters.take(2))).resume)
+        } finally {
+            state.close()
+        }
+    }
+
+    private inner class Desktop(
+        private val total: Int = 1, private val rejectPrefetch: Boolean = false, private val shortLast: Boolean = false,
+    ) : ViewerRemote {
         var opens = 0
         var pages = 0
         val ready = CompletableDeferred<Unit>()
@@ -203,8 +242,10 @@ class WindowTest {
             yield()
             val id = JSONObject(body).getString("bookId")
             val strip = id != "fall"
-            val size = if (strip) PageSize(100, 1000, 2) else PageSize(100, 100, 1)
-            return Json.encodeToString(Session(id, "v", 1, chapters, total, strip, List(total) { size }))
+            val sizes = List(total) {
+                if (strip && !(shortLast && it == total - 1)) PageSize(100, 1000, 2) else PageSize(100, 100, 1)
+            }
+            return Json.encodeToString(Session(id, "v", 1, chapters, total, strip, sizes))
         }
 
         override suspend fun fetch(path: String, body: String): ViewerBytes {
@@ -217,7 +258,8 @@ class WindowTest {
                 if (rejectPrefetch) throw ViewerFailure("unavailable", "下一章未入库")
             }
             val id = request.getString("session")
-            val bitmap = Bitmap.createBitmap(100, if (id == "fall") 100 else 500, Bitmap.Config.ARGB_8888)
+            val short = id == "fall" || shortLast && request.getInt("page") == total
+            val bitmap = Bitmap.createBitmap(100, if (short) 100 else 500, Bitmap.Config.ARGB_8888)
             val buffer = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, buffer)
             return ViewerBytes(buffer.toByteArray(), "v", id, request.getString("operation"), "image/png")
