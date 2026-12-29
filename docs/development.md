@@ -166,7 +166,7 @@
 ### 按页读取
 
 - [OpenBook](../internal/library/reader.go)与[封面](../internal/library/cover.go)共享来源定位和 CBZ 归属校验。释放数据库快照后再建[页索引](../internal/local/reader.go)。目录与 ZIP 按原件范围和自然序枚举当前图片，CBZ 保留包内顺序。浏览不逐页比对导入指纹，单页损坏不切换来源。
-- [页面请求](../frontend/src/reader.ts)通过 Wails 内置资源处理器读取 `GET /reader-pages/{会话编号}/{页码}`。仅接受当前会话和从 1 开始的有效页码，换书、关窗或切库后旧地址失效。[预览](../internal/pagecodec/preview.go)和封面共用两路解码，每页最多 24 MiB 和 2400 万像素。静图返回 JPEG，阅读长边最多 3840 像素，封面最多 480 像素。
+- [页面请求](../frontend/src/reader.ts)通过 Wails 内置资源处理器读取 `GET /reader-pages/{会话编号}/{页码}`。仅接受当前会话和从 1 开始的有效页码，换书、关窗或切库后旧地址失效。[预览](../internal/pagecodec/preview.go)和封面共用两路解码，每页最多 24 MiB 和 2400 万像素。静图返回 JPEG，阅读长边最多 3840 像素，封面最多 480 像素。静态 WebP 由 `x/image/webp.Decode` 在解码像素前核对 VP8X 画布和 VP8、VP8L 实际尺寸，[动态 WebP](../internal/pagecodec/preview_webp.go)逐帧核对。
 - GIF、APNG 和动态 WebP 在结构、长边及[动画开销](../internal/pagecodec/animation.go)检查通过后返回原字节。[ReaderImage](../frontend/src/ReaderImage.vue)预读静图时可提前解码，预读动图只保留 Blob。仅在当前页创建动图 URL，离页释放，翻回重新播放。WebView 播放失败时请求 `?still=1`。后端用 `X-Ucm-First-Frame: 1` 标记静态首帧，前端显示原因。未能安全取得首帧则按坏页处理。
 - [单页阅读组件](../frontend/src/MangaReader.vue)在当前页加载成功后预读相邻页，拖动进度条只预览页码，松手才跳页。换章回到第 1 页，保留工具栏的隐藏状态，并阻止按键重复和触控板惯性跳过首页。页码常显、页码位置和进度条位置保存在 `localStorage`，存储不可用时仍可在当前窗口调整。
 
