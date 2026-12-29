@@ -36,7 +36,7 @@ func TestProgressEventsCoalesceRunningStagesAndDeliverCompletion(t *testing.T) {
 		}
 		synctest.Wait()
 		now, _ := m.Progress(id)
-		if len(events) != 0 || now.Seq <= 1 || now.Packing.Bytes != 100 {
+		if len(events) != 0 || now.Seq <= 1 || now.Packing.Bytes != 100 || now.Packing.ReportedAtMS != time.Now().UnixMilli() {
 			t.Fatal(len(events), now)
 		}
 		time.Sleep(150 * time.Millisecond)

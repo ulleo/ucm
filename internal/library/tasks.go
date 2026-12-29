@@ -9,7 +9,13 @@ import (
 )
 
 func (s *Service) TaskProgress(id string) (tasks.Progress, error) {
-	return s.tasks.Progress(id)
+	p, err := s.tasks.Progress(id)
+	// A reloaded window missed the stop request made by the previous one.
+	if stop := s.stopWebP.Load(); stop != nil && *stop == p.ID && p.Status == "running" {
+		p.Stopping = true
+		p.EstimatedEndMS = 0
+	}
+	return p, err
 }
 
 func (s *Service) TaskSeen(id string) bool {
