@@ -20,7 +20,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.io.IOException
 import java.net.Proxy
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.SSLException
+import java.security.cert.CertificateException
+import javax.net.ssl.SSLPeerUnverifiedException
 
 @Serializable
 data class Session(
@@ -39,10 +40,14 @@ private fun offer() = JSONObject()
     .put("connectionMin", 1).put("connectionMax", 1)
     .put("readingMin", 1).put("readingMax", 1)
 
-private fun offline(error: IOException) = when (error) {
-    is ViewerFailure -> error
-    is SSLException -> ViewerFailure("identity", "电脑身份或地址已变化，请重新核对校验码")
-    else -> ViewerFailure("offline", "无法连接电脑，请检查网络和 UCM 远程阅读服务")
+private fun offline(error: IOException): ViewerFailure {
+    if (error is ViewerFailure) return error
+    // A closed connection can interrupt TLS before any certificate arrives.
+    val rejected = generateSequence<Throwable>(error) { it.cause }.any {
+        it is CertificateException || it is SSLPeerUnverifiedException
+    }
+    return if (rejected) ViewerFailure("identity", "电脑身份或地址已变化，请重新核对校验码")
+        else ViewerFailure("offline", "无法连接电脑，请检查网络和 UCM 远程阅读服务")
 }
 
 internal fun invalid(): Nothing = throw ViewerFailure("invalid", "无法识别电脑返回的资料")
