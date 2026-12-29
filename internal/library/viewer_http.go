@@ -69,6 +69,7 @@ func (v *Viewer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(invalidRequest)
 		return
 	}
+	before := v.replacements.Load()
 	if v.yieldToPacking(req, r.URL.Path) {
 		fail(busyViewer)
 		return
@@ -137,6 +138,11 @@ func (v *Viewer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if problem != nil {
+		// A publication may start and finish during open/check/page.
+		// A transient eligibility failure must never authorize skipping.
+		if problem.Code == unavailableBook.Code && before != v.replacements.Load() {
+			problem = retryViewer
+		}
 		fail(problem)
 		return
 	}
