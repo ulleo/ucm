@@ -75,6 +75,80 @@ func TestListAndSearchKeepCreationOrderAcrossPages(t *testing.T) {
 	}
 }
 
+func TestDefaultOrderKeepsLegacyBlankAndNullTimes(t *testing.T) {
+	books := openBrowsingSample(t, `
+		ALTER TABLE manga ADD COLUMN created_at DATETIME;
+		INSERT INTO manga (gid, title, status, created_at, updated_at) VALUES
+			('ehv:1', '甲', 'pending', NULL, '2026-01-01'),
+			('ehv:2', '乙', 'pending', '', '2026-01-01');`)
+	page, err := books.List(1)
+	if err != nil || len(page.Items) != 2 || page.Items[0].GID != "ehv:2" {
+		t.Fatalf("默认排序应沿用原查询，得到 %+v, %v", page, err)
+	}
+}
+
+func TestSearchSortedColumns(t *testing.T) {
+	books := openBrowsingSample(t, `
+      ALTER TABLE manga ADD COLUMN created_at DATETIME;
+      INSERT INTO manga (gid,title,final_title,status,category,language,created_at,updated_at) VALUES
+        ('ehv:10','Z','第2册','organized','B',NULL,'2026-02-01','2026-01-01'),
+        ('ehv:2','第10册','','pending',NULL,'a','2026-01-01','2026-02-01'),
+        ('ehv:3','第1册',NULL,'error','a','B',NULL,'2026-03-01');`)
+	for _, tc := range []struct {
+		key       string
+		asc, desc string
+	}{
+		{"title", "3 10 2", "2 10 3"},
+		{"status", "2 10 3", "3 10 2"},
+		{"category", "3 10 2", "10 3 2"},
+		{"language", "2 3 10", "3 2 10"},
+		{"gid", "2 3 10", "10 3 2"},
+		{"created_at", "2 10 3", "10 2 3"},
+	} {
+		for i, want := range []string{tc.asc, tc.desc} {
+			order := library.ListOrder{Key: tc.key, Descending: i == 1}
+			page, err := books.SearchSorted(1, "", "", "", nil, order)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, m := range page.Items {
+				got = append(got, strings.TrimPrefix(m.GID, "ehv:"))
+			}
+			if strings.Join(got, " ") != want {
+				t.Errorf("排序 %+v 得到 %v，预期 %s", order, got, want)
+			}
+		}
+	}
+	if _, err := books.SearchSorted(1, "", "", "", nil, library.ListOrder{Key: "title DESC"}); err == nil {
+		t.Fatal("应拒绝非白名单字段")
+	}
+}
+
+func TestSearchSortedBeforePagination(t *testing.T) {
+	books := openBrowsingSample(t, `
+      WITH RECURSIVE seq(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<23)
+      INSERT INTO manga (gid,title,status,updated_at)
+      SELECT 'ehv:' || n, '第1册', CASE WHEN n=23 THEN 'packed' ELSE 'pending' END,
+        CASE WHEN n=1 THEN '2026-01-02' ELSE '2026-01-01' END FROM seq;
+      INSERT INTO tag_definitions VALUES (1,'artist','alpha','甲');
+      INSERT INTO tags (manga_gid,tag_def_id) SELECT gid,1 FROM manga WHERE gid<>'ehv:22';`)
+	tag := &library.TagKey{Namespace: "artist", Name: "alpha"}
+	order := library.ListOrder{Key: "gid", Descending: true}
+	page, err := books.SearchSorted(99, "", "pending", "ehv", tag, order)
+	if err != nil || page.Stats.Total != 23 || page.Total != 21 || page.Page != 2 || len(page.Items) != 1 || page.Items[0].GID != "ehv:1" {
+		t.Fatalf("组合筛选后应先排序再定位到末页，得到 %+v, %v", page, err)
+	}
+	page, err = books.SearchSorted(1, "1", "", "", nil, order)
+	if err != nil || len(page.Items) != 20 || page.Items[0].GID != "ehv:1" || page.Items[1].GID != "ehv:23" {
+		t.Fatalf("精确命中编号优先，其他作品按指定顺序排列，得到 %+v, %v", page, err)
+	}
+	page, err = books.SearchSorted(2, "", "", "", nil, library.ListOrder{Key: "created_at"})
+	if err != nil || len(page.Items) != 3 || page.Items[0].GID != "ehv:22" || page.Items[2].GID != "ehv:1" || page.Items[2].CreatedAt != "" {
+		t.Fatalf("旧库按更新时间排序，同值保持原顺序，添加时间仍应留空，得到 %+v, %v", page, err)
+	}
+}
+
 func TestSearchBothTitlesAndKeepLibraryCounts(t *testing.T) {
 	path := database(t, schema+`;
       INSERT INTO manga (gid, title, final_title, status, updated_at) VALUES
@@ -410,7 +484,7 @@ func TestTreeOrdersChaptersAndSpecialsWithinEachFolder(t *testing.T) {
 	if len(series) != 2 || series[0].SeriesID != 42 || series[0].Status != "organized" || series[1].Name != "空系列" || series[1].Status != "" || len(series[1].Children) > 0 {
 		t.Fatalf("系列 = %+v", series)
 	}
-	want := []string{"序", "Ch.1", "Ch.2-3 夏秋", "Ch.10", "SP02 附录", "番外"}
+	want := []string{"序", "Ch.1", "Ch.2-3 夏秋", "Ch.10", "番外", "SP02 附录"}
 	members := series[0].Children
 	if len(members) != len(want) {
 		t.Fatalf("成员数 = %d", len(members))

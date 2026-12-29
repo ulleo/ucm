@@ -6,7 +6,8 @@ import { openReader } from './reader'
 import LibraryBrowser from './LibraryBrowser.vue'
 
 vi.mock('./library', () => ({
-  searchManga: vi.fn(), searchSource: vi.fn(), searchByTag: vi.fn(), getDetail: vi.fn(), getCover: vi.fn(async () => ''), loadTree: vi.fn(),
+  searchManga: vi.fn(), searchSource: vi.fn(), searchByTag: vi.fn(), searchSorted: vi.fn(),
+  getDetail: vi.fn(), getCover: vi.fn(async () => ''), loadTree: vi.fn(),
 }))
 vi.mock('./series', () => ({ getSeries: vi.fn() }))
 vi.mock('./reader', () => ({ openReader: vi.fn() }))
@@ -68,6 +69,72 @@ test('从全库统计筛选后回到第一页，搜索无结果时仍可清除�
 function listScroller(view: VueWrapper) {
   return view.get('table').element.parentElement!
 }
+
+test('表头按已提交的搜索词排序，切换顺序回首页，跳页和刷新保留顺序', async () => {
+  const result = { ...page, total: 60 }
+  const sorted = vi.mocked(library.searchSorted).mockImplementation(async number => ({ ...result, page: number }))
+  const ordinary = vi.mocked(library.searchManga).mockResolvedValue(result)
+  const view = mount(LibraryBrowser, { props: { initial: result } })
+  const input = view.get('[aria-label="搜索标题"]')
+  await input.setValue('已提交')
+  await view.get('form').trigger('submit')
+  await flushPromises()
+  await input.setValue('未提交')
+  await click(view, '下一页')
+  await click(view, '标题')
+  const asc = { key: 'title', descending: false }
+  expect(sorted).toHaveBeenLastCalledWith(1, '已提交', '', '', undefined, asc)
+  expect(view.get('th[aria-sort="ascending"]').text()).toBe('标题 ↑')
+  listScroller(view).scrollTop = 90
+  await view.get('[aria-label="漫画列表页码"]').setValue('3')
+  await click(view, '跳转')
+  expect(sorted).toHaveBeenLastCalledWith(3, '已提交', '', '', undefined, asc)
+  expect(listScroller(view).scrollTop).toBe(0)
+  await view.vm.refresh()
+  expect(sorted).toHaveBeenLastCalledWith(3, '已提交', '', '', undefined, asc)
+  expect(view.get('footer').text()).toContain('3 / 3')
+  await click(view, '标题')
+  expect(sorted).toHaveBeenLastCalledWith(1, '已提交', '', '', undefined, { key: 'title', descending: true })
+  expect(view.get('th[aria-sort="descending"]').text()).toBe('标题 ↓')
+  await click(view, '标题')
+  expect(ordinary).toHaveBeenLastCalledWith(1, '已提交', '')
+  expect(view.get('th[aria-sort="descending"]').text()).toBe('添加时间 ↓')
+  await click(view, '添加时间')
+  expect(sorted).toHaveBeenLastCalledWith(1, '已提交', '', '', undefined, { key: 'created_at', descending: false })
+  expect(view.get('th[aria-sort="ascending"]').text()).toBe('添加时间 ↑')
+  view.unmount()
+})
+
+test('排序沿用标签、来源和状态，改换字段失败时保留已显示的顺序、页码和滚动位置', async () => {
+  const sorted = vi.mocked(library.searchSorted).mockImplementation(async number => ({ ...page, page: number, page_size: 1 }))
+  vi.mocked(library.getDetail).mockResolvedValue(detail)
+  const view = mount(LibraryBrowser, { props: { initial: page } })
+  await click(view, 'GID')
+  await click(view, '四季')
+  await view.get('button[aria-label="查找 artist:alpha"]').trigger('click')
+  await flushPromises()
+  await view.get('[aria-label="漫画来源"]').setValue('ehv')
+  await flushPromises()
+  await click(view, '已整理')
+  const tag = { namespace: 'artist', name: 'alpha' }
+  expect(sorted).toHaveBeenLastCalledWith(1, '', 'organized', 'ehv', tag, { key: 'gid', descending: false })
+  const field = '[aria-label="漫画列表排序字段"]'
+  await view.get(field).setValue('category')
+  await flushPromises()
+  await click(view, '下一页')
+  listScroller(view).scrollTop = 120
+  sorted.mockRejectedValueOnce(new Error('排序未完成'))
+  await view.get(field).setValue('language')
+  await flushPromises()
+  expect(view.get('[role="alert"]').text()).toContain('排序未完成')
+  expect(view.get('th[aria-sort="ascending"]').text()).toBe('分类 ↑')
+  expect(view.get<HTMLSelectElement>(field).element.value).toBe('category')
+  expect(view.get('footer').text()).toContain('2 / 2')
+  expect(listScroller(view).scrollTop).toBe(120)
+  await view.vm.refresh()
+  expect(sorted).toHaveBeenLastCalledWith(2, '', 'organized', 'ehv', tag, { key: 'category', descending: false })
+  view.unmount()
+})
 
 test('从目录树返回同一页时保留列表位置，改按标签查找则从首条开始', async () => {
   vi.mocked(library.loadTree).mockResolvedValue([{ name: '春', status: a.status, children: [{ gid: a.gid, name: a.title, status: a.status }] }])
@@ -730,7 +797,7 @@ test.each([['春', a.gid, 'Ch.1 春'], ['冬', 'ehv:4', 'Ch.2 冬'], ['雪', 'eh
   vi.mocked(library.getDetail).mockClear().mockResolvedValue({ ...detail, gid })
   vi.mocked(getSeries).mockResolvedValue({
     id: 43, name: '合集', target_folder: '', description: '', cross_folder: true, count: 1,
-    members: [{ gid, title, chapter: '1', sort_order: 1, sp: '', is_special: false }],
+    members: [{ gid, title, chapter: '1', sort_order: 1, chapter_order: 0, sp: '', is_special: false }],
   })
   const view = mount(LibraryBrowser, { props: { initial: { ...page, writable: true } } })
   await click(view, '目录树')
@@ -766,6 +833,24 @@ test('只读库可在右侧打开系列成员，不调用工作库的系列管�
   expect(view.get('button[aria-current="true"]').attributes('title')).toBe('Ch.1 春')
   expect(view.get('[aria-label="漫画详情"]').text()).toContain(a.gid)
   expect(getSeries).not.toHaveBeenCalled()
+  view.unmount()
+})
+
+test('只读系列按章节降序时同号成员保持树序', async () => {
+  vi.mocked(library.loadTree).mockResolvedValue([{ name: '作者', status: 'organized', children: [
+    { name: '合集', series_id: 43, status: 'organized', cover_gid: a.gid, children: [
+      { name: 'Ch.1 甲', gid: a.gid, status: 'packed' },
+      { name: 'Ch.1 乙', gid: b.gid, status: 'packed' },
+      { name: 'Ch.2 丙', gid: 'local:3', status: 'packed', chapter_order: 2 },
+    ] },
+  ] }])
+  const view = mount(LibraryBrowser, { props: { initial: page } })
+  await click(view, '目录树')
+  await click(view, '作者')
+  await click(view, '合集')
+  await view.get('[aria-label="系列成员排序字段"]').setValue('chapter')
+  await view.get('[aria-label="系列成员切换排序方向"]').trigger('click')
+  expect(view.get('[aria-label="系列详情"]').text()).toMatch(/丙.*甲.*乙/)
   view.unmount()
 })
 

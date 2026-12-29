@@ -1,4 +1,5 @@
 import { Call, dialogs, service } from './bridge'
+import type { ListOrder } from './listView'
 import type { kinds } from './local'
 export { dialogs, service }
 
@@ -36,6 +37,10 @@ export function searchManga(page: number, title: string, status: string): Promis
 
 export function searchSource(page: number, keyword: string, status: string, source: string, tag?: TagKey): Promise<Page> {
   return Call.ByName(service + '.SearchSource', page, keyword, status, source, tag ?? null)
+}
+
+export function searchSorted(page: number, keyword: string, status: string, source: string, tag: TagKey | undefined, order: ListOrder): Promise<Page> {
+  return Call.ByName(service + '.SearchSorted', page, keyword, status, source, tag ?? null, order)
 }
 
 export interface Tag {
@@ -80,6 +85,7 @@ export interface TreeNode {
   status: Manga['status'] | ''
   series_id?: number
   cover_gid?: string
+  chapter_order?: number
   gid?: string
   ambiguous?: boolean
   is_special?: boolean
@@ -135,8 +141,15 @@ export function saveManga(gid: string, edit: MangaEdit): Promise<Detail> {
   return Call.ByName(service + '.SaveManga', gid, edit)
 }
 
-export function packManga(gid: string): Promise<{ path: string; pages: number; skipped: string[] }> {
-  return Call.ByName(service + '.Pack', gid)
+interface PackResult {
+  path: string
+  pages: number
+  skipped: string[]
+  forced_color_pages?: number
+}
+
+export function packManga(gid: string, forceColor = false): Promise<PackResult> {
+  return Call.ByName(service + (forceColor ? '.PackForceColor' : '.Pack'), gid)
 }
 
 export function organize(gid: string): Promise<void> {

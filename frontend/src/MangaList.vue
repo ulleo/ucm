@@ -2,15 +2,43 @@
 import { computed, ref } from 'vue'
 import { states } from './status'
 import { useLibraryViews } from './editor'
+import ListPager from './ListPager.vue'
+import ListSort from './ListSort.vue'
 import UiIcon from './UiIcon.vue'
 import type { Page } from './library'
+import type { ListOrder } from './listView'
 
-const props = defineProps<{ data: Page; busy: boolean; filtered: boolean; canAdd?: boolean; selected?: string }>()
-defineEmits<{ sources: []; changePage: [page: number]; select: [gid: string] }>()
+const props = defineProps<{ data: Page; order: ListOrder; busy: boolean; filtered: boolean; canAdd?: boolean; selected?: string }>()
+const emit = defineEmits<{ sources: []; changePage: [page: number]; select: [gid: string]; sort: [order: ListOrder] }>()
 const pages = computed(() => Math.ceil(props.data.total / props.data.page_size) || 1)
 const { hasDraft } = useLibraryViews()
 const scroller = ref<HTMLElement>()
 defineExpose({ scroller })
+
+const columns = [
+  { key: 'title', label: '标题', style: '' },
+  { key: 'status', label: '状态', style: 'w-24' },
+  { key: 'category', label: '分类', style: 'category w-24' },
+  { key: 'language', label: '语言', style: 'language w-20' },
+  { key: 'gid', label: 'GID', style: 'gid w-32' },
+  { key: 'created_at', label: '添加时间', style: 'added w-44' },
+]
+const active = computed(() => props.order.key ? props.order : { key: 'created_at', descending: true })
+
+function sort(order: ListOrder) {
+  emit('sort', order.key === 'created_at' && order.descending ? { key: '', descending: false } : order)
+}
+
+function nextOrder(key: string): ListOrder {
+  if (props.order.key !== key) return { key, descending: false }
+  return props.order.descending ? { key: '', descending: false } : { key, descending: true }
+}
+
+function sortHint(key: string) {
+  const next = nextOrder(key)
+  if (!next.key) return '恢复默认顺序'
+  return next.descending ? '降序排列' : '升序排列'
+}
 
 const date = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
@@ -26,16 +54,20 @@ function formatDate(value?: string) {
 <template>
   <section aria-label="漫画列表" :aria-busy="busy"
            class="@container flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
+    <ListSort class="compact-order" label="漫画列表" :fields="columns" :model-value="active"
+              :disabled="busy || !data.stats.total" @update:model-value="sort" />
     <div ref="scroller" class="flex min-h-0 flex-1 flex-col overflow-auto">
       <table class="w-full table-fixed text-left text-sm">
         <thead class="sticky top-0 z-10 bg-slate-50 text-xs text-slate-600">
           <tr>
-            <th>标题</th>
-            <th class="w-24">状态</th>
-            <th class="category w-24">分类</th>
-            <th class="language w-20">语言</th>
-            <th class="gid w-32">GID</th>
-            <th class="added w-44" aria-sort="descending" title="首次添加到整理库的时间（本地时间）">添加时间 ↓</th>
+            <th v-for="{ key, label, style } in columns" :key="key" :class="style" scope="col"
+                :aria-sort="key === active.key ? (active.descending ? 'descending' : 'ascending') : undefined">
+              <button type="button" :disabled="busy || !data.stats.total" @click="sort(nextOrder(key))"
+                      :title="(key === 'created_at' ? '首次添加到整理库的时间（本地时间） · ' : '') + sortHint(key)"
+                      :aria-label="label + '，' + sortHint(key)">
+                {{ label }}{{ key === active.key ? (active.descending ? ' ↓' : ' ↑') : '' }}
+              </button>
+            </th>
           </tr>
         </thead>
         <tbody class="divide-y divide-slate-100">
@@ -81,18 +113,12 @@ function formatDate(value?: string) {
         </template>
       </div>
     </div>
-    <footer class="flex shrink-0 items-center gap-2 border-t border-slate-200 px-4 py-2 text-[13px] text-slate-600 tabular-nums">
+    <footer class="flex shrink-0 flex-wrap items-center gap-2 border-t border-slate-200 px-4 py-2 text-[13px] text-slate-600 tabular-nums">
       <span class="mr-auto" aria-live="polite">
         <template v-if="busy">正在搜索…</template>
         <template v-else>{{ filtered ? '筛选结果' : '共' }} {{ data.total }} 本</template>
       </span>
-      <button class="secondary" :disabled="busy || data.page <= 1" @click="$emit('changePage', data.page - 1)">
-        <UiIcon name="previous" class="size-3.5" />上一页
-      </button>
-      <span class="min-w-12 text-center" aria-live="polite">{{ data.page }} / {{ pages }}</span>
-      <button class="secondary" :disabled="busy || data.page >= pages" @click="$emit('changePage', data.page + 1)">
-        下一页<UiIcon name="next" class="size-3.5" />
-      </button>
+      <ListPager label="漫画列表" :page="data.page" :pages="pages" :disabled="busy" @change="$emit('changePage', $event)" />
     </footer>
   </section>
 </template>
@@ -105,12 +131,15 @@ th, td {
   text-overflow: ellipsis;
 }
 th { height: 2.25rem; font-weight: 500; box-shadow: inset 0 -1px var(--color-slate-200); }
+th button { width: 100%; height: 2.125rem; justify-content: flex-start; gap: 0.25rem; padding: 0; font-size: inherit; outline-offset: -2px; }
+th:not([aria-sort]) button::after { content: '↕'; color: var(--color-slate-400); }
+th[aria-sort], th button:enabled:hover { color: var(--color-teal-800); }
+.compact-order { display: none; }
 td { height: 2.75rem; color: var(--color-slate-600); font-size: 0.8125rem; }
 th:first-child, td:first-child { padding-left: 1.125rem; }
 tr.selected { background: #e6f5f2; box-shadow: inset 3px 0 var(--color-teal-600); }
 button.title { color: var(--color-slate-800); padding: 0.15rem 0; min-width: 0; text-align: left; }
 tr:hover button.title, tr.selected button.title { color: var(--color-teal-800); }
-footer button { font-size: 0.8125rem; min-height: 2rem; padding: 0.25rem 0.6rem; }
 @container (width < 896px) {
   th, td { padding-inline: 0.5rem; }
   th:nth-child(2) { width: 5rem; }
@@ -121,6 +150,7 @@ footer button { font-size: 0.8125rem; min-height: 2rem; padding: 0.25rem 0.6rem;
 }
 @container (width < 760px) {
   .added { display: none; }
+  .compact-order { display: flex; padding: 0.375rem 0.75rem; justify-content: flex-end; border-bottom: 1px solid var(--color-slate-200); }
 }
 @container (width < 660px) {
   .category, .language { display: none; }
@@ -128,7 +158,6 @@ footer button { font-size: 0.8125rem; min-height: 2rem; padding: 0.25rem 0.6rem;
 @container (width < 480px) {
   .gid { display: none; }
   footer { padding-inline: 0.625rem; gap: 0.25rem; }
-  footer button { padding-inline: 0.4rem; }
 }
 @media (max-height: 640px) {
   td { height: 2.5rem; }

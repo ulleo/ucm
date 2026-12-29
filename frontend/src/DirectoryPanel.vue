@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, shallowRef, watch } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import type { BatchTagEdit, TreeNode } from './library'
 import BatchTags from './BatchTags.vue'
 import DirectorySeries from './DirectorySeries.vue'
+import ListPager from './ListPager.vue'
+import ListSort from './ListSort.vue'
+import { orderedItems, useListPage, type ListOrder } from './listView'
 import SeriesDetection from './SeriesDetection.vue'
 import FetchTagsButton from './FetchTagsButton.vue'
 import UiIcon from './UiIcon.vue'
@@ -33,20 +36,32 @@ function select(gid: string, event: Event) {
 
 const summary = computed(() => {
   const counts = { pending: 0, organized: 0, packed: 0, error: 0 }
-  const titles = new Map<string, string>()
+  const titles = new Map<string, { title: string; series: string; label: string }>()
   const titleCounts = new Map<string, number>()
   directorySize(props.node, (gid, book, parent) => {
     if (book.status) counts[book.status]++
-    const title = parent === props.node ? book.name : parent.name + ' · ' + book.name
-    titles.set(gid, title)
-    titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1)
+    const series = parent === props.node ? '' : parent.name
+    const label = series ? series + ' · ' + book.name : book.name
+    titles.set(gid, { title: book.name, series, label })
+    titleCounts.set(label, (titleCounts.get(label) ?? 0) + 1)
   })
-  for (const [gid, title] of titles) {
-    if (titleCounts.get(title)! > 1) titles.set(gid, title + ' · ' + gid)
+  for (const [gid, item] of titles) {
+    if (titleCounts.get(item.label)! > 1) item.label += ' · ' + gid
   }
   return { counts, titles }
 })
 const works = computed(() => summary.value.titles)
+const fields = [
+  { key: 'title', label: '显示名称' }, { key: 'series', label: '系列名称' },
+  { key: 'gid', label: 'GID' }, { key: 'selected', label: '勾选状态' },
+]
+const order = ref<ListOrder>({ key: '', descending: false })
+const ordered = computed(() => orderedItems([...works.value], order.value, ([gid, item], key) => {
+  if (key === 'selected') return selectedGIDs.value.has(gid)
+  if (key === 'gid') return gid
+  return key === 'series' ? item.series : item.title
+}))
+const { page, pages, visible, list } = useListPage(ordered, order)
 const downloads = computed(() => [...works.value.keys()].filter(gid => !gid.startsWith('local:')))
 function organize() {
   const gids = selected.value.length ? [...selected.value] : [...works.value.keys()]
@@ -92,6 +107,7 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
   <template v-if="writable">
     <div class="flex shrink-0 flex-wrap items-center gap-2 border-y border-slate-200 bg-slate-50 px-4 py-1.5 text-xs">
       <h3 class="mr-auto font-semibold text-slate-700">目录内漫画</h3>
+      <ListSort v-if="works.size" v-model="order" :fields="fields" label="目录内漫画" />
       <span aria-live="polite" class="font-medium tabular-nums" :class="selected.length ? 'text-teal-800' : 'text-slate-600'">
         已选 {{ selected.length }} 本
       </span>
@@ -102,14 +118,16 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
                 @click="batchActions?.focus()">跳到批量操作</button>
       </div>
     </div>
-    <div class="min-h-20 flex-1 overflow-auto px-2 py-1" role="group" aria-label="目录内漫画">
-      <label v-for="[gid, title] in works" :key="gid"
+    <div ref="list" class="min-h-20 flex-1 overflow-auto px-2 py-1" role="group" aria-label="目录内漫画">
+      <label v-for="[gid, item] in visible" :key="gid"
              class="flex cursor-pointer items-start gap-2.5 rounded-md px-2 py-2 hover:bg-slate-50 has-checked:bg-teal-50 has-checked:text-teal-950">
         <input type="checkbox" :checked="selectedGIDs.has(gid)" :value="gid" @change="select(gid, $event)"
-               :aria-label="'选择' + title" class="mt-0.5 size-4 shrink-0 accent-teal-700">
-        {{ title }}
+               :aria-label="'选择' + item.label" class="mt-0.5 size-4 shrink-0 accent-teal-700">
+        {{ item.label }}
       </label>
     </div>
+    <ListPager v-if="pages > 1" :page="page" :pages="pages" label="目录内漫画"
+               class="shrink-0 border-t border-slate-200 px-2 py-1" @change="page = $event" />
     <footer ref="batchActions" tabindex="-1" aria-label="批量操作"
             class="flex max-h-[45%] shrink-0 flex-wrap items-center gap-1.5 overflow-auto border-t border-slate-200 bg-slate-50 px-3 py-2.5 focus-visible:-outline-offset-2">
       <button v-if="tasks" :class="selected.length ? 'primary' : 'secondary'" :disabled="!works.size || tasks.running.value" @click="organize">

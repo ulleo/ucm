@@ -263,6 +263,7 @@ const viewsKey: InjectionKey<{
   writable: boolean
   canWrite: ComputedRef<boolean>
   hasTarget: () => boolean
+  webPEnabled: () => boolean
   singlePack: ReturnType<typeof createSinglePack>
   editor: (gid: string) => Editor
   hasDraft: (gid: string) => boolean
@@ -273,7 +274,7 @@ const viewsKey: InjectionKey<{
   registerTree: (load: () => Promise<void>) => void
 }> = Symbol('library')
 
-export function provideLibraryViews(writable: boolean, reloadPage: () => Promise<void>, hasTarget: () => boolean) {
+export function provideLibraryViews(writable: boolean, reloadPage: () => Promise<void>, hasTarget: () => boolean, webPEnabled: () => boolean) {
   // Keep the working-copy views and local drafts mounted while writes are paused.
   const tasks = useTasks()
   const singlePack = tasks?.singlePack ?? createSinglePack()
@@ -341,7 +342,7 @@ export function provideLibraryViews(writable: boolean, reloadPage: () => Promise
     return session
   }
 
-  const views = { writable, canWrite, hasTarget, singlePack, editor, hasDraft, draftCount, saveChapter, removeMember, deleteSeries, registerTree, refresh: () => refresh() }
+  const views = { writable, canWrite, hasTarget, webPEnabled, singlePack, editor, hasDraft, draftCount, saveChapter, removeMember, deleteSeries, registerTree, refresh: () => refresh() }
   provide(viewsKey, views)
   return views
 }

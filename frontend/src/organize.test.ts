@@ -258,6 +258,36 @@ test('目录勾选按显示名称区分同名作品，仅整理选定的编号',
   view.unmount()
 })
 
+test('目录按全部漫画排序，跳页保留勾选，全选按目录原序提交所有页', async () => {
+  const view = await open(() => book)
+  const children = Array.from({ length: 51 }, (_, i) => ({
+    gid: 'ehv:' + (i + 1), name: '作品' + (51 - i), status: 'organized',
+  }))
+  api.loadTree.mockResolvedValue([{ name: '作者', children }])
+  await click(view, '目录树')
+  await click(view, '作者')
+  const rows = () => view.get('[aria-label="目录内漫画"]').findAll('label')
+  expect(rows()).toHaveLength(25)
+  expect(rows()[0].text()).toBe('作品51')
+  await view.get('[aria-label="选择作品51"]').setValue(true)
+  await view.get('[aria-label="目录内漫画排序字段"]').setValue('title')
+  expect(rows()[0].text()).toBe('作品1')
+  await view.get('[aria-label="选择作品1"]').setValue(true)
+  const target = view.get('[aria-label="目录内漫画页码"]')
+  await target.setValue('3')
+  await target.trigger('keydown.enter')
+  expect(rows().map(row => row.text())).toEqual(['作品51'])
+  expect(view.get<HTMLInputElement>('[aria-label="选择作品51"]').element.checked).toBe(true)
+  expect(view.text()).toContain('已选 2 本')
+  await click(view, '全选')
+  expect(view.text()).toContain('已选 51 本')
+  api.startOrganize.mockResolvedValue('整理')
+  api.taskProgress.mockResolvedValue({ task_id: '整理', status: 'running' })
+  await click(view, '整理所选')
+  expect(api.startOrganize).toHaveBeenCalledWith(children.map(item => item.gid))
+  view.unmount()
+})
+
 test.each([false, true])('筛选不缩小目录整理范围，完成后刷新目录、统计和失败明细，仅整理勾选项 %s', async selected => {
   const view = await open(() => book)
   const summer = { gid: 'ehv:1', status: 'pending', name: '夏' }
