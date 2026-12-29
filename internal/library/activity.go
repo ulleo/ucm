@@ -66,10 +66,10 @@ func (*Dialogs) AppVersion() string {
 // contents of WebView events to the file writer.
 var actions = strings.Fields(`
 	Open Search SearchByTag Detail VisitGallery Tree TagNamespaces SearchTags SetTagManual SaveManga BatchSetTags
-	SearchSource LocalSources SaveLocalSource PreviewLocal ApplyLocal PreviewLocalRemoval RemoveLocalSource
+	SearchSource SearchSorted LocalSources SaveLocalSource PreviewLocal ApplyLocal PreviewLocalRemoval RemoveLocalSource
 	StartLocalPreview PendingLocalPreview LocalPreviewResult StartLocalApply
-	Pack Organize MoveToTag MoveManga StartOrganize StartFetchTags StartBatchPack
-	StartPackAll StartScan StartDeepScan StartTargetScan ConfirmSource TaskProgress TaskSeen CreateSeries ListSeries AddSeriesMembers
+	Pack PackForceColor Organize MoveToTag MoveManga StartOrganize StartFetchTags StartBatchPack
+	StartPackAll StartScan StartDeepScan StartDeepScanWithWebP StartTargetScan ConfirmSource TaskProgress TaskSeen CreateSeries ListSeries AddSeriesMembers
 	Series UpdateSeries RemoveSeriesMember DeleteSeries ReorderSeries DetectSeries
 	ApplyDetectedSeries Resume Settings SyncTags Configure.create Configure.import
 	Configure.open Configure.save Preview Select Reveal RevealLogs RevealPacked
@@ -147,8 +147,11 @@ func (s *Service) observeTask(phase string, report tasks.Report, run func(tasks.
 		"stale": r.StalePacked, "restored": r.RestoredPacked, "conflicts": r.SourceConflicts,
 		"errors": len(r.Errors), "warnings": len(r.Warnings) + r.PreviewWarnings,
 	}
-	if phase == targetScanPhase || phase == string(quickScan) || phase == string(deepScan) {
+	if phase == targetScanPhase || phase == string(quickScan) || phase == string(deepScan) || phase == localPreviewPhase {
 		end["verified"] = r.Verified
+	}
+	if r.SourceWebP != nil {
+		end["source_webp"] = r.SourceWebP
 	}
 	l.record("task_end", end)
 	return r, err

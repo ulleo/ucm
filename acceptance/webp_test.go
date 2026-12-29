@@ -204,8 +204,8 @@ func recoverWebPSeries(t *testing.T, converted, backup, downloads string, source
 	p.Download = downloads
 	_, err = s.Configure(library.Setup{Mode: "save", Paths: p})
 	check(t, err)
-	if r := complete(t, s, s.StartDeepScan); r.New != 0 || len(r.SourceCandidates) != 0 || r.Verified != 1 {
-		t.Fatalf("应自动接回 EhViewer 原件 %+v", r)
+	if r := complete(t, s, s.StartDeepScan); r.New != 0 || len(r.SourceCandidates) != 0 || r.Verified != 4 || r.LocalArchives != 3 || r.EHVArchives != 1 {
+		t.Fatalf("应自动接回 EhViewer 原件并核验两种来源的 WebP 包 %+v", r)
 	}
 	src, err := s.SaveLocalSource(source)
 	check(t, err)

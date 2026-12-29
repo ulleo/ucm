@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ulleo/ucm/internal/cbz"
 	"github.com/ulleo/ucm/internal/safepath"
 	"github.com/ulleo/ucm/internal/tasks"
 )
@@ -86,17 +87,17 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 	if len(gids) >= preloadTagsAt {
 		db.preloadTags(p)
 	}
-	var writers packWriters
 	tracker := packTracker{
 		update: disk.Progress, start: started, sample: started, total: r.Total,
 		state: tasks.PackProgress{All: all, Stage: "checking"},
 	}
+	pipeline := packPipeline{tracker: &tracker, stats: &stats}
 	for i, gid := range gids {
 		report(i+1, r.Total, "正在打包 · "+gid)
 		if disk.Progress != nil {
 			tracker.processed(r)
 		}
-		job, reusable := db.takeStaged(p)
+		job, reusable := pipeline.take(db, p, i)
 		if job != nil && !reusable {
 			stats.Replanned++
 			stats.addWork(i+1, job)
@@ -116,20 +117,13 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 		if job == nil && err == nil {
 			job, err = disk.startPack(db, p, book)
 			if err == nil {
-				group := db.planGroup(p, job, gids[i+1:])
-				stats.Prefetched += len(group) - 1
-				if disk.Progress != nil {
-					tracker.begin(i, group)
-				}
-				start := time.Now()
-				writers.prepare(group)
-				stats.wait += time.Since(start)
+				pipeline.prepare(db, p, i, job, gids[i+1:])
 			}
 		}
 		var result *PackResult
 		if err == nil {
 			if disk.Progress != nil && tracker.state.Stage != "publishing" {
-				tracker.publish(i, len(db.ahead)+1)
+				tracker.publish(i, len(pipeline.pending.jobs)+1)
 			}
 			result, err = job.finish(db, p)
 			stats.addWork(i+1, job)
@@ -146,6 +140,7 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 			continue
 		}
 		r.Success++
+		pipeline.prefetch(db, p, job, gids[i+1:])
 		stats.Pages += result.Pages
 		stats.Bytes += job.prepared.Size()
 		if len(result.Skipped) > 0 {
@@ -162,19 +157,83 @@ func (j *packJob) independent() bool {
 		(j.book.PackedPath == "" || j.book.PackedPath == j.target.rel)
 }
 
-// A rejected job is returned to the batch owner for cleanup and accounting.
-func (db *packSession) takeStaged(p Paths) (*packJob, bool) {
-	if len(db.ahead) == 0 {
+// Each group keeps its original catalog even if a preceding commit,
+// trigger or recovery invalidates the session's current snapshot.
+type packGroup struct {
+	jobs        []*packJob
+	plannedWith *cbz.Catalog
+}
+
+type packPipeline struct {
+	pending, next packGroup
+	writers       packWriters
+	writing       sync.WaitGroup
+	tracker       *packTracker
+	stats         *packStats
+}
+
+// Only the batch owner plans, promotes and publishes jobs. Even the first
+// job of a prefetched group must pass the normal reuse check.
+func (q *packPipeline) take(db *packSession, p Paths, index int) (*packJob, bool) {
+	if len(q.pending.jobs) == 0 && len(q.next.jobs) > 0 {
+		q.pending, q.next = q.next, packGroup{}
+		if q.tracker.update != nil {
+			q.tracker.promote(index)
+		}
+		start := time.Now()
+		q.writing.Wait()
+		syncGroup(q.pending.jobs)
+		q.stats.wait += time.Since(start)
+	}
+	if len(q.pending.jobs) == 0 {
 		return nil, false
 	}
-	job := db.ahead[0]
-	db.ahead = db.ahead[1:]
-	return job, db.reusable(job, p)
+	job := q.pending.jobs[0]
+	q.pending.jobs = q.pending.jobs[1:]
+	return job, db.reusable(job, p, q.pending.plannedWith)
+}
+
+// Replanning a single book must not overwrite a queued group or borrow
+// either reusable writer until the background group releases both.
+func (q *packPipeline) prepare(db *packSession, p Paths, index int, first *packJob, remaining []string) {
+	group := packGroup{jobs: []*packJob{first}, plannedWith: db.catalog}
+	if first.independent() && len(q.pending.jobs) == 0 && len(q.next.jobs) == 0 {
+		group.extend(db, p, first.packStorage, remaining, nil)
+		q.stats.Prefetched += len(group.jobs) - 1
+		q.pending = group
+		q.pending.jobs = group.jobs[1:]
+	}
+	start := time.Now()
+	q.writing.Wait()
+	if q.tracker.update != nil {
+		q.tracker.begin(index, group.jobs)
+	}
+	q.writers.write(group.jobs)
+	syncGroup(group.jobs)
+	q.stats.wait += time.Since(start)
+}
+
+// Let the first book commit before planning more work. A shorter group
+// stopped at a dependency or the end of the request, so don't look past it.
+func (q *packPipeline) prefetch(db *packSession, p Paths, first *packJob, remaining []string) {
+	pending := q.pending.jobs
+	if len(pending) != syncGroupSize-1 || len(remaining) <= len(pending) || !first.independent() || db.catalog != q.pending.plannedWith {
+		return
+	}
+	q.next = packGroup{plannedWith: db.catalog}
+	q.next.extend(db, p, first.packStorage, remaining[len(pending):], pending)
+	if jobs := q.next.jobs; len(jobs) > 0 {
+		q.stats.Prefetched += len(jobs)
+		if q.tracker.update != nil {
+			q.tracker.prefetch(jobs)
+		}
+		q.writing.Go(func() { q.writers.write(jobs) })
+	}
 }
 
 // An external copy may have restored a missing CBZ since planning. In that
 // case check it from scratch, including the ordinary packed/skip decision.
-func (db *packSession) reusable(j *packJob, p Paths) bool {
+func (db *packSession) reusable(j *packJob, p Paths, plannedWith *cbz.Catalog) bool {
 	_, err := os.Lstat(j.target.dest)
 	if !os.IsNotExist(err) {
 		return false
@@ -182,7 +241,7 @@ func (db *packSession) reusable(j *packJob, p Paths) bool {
 	if db.refresh(db, p) != nil {
 		return false
 	}
-	if db.catalog == db.plannedWith {
+	if db.catalog == plannedWith {
 		return true
 	}
 	// A failure or trigger invalidates the snapshot, not necessarily the CBZ.
@@ -192,7 +251,7 @@ func (db *packSession) reusable(j *packJob, p Paths) bool {
 		return false
 	}
 	next, err := j.packStorage.plan(db, p, book)
-	return err == nil && next.independent() && next.originalRoot == j.originalRoot &&
+	return err == nil && next.independent() && next.originalRoot == j.originalRoot && reflect.DeepEqual(next.local, j.local) &&
 		next.target.rel == j.target.rel && next.target.dest == j.target.dest
 }
 
@@ -200,41 +259,41 @@ const syncGroupSize = 16
 
 // Stop at the first dependency. Its normal turn will see every preceding
 // commit or rollback, including any names that were freed or claimed.
-func (db *packSession) planGroup(p Paths, first *packJob, remaining []string) []*packJob {
-	group := []*packJob{first}
-	// Replanning one book must not replace the rest of its staged group.
-	if len(db.ahead) > 0 || !first.independent() {
-		return group
-	}
-	db.plannedWith = db.catalog
-plan:
-	for _, gid := range remaining[:min(len(remaining), syncGroupSize-1)] {
+func (g *packGroup) extend(db *packSession, p Paths, disk packStorage, remaining []string, previous []*packJob) {
+	for _, gid := range remaining[:min(len(remaining), syncGroupSize-len(g.jobs))] {
 		book, err := db.loadBook(db, p, gid)
 		if err != nil {
 			break
 		}
-		next, err := first.packStorage.plan(db, p, book)
-		if err != nil || db.catalog != db.plannedWith || !next.independent() {
+		next, err := disk.plan(db, p, book)
+		if err != nil || db.catalog != g.plannedWith || !next.independent() {
 			break
 		}
-		for _, prev := range group {
-			if prev.book.GID == gid || safepath.Overlaps(prev.target.dest, next.target.dest) {
-				break plan
-			}
-		}
-		if err := next.openTemp(); err != nil {
+		// Opening a temporary file may create its parent. Check both groups
+		// first, so that directory cannot claim an earlier book's filename.
+		if conflictsWithGroup(next, previous) || conflictsWithGroup(next, g.jobs) {
 			break
 		}
-		group = append(group, next)
+		if err := next.openTemp(true); err != nil {
+			break
+		}
+		g.jobs = append(g.jobs, next)
 	}
-	db.ahead = group[1:]
-	return group
+}
+
+func conflictsWithGroup(next *packJob, group []*packJob) bool {
+	for _, prev := range group {
+		if prev.book.GID == next.book.GID || safepath.Overlaps(prev.target.dest, next.target.dest) {
+			return true
+		}
+	}
+	return false
 }
 
 // Two reusable buffers per batch, regardless of archive size or group length.
 type packWriters [2]*bufio.Writer
 
-func (writers *packWriters) prepare(group []*packJob) {
+func (writers *packWriters) write(group []*packJob) {
 	for i := range min(len(group), len(writers)) {
 		if writers[i] == nil {
 			writers[i] = bufio.NewWriterSize(nil, 4<<20)
@@ -242,7 +301,6 @@ func (writers *packWriters) prepare(group []*packJob) {
 	}
 	if len(group) == 1 {
 		group[0].writeTemp(writers[0])
-		group[0].syncTemp()
 		return
 	}
 	jobs := make(chan *packJob, len(group))
@@ -260,8 +318,16 @@ func (writers *packWriters) prepare(group []*packJob) {
 		})
 	}
 	workers.Wait()
-	// Keep the original descriptors. Finish every full sync and close before
-	// the owner can publish the first CBZ or change any SQLite reservation.
+}
+
+// All write handles stay with their original jobs. Finish the entire
+// group's full sync and close before publishing its first CBZ.
+func syncGroup(group []*packJob) {
+	if len(group) == 1 {
+		group[0].syncTemp()
+		return
+	}
+	var workers sync.WaitGroup
 	for _, job := range group {
 		workers.Go(job.syncTemp)
 	}

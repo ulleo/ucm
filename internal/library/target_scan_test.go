@@ -106,9 +106,10 @@ func TestTargetScanRecoversSeriesRangesSpecialsAndDistinctTags(t *testing.T) {
 		}
 		path := filepath.Join(p.Kavita, d.PackedPath)
 		before := readBytes(t, path)
-		if result, err := s.Pack(sample.gid); err != nil || result.Path != d.PackedPath || !bytes.Equal(before, readBytes(t, path)) {
+		if result, err := s.Pack(sample.gid); err != nil || result.Path != d.PackedPath || !result.Rebuild {
 			t.Fatal(result, err)
 		}
+		checkRepackedCBZ(t, before, path)
 	}
 	if got := targetScan(t, s); got.New != 0 || got.Verified != 4 {
 		t.Fatal(got)

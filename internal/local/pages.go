@@ -155,16 +155,16 @@ func (s *scanner) fingerprint(item *Item, pages []file) error {
 			name = fmt.Sprintf("%04d%s", i+1, path.Ext(name))
 		}
 		page.Reset()
-		read := func(src io.Reader, size uint64) error {
+		read := func(src io.Reader, info fs.FileInfo) error {
 			if s.out == nil {
 				_, err := io.Copy(page, src)
 				return err
 			}
-			return s.out(name, size, io.TeeReader(src, page))
+			return s.out(name, info, io.TeeReader(src, page))
 		}
 		if p.entry != nil {
 			if err := cbz.ReadVerifiedEntry(p.entry, func(src io.Reader) error {
-				return read(src, p.entry.UncompressedSize64)
+				return read(src, p.entry.FileInfo())
 			}); err != nil {
 				return err
 			}
