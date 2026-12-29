@@ -24,7 +24,7 @@
 
 ## 状态和分组
 
-[列表筛选](../frontend/src/LibraryBrowser.vue)用成功返回的页码、来源、状态和关键词标识[漫画列表](../frontend/src/MangaList.vue)。条件变化后重建列表以显示首条结果，输入中、查询失败和原条件刷新不重置滚动。进入目录树前记录列表滚动位置，返回时等列表渲染后恢复。换页、条件变化或切换标签时清除记录。切换标签时先隐藏旧列表，失败可重试。列表错误只在列表视图显示。验证见[浏览测试](../frontend/src/browse.test.ts)。
+[列表筛选](../frontend/src/LibraryBrowser.vue)用成功返回的页码、来源、状态、关键词和[排序条件](#列表排序与跳页)标识[漫画列表](../frontend/src/MangaList.vue)。条件变化后重建列表以显示首条结果，输入中、查询失败和原条件刷新不重置滚动。进入目录树前记录列表滚动位置，返回时等列表渲染后恢复。换页、条件变化或切换标签时清除记录。切换标签时先隐藏旧列表，失败可重试。列表错误只在列表视图显示。验证见[浏览测试](../frontend/src/browse.test.ts)。
 
 **判断是否进入全库打包，先看 `manga.target_folder`。** [`allPackGIDs`](../internal/library/pack_batch.go) 选取目标分组非 `NULL` 且非 `_unknown` 的记录，不按 `status` 筛选。实际写包还需要有效的候选路径、可用内容和明确的文件归属。
 
@@ -51,9 +51,9 @@
 
 | 界面入口 | Go 方法 | 读取范围和工作库变化 |
 | --- | --- | --- |
-| 漫画来源 → 本地目录 → 扫描预览 | [`StartLocalPreview`、`LocalPreviewResult`、`StartLocalApply`](../internal/library/local_tasks.go) | 后台预览图片目录和 ZIP，按任务编号读取候选。确认时后台重扫并[复核预览、整批提交勾选项](../internal/library/local_apply.go) |
-| 漫画来源 → 扫描 EhViewer | [`StartScan`](../internal/library/scan.go) | 同步下载源和可选的导出库。维持同一书库的已入库状态时只查路径、ZIP 结构和根级 `ComicInfo.xml`。恢复已入库状态仍需完整核验 |
-| 更多工具 → EhViewer 深度校验 | [`StartDeepScan`](../internal/library/scan.go) | 同样同步下载源。对路径和 XML 匹配的包逐项校验 CRC，计算内容指纹并与已有记录比较 |
+| 漫画来源 → 本地目录 → 快速扫描并预览 | [`StartLocalPreview`、`LocalPreviewResult`、`StartLocalApply`](../internal/library/local_tasks.go) | 后台盘点图片目录和 ZIP，核验本来源登记包并同步状态，按任务编号读取候选。确认时后台重扫并[复核预览、整批提交勾选项](../internal/library/local_apply.go) |
+| 漫画来源 → EhViewer → 快速扫描 | [`StartScan`](../internal/library/scan.go) | 同步下载源和可选的导出库。维持同一书库的已入库状态时只查路径、ZIP 结构和根级 `ComicInfo.xml`。恢复已入库状态仍需完整核验 |
+| 更多工具 → 深度扫描 | [`StartDeepScanWithWebP`、`StartDeepScan`](../internal/library/scan.go) | 下载源可用时同步 EhViewer。对两类来源已登记且路径和 XML 匹配的包逐项校验 CRC、比对内容指纹。默认再检查原件 WebP，取消勾选时用原入口跳过原件解码 |
 | 更多工具 → 从 CBZ 恢复 | [`StartTargetScan`](../internal/library/target_scan.go) | 独立递归盘点 CBZ，复扫也完整核验。可重建或补录工作库，保留已有整理资料，不同步下载记录、不清理作品、不改写 CBZ |
 
 入口验证见[首次添加与复扫](../frontend/src/LocalSources.test.ts)、[工作库设置](../frontend/src/Settings.test.ts)、[恢复与目标切换](../frontend/src/TargetScan.test.ts)和[任务与切库草稿](../frontend/src/tasks.test.ts)。
@@ -66,6 +66,8 @@
 2. [预览](../frontend/src/LocalScan.vue)可修正资料。自动识别优先取[原件 XML](../internal/local/metadata.go)，缺项参考规则和原件名称。确认导入新书时生成 `local:<UUID>`，不沿用外来编号，不分组或加入系列。已有作品仅在勾选「重用资料规则」时重新应用，保留手改字段和单本标签排除记录。
 3. 按来源 ID 和相对路径定位原件，按页序比较图片内容。预览筛选同时查找已确定的 `gid` 和 `matches` 中的候选编号，方便定位重复项与接回冲突。换图默认跳过。接受替换保留编号和整理结果，已入库的退回待重打。另建新书会解除旧记录的来源关联，保留旧记录与旧包。
 4. 仅在可靠扫描范围内确认原件缺失且无入库登记时可勾选清理。停用保留全部记录。[移除来源](../internal/library/local_books.go)按 `packed_path` 统计去留，确认后仅删除无登记的关联作品，有登记的解除来源关联。两种操作都保留原件和 CBZ。
+
+**后台复扫与入库登记**　先在事务外读取原件，再在同一事务中[核对本来源登记包](../internal/library/reconcile.go)、读取最新记录并生成预览令牌。同步 `PreviewLocal` 保持只读。后台复扫成功且 `stale_packed` 或 `restored_packed` 非零时[刷新列表和详情](../frontend/src/tasks.ts)。验证见[后台复扫](../internal/library/local_tasks_test.go)和[界面测试](../frontend/src/LocalSources.test.ts)。
 
 **进度和预览的有效期**　`local_preview` 和 `local_apply` 共用[任务栏](../frontend/src/TaskBar.vue)。[扫描进度](../internal/local/progress.go)以根层可扫描的子目录和 ZIP 各一项、根层散图合计一项计数。根层整树合并时按一项计算。无需为统计再遍历原件。工作库比对阶段总量未知，确认写入时按所选项计数。
 
@@ -89,9 +91,17 @@
 3. [`importGallery`](../internal/library/scan.go) 按 GID 建档。新书写入原始标题、`source_path`、待整理状态与时间戳。优先取导出库的非空标题，缺少时用目录名去掉编号前缀。扫描不会分组、创建系列或填写章节。
 4. 已有记录缺少导出资料时只更新变化的来源路径。有下载记录时可同步令牌、分类、非空原始标题、日文标题和语言，并补齐缺少的标签。保留整理后标题、子标题、备注、目标分组和系列关系。空 `source_path` 的记录单独走[接回原件](#接回原件)，当次跳过导出资料同步。
 
-**哪些记录会消失？** 离线扫描和深度校验的 [`reconcile`](../internal/library/reconcile.go) 跳过本地漫画。原先登记了来源路径、现确认该路径不存在，且当前没有登记包或同一书库中的登记包也确认缺失，才清理作品及其标签、系列关联。空来源路径不算丢源。书库不可访问或登记书库不同都不能证明旧包已丢失。
+深扫时，下载目录未配置或不存在可跳过同步。若因权限或链接问题无法在写入前完成[来源路径保护检查](../internal/library/sources.go)，整次任务失败。
 
-**哪些书会核验 CBZ？** 清理判断之后，`reconcile` 只核验 `packed` 和 `organized`。没有登记路径时省去读取标签、系列和生成 XML 的步骤，异常的 `packed` 仍会回退。旧库触发器可能在核对前一本时改动后一本的路径，有触发器且书库可用时仍逐本重读。即使留有路径，`pending` 和 `error` 也会跳过核验。接回原件另行比对内容，离线扫描也可能读完整个包。
+**哪些记录会消失？** 仅在成功读取 EhViewer 下载目录的扫描中，原先登记了来源路径、现确认该路径不存在，且当前没有登记包或同一书库中的登记包也确认缺失，才清理该 EhViewer 作品及其标签、系列关联。空来源路径不算丢源。书库不可访问或登记书库不同都不能证明旧包已丢失。同步和缺源清理都不涉及本地原件。
+
+### 两类来源共用的 CBZ 核验
+
+[`scanScope` 和 `reconcile`](../internal/library/reconcile.go) 统一选择登记、检查目标书库可用性和处理核验结果。快速扫描限定来源，检查 `packed` 和 `organized`。深度扫描还覆盖已登记的无源作品以及 `pending` 和 `error` 的登记包，保留这两种手动状态。手动状态不能转移书库归属，异库同路径文件记为未核验，不补写指纹。没有登记路径时无需读取标签、系列或生成 XML，异常的 `packed` 仍回退。旧库有触发器时，先枚举扫描范围内的作品，逐本计数和清理前再检查当前登记，避免漏掉前一本触发器补登的包。扣除预期的状态、指纹和书库归属写入后，若 `total_changes()` 仍有变化，下次核对登记包前重建路径占用表。提交前复核退回和恢复的状态、路径及所属书库，恢复时另核对输出是否改变，清理时检查作品和登记键是否已删除。结果不符则整次回滚。
+
+EhViewer 同步期间，若已入库作品因书库离线或单包路径不安全而未核验，[扫描任务](../internal/library/scan.go)用只读连接读取同步前的已提交资料，通过与 `MarkChanged` 共用的 [`packedOutputChanged`](../internal/library/edit.go) 比较本次事务生成的目标路径和 XML。只有实际输出变化才退回已整理。可正常核验的包直接与同步后资料比较。
+
+[核验与状态更新](../internal/library/archive_check.go)共用路径、ZIP、[描述比较](../internal/cbz/verify.go)和指纹判定。快扫仅在维持同库 `packed` 状态时跳过正文。恢复 `organized` 或转移书库归属须完整核验。[接回 EhViewer 原件](../internal/library/source_match.go)另行逐项比对内容，快扫也会读完整包。EhViewer 允许附件，本地另查[根级图片、重名和页序](../internal/local/archive.go)，从同一数据流计算原件与成品指纹。已确认换版时，即使成品指纹仍匹配，也不能把旧包恢复为已入库。见[本地快扫和联合深扫测试](../internal/library/local_archive_test.go)、[混合来源验收](../acceptance/local_sources_test.go)及[WebP 验收](../acceptance/webp_test.go)。
 
 验证见 [下载源扫描与清理](../internal/library/scan_test.go)、[目标书库复扫和冲突保护](../internal/library/target_scan_test.go) 和 [目标扫描界面](../frontend/src/TargetScan.test.ts)。
 
@@ -117,7 +127,7 @@
 
 **批量设置**　[目录树](../frontend/src/DirectoryPanel.vue)把勾选的 GID 交给 [`BatchSetTags`](../internal/library/batch_tags.go) 去重后整批写入。[扫描预览](../frontend/src/LocalScan.vue)只为筛选内已勾选的导入和重用项暂存操作，确认时在同一事务内先应用单本修正，再按顺序执行批量设置。两处均按命名空间追加或替换，语言和分类分别补空或覆盖，未填的字段不动。验证见[目录批量设置](../internal/library/batch_tags_test.go)和[本地扫描批量设置](../internal/library/local_batch_tags_test.go)。
 
-**查找**　[列表搜索](../internal/library/list.go) 支持标题、GID、标签原名和译名。点击标签调用 `SearchByTag`，精确匹配命名空间和原名。选定来源类型或具体本地来源时调用 `SearchSource`，可叠加状态和精确标签。导出库的 `FEMALE`、`MALE`、`MISC`、`MIXED`、`OTHER` 列统一[映射](../internal/library/export.go)到 `tag`，网页刷新则保留[网页分类](../internal/library/website.go)。同名但命名空间不同的标签不会互相命中。
+**查找**　[列表搜索](../internal/library/list.go) 支持标题、GID、标签原名和译名。默认顺序下，点击标签调用 `SearchByTag`，选定来源类型或具体本地来源时调用 `SearchSource`。指定排序时统一调用 `SearchSorted`。标签精确匹配命名空间和原名，可叠加来源和状态。导出库的 `FEMALE`、`MALE`、`MISC`、`MIXED`、`OTHER` 列统一[映射](../internal/library/export.go)到 `tag`，网页刷新则保留[网页分类](../internal/library/website.go)。同名但命名空间不同的标签不会互相命中。
 
 **联网刷新**　全库补全调用 `StartFetchTags(nil)`，只选没有任何标签的 EhViewer 作品。传入 GID 列表会刷新指定的 EhViewer 作品，跳过本地漫画，空列表不处理任何作品。联网需要导出记录、令牌和网络凭据。[`saveGallery`](../internal/library/fetch.go) 同时用网页非空标题更新原标题和日文标题，保留整理后标题，按打包输出变化判断是否待重打。
 
@@ -157,6 +167,14 @@
 
 操作见[独立窗口浏览漫画](../README.md#独立窗口浏览漫画)。关于选书、来源和章序的取舍见[阅读与整理](agents/domain.md#阅读与整理)。
 
+### 列表排序与跳页
+
+[漫画列表](../frontend/src/MangaList.vue)通过 [LibraryBrowser](../frontend/src/LibraryBrowser.vue) 保留成功查询的排序、筛选和页码。默认顺序沿用原查询，指定排序时调用 [SearchSorted](../internal/library/list.go)。字段映射到固定 SQL 表达式，按中文自然顺序比较文本，状态按待整理、已整理、已入库、有错误排列。精确 GID 命中仍置顶，旧库没有添加时间列时按更新时间排。空值置后，同值用 rowid 稳定排序，最后取每页 20 本。见[跨页查询](../internal/library/browse_test.go)及[失败回退测试](../frontend/src/browse.test.ts)。
+
+其余清单先筛选，再由 [orderedItems 与 useListPage](../frontend/src/listView.ts) 生成稳定排序的视图，每页 25 项。切换[排序字段或方向](../frontend/src/ListSort.vue)回首页，结果缩减时自动收回越界页。[跳页控件](../frontend/src/ListPager.vue)接受数字，支持回车提交。跨页选中、预览修改和提交使用原数据。[系列成员](../frontend/src/SeriesPanel.vue)和[系列识别](../frontend/src/SeriesDetection.vue)使用后端提供的 `chapter_order`。识别预览在生成确认令牌后按组计算名次，界面仅重排成员副本。[本地扫描](../internal/library/local_scan.go)对原始卷号和章号分别计算名次，空值不分配名次，升降序都置后。见[公共控件](../frontend/src/listView.test.ts)、[本地来源](../frontend/src/LocalSources.test.ts)、[WebP 盘点](../frontend/src/WebP.test.ts)、[目录](../frontend/src/organize.test.ts)、[系列](../frontend/src/series.test.ts)和[候选原件](../frontend/src/TargetScan.test.ts)测试。
+
+[章序计算](../internal/library/chapter_order.go)参考 [Kavita v0.9.2 扫描器](https://github.com/Kareadita/Kavita/blob/v0.9.2/Kavita.Services/Scanner/ParseScannedFiles.cs#L1211-L1343)和[阅读查询](https://github.com/Kareadita/Kavita/blob/v0.9.2/Kavita.Database/Extensions/ChapterQueryExtensions.cs#L14-L30)。先按卷、散章和特典分组。章号沿用 [ComicInfo 清理规则](https://github.com/Kareadita/Kavita/blob/v0.9.2/Kavita.Services/Extensions/ComicInfoExtensions.cs#L33-L42)，逗号按小数点处理，卷号保持独立。散章兼容全角数字，按数字、范围较小端或数字前缀预排，同值再按忽略大小写的章号排列。按顺序计算单精度章序值，重复基数的后缀每次递增 0.1，再按最终值稳定排序。因此 `15.05` 可以排在 `15.HU` 前。原始章号和预计包名中的显式 `SP` 加数字参与特典排序，单独对卷号列排序时仍按普通卷号处理。特典有正数 SP 时仅按 SP 整数序号排，未编号和零号并列。没有正数编号时按文件名自然排序，相同显式零号保留本地次序。只有带恢复标记且标题仍与合成标题吻合时，才用恢复的副标题推算文件名。重复章号逐本参与计算，显示时共享首本的名次，以免影响后续数字后缀的顺序。自然顺序相同的未编号特典也共享名次。并列时优先沿用可见分支顺序，再按成员保存顺序处理分支外的同号作品。目录树按全系列计算后再给各分支排序，封面与连读涵盖跨目录和待整理作品。见[章序样例](../internal/library/chapter_order_test.go)、[跨目录连读](../internal/library/reader_series_test.go)和[预览令牌测试](../internal/library/local_chapter_sort_test.go)。
+
 ### 打开与跨章
 
 1. 单本与系列详情共用[封面按钮](../frontend/src/MangaCover.vue)。[目录树](../frontend/src/tree.ts)保留用户选中的系列编号，点击封面或占位图时将它和 GID 传给 `OpenReader`。系列封面取全系列首本，即使只读库的当前分支只显示部分成员。
@@ -167,7 +185,8 @@
 
 - [OpenBook](../internal/library/reader.go)与[封面](../internal/library/cover.go)共享来源定位和 CBZ 归属校验。释放数据库快照后再建[页索引](../internal/local/reader.go)。目录与 ZIP 按原件范围和自然序枚举当前图片，CBZ 保留包内顺序。浏览不逐页比对导入指纹，单页损坏不切换来源。
 - [页面请求](../frontend/src/reader.ts)通过 Wails 内置资源处理器读取 `GET /reader-pages/{会话编号}/{页码}`。仅接受当前会话和从 1 开始的有效页码，换书、关窗或切库后旧地址失效。[预览](../internal/pagecodec/preview.go)和封面共用两路解码，每页最多 24 MiB 和 2400 万像素。静图返回 JPEG，阅读长边最多 3840 像素，封面最多 480 像素。静态 WebP 由 `x/image/webp.Decode` 在解码像素前核对 VP8X 画布和 VP8、VP8L 实际尺寸，[动态 WebP](../internal/pagecodec/preview_webp.go)逐帧核对。
-- GIF、APNG 和动态 WebP 在结构、长边及[动画开销](../internal/pagecodec/animation.go)检查通过后返回原字节。[ReaderImage](../frontend/src/ReaderImage.vue)预读静图时可提前解码，预读动图只保留 Blob。仅在当前页创建动图 URL，离页释放，翻回重新播放。WebView 播放失败时请求 `?still=1`。后端用 `X-Ucm-First-Frame: 1` 标记静态首帧，前端显示原因。未能安全取得首帧则按坏页处理。
+- [静态 PNG 预览](../internal/pagecodec/png.go)检查至首个合法的 `IEND`，将图像重新编码为 JPEG，附加数据不会发往阅读窗口。APNG 仍须在文件末尾结束。转换时如发现尾部数据则保留全部字节，流式复制也须包含尾部。见 [TestPNGTrailingData](../internal/pagecodec/png_test.go)。
+- GIF、APNG 和动态 WebP 在结构、长边及[播放开销](../internal/pagecodec/preview.go)检查通过后返回原字节。[ReaderImage](../frontend/src/ReaderImage.vue)预读静图时可提前解码，预读动图只保留 Blob。仅在当前页创建动图 URL，离页释放，翻回重新播放。WebView 播放失败时请求 `?still=1`。后端用 `X-Ucm-First-Frame: 1` 标记静态首帧，前端显示原因。未能安全取得首帧则按坏页处理。
 - [单页阅读组件](../frontend/src/MangaReader.vue)在当前页加载成功后预读相邻页，拖动进度条只预览页码，松手才跳页。换章回到第 1 页，保留工具栏的隐藏状态，并阻止按键重复和触控板惯性跳过首页。页码常显、页码位置和进度条位置保存在 `localStorage`，存储不可用时仍可在当前窗口调整。
 
 ### 阅读回归验证
@@ -195,6 +214,16 @@
 | 写入与提交 | 同步临时包后复查整理记录、目录、旧件和占用。发布新包，提交路径、书库归属、内容指纹和状态，复核通过后才清理旧件。失败时保留或恢复可用副本 | [`finish`](../internal/library/pack.go)、[提交](../internal/library/pack_catalog.go)、[失败恢复](../internal/library/pack_publish.go) |
 | 移除当前包 | `PrepareRemoval` 展示上次登记的文件及风险，`RemoveArchive` 再次核对确认信息。优先使用系统回收，明确不支持时才单独确认永久删除 | [移除流程](../internal/library/remove.go)、[换版测试](../internal/library/remove_version_test.go) |
 
+[路径占用检查](../internal/cbz/paths.go)在每个写入边界重新解析路径。已登记目录达到 32 个时，同时检查来源与目标占用，两项只读检查全部结束后才能返回或修改登记。见[路径和链接变更测试](../internal/cbz/paths_test.go)。
+
+### 目录和全库打包流水线
+
+[`runBatch` 和 `packPipeline`](../internal/library/pack_batch.go) 共用一个 SQLite 连接，按请求顺序规划、处理跳过、发布、提交和恢复。每组最多 16 本。满组首本提交成功后，主循环检查下一组，先排除与本组待提交作品及下一组已有作品重复的 GID 和相同或互相包含的物理路径，再创建临时文件。若需新建以 `.cbz` 结尾的目录，[等到该本的正式轮次](../internal/library/pack_target.go)才创建，防止占用前一本重排后的新名字或备用名。遇到依赖、移动、替换、规划失败或目录登记快照变化即停止向后规划。短组不跨过阻断项。
+
+只提前一组，复用两个写入器和既有转码额度。后台仅写临时包并预刷数据。到组边界时等待写入结束，再并行完整同步并关闭本组临时文件。预写组首本也要复查目标和登记快照。前组回滚或触发器改变资料时，按最新书目、本地原件登记和目标重新判断，失效的临时件走原清理和重打流程。重打单本前须等待写入器空闲。见[重叠与上限测试](../internal/library/pack_pipeline_test.go)、[回滚与路径冲突测试](../internal/library/pack_pipeline_safety_test.go)和[组内同步测试](../internal/library/pack_group_test.go)。
+
+[打包进度](../internal/library/pack_progress.go)按组累计写入字节和进度。提交期间由主循环合并下一组的 `next_group_done` 和 `next_group_size`，切换到该组时接续已有进度，不重复计数。[`wait_ms`](../internal/library/pack_metrics.go) 只计主循环等待准备和同步的耗时。`prefetched` 含跨组提前准备的首本。
+
 ### 校验能证明什么
 
 - [`VerifyMetadata`](../internal/cbz/verify.go) 检查登记路径、ZIP 结构、唯一的根级 `ComicInfo.xml` 和至少一个其他普通文件。描述与工作库生成结果逐字节比较。批量打包跳过已入库作品前通过 [`verifyForPacking`](../internal/library/archive_check.go) 额外核对 CRC 和已登记的内容指纹。旧 EhViewer 包允许尚未登记指纹。
@@ -218,25 +247,49 @@
 
 ### 日常打包与编码
 
-[设置](../frontend/src/Settings.vue)将「转换图片为 WebP」映射到 `!paths.disable_webp`，缺省开启。[`Configure`](../internal/library/setup.go)在保存当前工作库设置时接受变更，换库沿用已有偏好。单本、目录和全库打包共用 [`writePage`](../internal/library/webp_page.go)。按[图片后缀](../internal/cbz/payload.go)确定收录范围，再按[编码特征](../internal/pagecodec/format.go)识别真实格式。只给图片从 1 起补零编号。已有 WebP 和超过 64 MiB 的页流式复制，其他页调用 [`pagecodec.Convert`](../internal/pagecodec/convert.go)。完整读入但无法转码的页保留原字节，警告经 `PackResult.Skipped` 或任务结果返回。
+[设置](../frontend/src/Settings.vue)将「转换图片为 WebP」映射到 `!paths.disable_webp`，缺省开启。[`Configure`](../internal/library/setup.go)在保存当前工作库设置时接受变更，换库沿用已有偏好。单本、目录和全库打包共用 [`writePage`](../internal/library/webp_page.go)。按[图片后缀](../internal/cbz/payload.go)确定收录范围，再按[编码特征](../internal/pagecodec/format.go)识别真实格式。只给图片从 1 起补零编号。已有 WebP 保留原字节。超过 64 MiB 的页流式复制，其他需转换的页调用 [`pagecodec.Convert`](../internal/pagecodec/convert.go)。完整读入但无法转码的页保留原字节，警告经 `PackResult.Skipped` 或任务结果返回。
 
-正文为空、读取不全、解码器检出截断、ZIP 条目或 PNG/APNG 数据块校验失败会让该本失败。遇到尺寸、颜色或动画时长等限制时，[`CopyPNG`](../internal/pagecodec/png.go) 逐块核对 CRC，检查图像数据、动画帧数和结束块。超过 64 MiB 的 PNG/APNG 边复制边校验，只用 32 KiB 缓冲区，无需解码像素。已有 WebP 在复制和[旧包盘点](../internal/library/webp_archive.go)时都检查 RIFF 声明长度。声明长度超出实际大小时，规范编号的旧包也会列为异常。见[回退测试](../internal/pagecodec/convert_test.go)、[动画测试](../internal/pagecodec/png_test.go)和[损坏页测试](../internal/library/webp_batch_test.go)。
+[单本打包](../frontend/src/PackButton.vue)的主按钮始终调用 `Pack`。右侧箭头展开菜单并提示风险，仅点「强制转换打包」时调用 [`PackForceColor`](../internal/library/pack.go)。关闭 WebP 时菜单禁用该项并提示如何开启。选项随单本任务传入[逐页写入器](../internal/library/webp_page.go)，不写入工作库或设置。WebP 关闭或需要缺源重建时拒绝强制请求。每页先按普通规则处理，只有 `errColor` 进入[静图重试](../internal/pagecodec/force.go)，释放首轮额度后再独占编码预算。成功写入的强制转换页计入 `forced_color_pages`，其他保留页仍显示原因。见[单本操作](../frontend/src/edit.test.ts)、[原件和入库测试](../internal/library/webp_pack_test.go)和[强制转换测试](../internal/pagecodec/force_test.go)。
 
-[桌面构建](../package.mjs)和开发启动都使用 `nodynamic`，编解码器随程序离线交付。[编码](../internal/pagecodec/webp.go)采用质量 90、Method 0。JPEG 和支持的 [AVIF、HEIC/HEIF、JXL 静图](../internal/pagecodec/modern.go)使用有损模式，其余可转码的输入使用无损模式。[元数据处理](../internal/pagecodec/metadata.go)应用方向并保留支持的 RGB ICC 配置。GIF、APNG [逐帧合成](../internal/pagecodec/animation.go)，写入完整画布、毫秒时长和播放次数。无法精确表示的时长、无法可靠保留的多帧或色彩格式会回退。
+正文为空、读取不全、解码器检出截断、ZIP 条目或 PNG/APNG 数据块校验失败会让该本失败。遇到尺寸、颜色或动画时长等限制时，[`CopyPNG`](../internal/pagecodec/png.go) 逐块核对 CRC，检查图像数据、动画帧数和结束块。超过 64 MiB 的 PNG/APNG 边复制边校验，只用 32 KiB 缓冲区，无需解码像素。开启转码时，写包前从 64 字节前缀检查已有 WebP 的首块长度和可见的图像头，未识别到其他格式的 `.webp` 也须通过。已有 WebP 在复制和[旧包盘点](../internal/library/webp_archive.go)时都检查 RIFF 声明长度。声明长度超出实际大小时，规范编号的旧包也会列为异常。见[回退测试](../internal/pagecodec/convert_test.go)、[动画测试](../internal/pagecodec/png_test.go)和[损坏页测试](../internal/library/webp_batch_test.go)。
+
+仅对无法识别格式的正文页，[`unknownPage`](../internal/pagecodec/format.go) 检查开头最多 64 字节和末尾 2 字节。开头全零或以 JPEG 结束标记 `FF D9` 结尾时，整页转换和超限流式复制都返回错误。除文件头缺失或损坏的 `.webp` 外，其他未知格式仍保留原字节并警告。该检查在写入临时包时完成，盘点和备份还原沿用原有核验规则。见[流式打包测试](../internal/library/webp_pack_test.go)和[全库打包、试转与正式转换测试](../internal/library/webp_batch_test.go)。
+
+[桌面构建](../package.mjs)、开发启动及桌面测试使用 `nodynamic,nativewebp`。[构建脚本](../native-webp.mjs)通过 Go 模块缓存获取 libwebp 1.6.0 并核对校验和，用 Go overlay 把 C 源交给 cgo 同架构静态编译，随应用分发 COPYING。Windows 的 libwebp 初始化路径没有 pthread 锁，首批编码前先单次初始化有损、无损和透明通道处理，之后按页并行。[原生编码](../internal/pagecodec/encode_native.go)一次导入 NRGBA 像素，复制输出后释放原生缓冲区。普通 `go test` 沿用 [Go 编码](../internal/pagecodec/encode_go.go)。[编码对照测试](../internal/pagecodec/encode_native_test.go)比较新旧编码字节和透明像素。
+
+[编码](../internal/pagecodec/webp.go)采用质量 90、Method 0。JPEG 和支持的 [AVIF、HEIC/HEIF、JXL 静图](../internal/pagecodec/modern.go)使用有损模式，其余可转码的输入使用无损模式。[元数据处理](../internal/pagecodec/metadata.go)应用方向并保留支持的 RGB ICC 配置。GIF、APNG [逐帧合成](../internal/pagecodec/animation.go)，写入完整画布、毫秒时长和播放次数。无法精确表示的时长、无法可靠保留的多帧或色彩格式会回退。
+
+阅读、封面、日常打包和旧包转换使用 Go 1.27 的 `image/jpeg`，由标准库按分量独立展开采样并解码熵数据。旧版 Go 会拒绝 Cb、Cr 采样不同的三通道图片。[JPEG 检查](../internal/pagecodec/jpeg.go)只对这种采样和单本强制重试增加扫描段检查，核对分量与量化表，防止重复扫描或丢弃尾部数据。渐进式页面在使用量化表后再次定义同一张表时，内容相同可继续，表值变化保留原件，无效表报错。Go 1.27 对带重启标记的非对称采样渐进式 JPEG 仍可能丢失同步，遇到该组合保留原图。阅读和转码仍各自检查像素上限。见[两种采样方向和异常输入测试](../internal/pagecodec/jpeg_test.go)。
+
+JPEG 的 APP1 和 PNG/APNG 的 eXIf 共用 `metadata.tiff`。内嵌 EXIF 的标签 274 仅在计数为 1、类型为 SHORT 或 LONG 且值为 0 时视为未指定方向。按字节序读取完整字段，含零值的重复方向、非零 LONG 和其他异常值仍回退。ICC、附加数据、独立 TIFF 和其他容器的检查规则保持不变。[方向回归测试](../internal/pagecodec/convert_test.go)将结果与相同像素、无方向标签的 WebP 逐字节比较。
+
+[灰度 ICC](../internal/pagecodec/gray_icc.go)只处理可确认为单通道的 8 位解码结果。按 [ICC 规范](https://archive.color.org/specification/ICC.1-2022-05.pdf)解析 v2、v4 的 GRAY/XYZ 配置，限单一 `kTRC` 的线性、Gamma、单调采样曲线及 v4 参数函数 0。采样点在线性亮度上插值，再按 [sRGB 传递函数](https://registry.color.org/rgb-registry/srgb)生成 256 项映射表。在解码缓冲区内转换，输出使用 WebP 默认 sRGB，不再附加灰度 ICC。PNG 的 iCCP 和 eXIf 均可提供配置，普通转换发现重复配置时保留原图。单本强制转换可舍弃冲突的配置。[原图预览](../internal/pagecodec/preview.go)共用映射，无法应用时仍可按原像素预览。见[灰阶、配置异常和预览测试](../internal/pagecodec/gray_icc_test.go)。对照有损结果时，分别比较同尺寸图像的 8 位 sRGB 灰度均值、标准差和逐像素误差。
+
+[写入 CBZ](../internal/library/pack_archive.go)时从已打开的原件或 ZIP 条目传递文件信息，并行页随结果保留自己的时间。优先使用有效扩展时间。没有可用的扩展时间时，校验 DOS 日期并保留原钟面时间。ZIP 条目仍按 64 位长度核对，避免将空附件的占位值当作真实大小。无有效时间的页和附件、新生成的描述取本书打包时间。旧包主动转换仍直接复制原描述和目录。见[原件、旧包及缺源重建的时间测试](../internal/library/webp_pack_test.go)。
+
+[从 CBZ 恢复后重建](../internal/library/target_scan_test.go)和[移除后重新打包](../internal/library/remove_version_test.go)的测试用 [`checkRepackedCBZ`](../internal/library/pack_test.go) 按顺序核对条目、内容和原有图片及附件的修改时间。新生成的 `ComicInfo.xml` 可有不同的打包时间，XML 内容仍须逐字节一致。回收站里的旧包仍按整包字节比较。
 
 [GIF 合成](../internal/pagecodec/gif.go)跟踪首帧及清屏后可能露出的背景区域，恢复上一帧时保留原区域。图形控制扩展只作用于下一帧，无此扩展的帧按默认方式保留画面。对应帧未声明透明索引且背景未被不透明像素完全覆盖时保留原 GIF。用 [TestGIFBackground](../internal/pagecodec/convert_test.go) 验证局部首帧、清屏、恢复、完整覆盖与透明索引。
 
-转码边长最多 16383 像素，画布像素数上限取物理内存字节数除以 `6 × 112` 与 `32 × 1024²` 的较小值，内存未知时取 `8 × 1024²`。大图、动画或 `GOMAXPROCS < 4` 时独占编码，其他情况可由两路打包并行。动画转码和播放均最多 1024 帧，画布面积乘以帧数最多 `64 × 1024²` 像素。阅读端的单页限制单独生效。
+转码边长最多 16383 像素，画布像素数上限取物理内存字节数除以 `6 × 112` 与 `32 × 1024²` 的较小值，内存未知时取 `8 × 1024²`。[动画转码](../internal/pagecodec/animation.go)对每帧合成完整画布，最多 1024 帧，画布面积乘以帧数最多 `64 × 1024²` 像素。
+
+[播放](../internal/pagecodec/preview.go)独立限制为 1024 帧。APNG 和动态 WebP 的累计画布上限为 `64 × 1024²` 像素，原件 WebP 深度扫描沿用动态 WebP 的播放判定。[GIF 结构检查](../internal/pagecodec/gif.go)累计各帧描述符的矩形面积，播放最多 `96 × 1024²` 像素。WebView 仍可能缓存合成帧，画布面积乘以帧数也受限。画布不超过 `1024²` 像素时上限为 `448 × 1024²`，否则为 `96 × 1024²`。阅读单页限制仍生效。见 [TestGIFPlaybackBudget](../internal/pagecodec/preview_test.go)。
+
+[并行转码](../internal/library/webp_page.go)由日常打包、试转和正式转换共用。单本按顺序读完每个输入，后台只处理独立的图片字节。每本排队和转码中的输入合计最多 64 MiB。所有写入器共用页数限制，结果写入或丢弃后才释放名额。名额不足时先处理本书最早的一页，避免两本互等。前面还有未完成的页时，不超过 2 MiB 的已有 WebP 可以使用同一队列等候写入，避免打断后续转码。其他已有 WebP 仍直接流式复制。附件和流式复制的图片写入前先写完前面的页。见[双本、旧包、警告顺序和失败归属测试](../internal/library/webp_parallel_test.go)。
+
+[编码器](../internal/pagecodec/convert.go)的并发像素预算取单页像素上限的一半与 `12 × 1024²` 的较小值。每 `2 × 1024²` 像素允许一路，至少一路，最多取 6 与 `GOMAXPROCS` 的较小值。`GOMAXPROCS < 4` 时只用一路。实际编码按画布像素数共享预算，原生 JPEG 每 3 个像素计 1 个单位并向上取整，其余每像素计 1 个单位。动画、输入超过 32 MiB 或单页消耗达到预算时独占。超过并发预算但仍符合单页限制的图片可正常转码。见[像素预算测试](../internal/pagecodec/budget_test.go)。比较耗时和进程峰值内存时用 `node package.mjs --test`，按场景启动独立进程。Go 的分配统计不包括 C 内存。
 
 ### 旧包转换与还原
 
 [选择与确认](../frontend/src/WebPDialog.vue)通过 [WebP 调用](../frontend/src/webp.ts)传递盘点任务编号和明确勾选的 GID。首次加载盘点结果、进入或退出确认页时，焦点移到静态标题。标题用 `outline-none!` 隐藏外框，按 Tab 后首个可用控件仍显示焦点框。[任务栏](../frontend/src/TaskBar.vue)从事件和快照显示进度、警告和统计。
 
-旧包盘点和转换按阅读器与封面共用的 [`ArchiveImage`](../internal/local/reader.go) 判定正文页。EhViewer 旧包中的隐藏文件、`__MACOSX` 目录内文件和路径含 `..` 分量的文件即使带图片后缀，也只按附件原名原样复制，不占页码。见[附件与页序测试](../internal/library/webp_attachments_test.go)。
+旧包盘点和转换按阅读器与封面共用的 [`ArchiveImage`](../internal/local/reader.go) 判定正文页。EhViewer 旧包中的隐藏文件、`__MACOSX` 目录内文件和路径含 `..` 分量的文件即使带图片后缀，也只按附件原名原样复制，不占页码。遇到 [WebP 长度不足](../internal/pagecodec/format.go)时，盘点报告包内文件名、从 1 开始的正文页码及声明和实际字节数。见[附件与页序测试](../internal/library/webp_attachments_test.go)。
+
+异常行的「查看详情」关闭弹窗并把 GID 传给[漫画列表](../frontend/src/LibraryBrowser.vue)的 `showDetail`。直接打开详情，不重查列表，不清空盘点选择。先前发起的搜索返回时保留新打开的详情。见[异常跳转与返回测试](../frontend/src/WebP.test.ts)。
 
 | 阶段 | 读取与提交边界 |
 | --- | --- |
-| [盘点](../internal/library/webp_inventory.go) | 先查目标书库冲突，再逐本核对当前库已入库作品的归属、路径、描述、CRC 和内容。缺少成品指纹时只兼容旧 EhViewer 包。记录整包校验和，连重新压缩也会使确认失效。最近一次成功盘点只留在服务内存，切库或退出后重扫 |
+| [盘点](../internal/library/webp_inventory.go) | 先查目标书库冲突，再并行核对当前库已入库作品的归属、路径、描述、CRC 和内容。缺少成品指纹时只兼容旧 EhViewer 包。为待转换项记录整包校验和，连重新压缩也会使确认失效。最近一次成功盘点只留在服务内存，切库或退出后重扫 |
 | [试转与正式转换](../internal/library/webp_batch.go) | 重验所选包，按[原包页序](../internal/library/webp_archive.go)转换。试转在系统临时目录生成并清理结果。正式转换在原包旁准备临时文件，有变化才核验、按需备份并通过 `finish` 逐本提交。发布前再次核对旧包、临时包和备份或免备份条件 |
 | [备份](../internal/library/webp_backup.go) | 核对实际原件和包内内容，证据不足就先独立复制旧包并校验。记住备份根目录前重新解析设置目录，[防止设置覆盖工作库或写入当前及历史来源、书库和备份目录](../internal/library/webp_backup_test.go)。`.ucm-webp-backups` 标记专用目录。以 `.cbz.bak` 隔离副本，在提交登记的同一事务中保存还原依据 |
 | [还原](../internal/library/webp_restore.go) | 校验备份、转换后的整包、GID、目标书库、相对路径和工作库记录版本。复核临时副本后按同一发布流程恢复旧包及其指纹，保留备份 |
@@ -247,7 +300,17 @@
 
 触发器额外写入时，提交前用 [`cbz.Load`](../internal/cbz/book.go) 重读本书的来源路径、入库状态与路径、系列数、候选路径和 ComicInfo，逐项比对替换前的记录。所属书库、本地原件指纹、成品指纹和新增备份登记也须符合预期。不符时回滚并停止，见[转换与还原故障测试](../internal/library/webp_batch_test.go)。其他作品的路径占用仍由原有的目录缓存刷新处理。
 
-试转和转换开始时复用[书库盘点](../internal/library/target_inventory.go)，遍历每项前检查停止请求。重扫中止时丢弃不完整的冲突索引，保留所选总数，不保存备份目录。开始逐本转换后在两本之间响应停止。单本损坏或独立备份失败时保留旧包并继续，书库或备份盘离线、设备不可用、磁盘空间或配额不足、工作库提交失败时停止整批。
+首次盘点按书并发，并发数取 8、`GOMAXPROCS` 和作品数中的最小值。各本共用只读冲突索引和同一个数据库连接，按完成数报告进度，按 GID 原序返回。见[进度与缺包测试](../internal/library/webp_inventory_test.go)。
+
+[盘点读取](../internal/library/webp_inventory_reader.go)先读 ZIP 目录和描述，再用 128 KiB 缓冲顺序读取正文和附件。页名不符合 WebP 编号规则时，读取压缩数据的同时计算整包 SHA-256，按物理顺序覆盖前向间隔和包尾。向后回读的条目单独按位置读取。页名符合规则时可跳过较大的间隔，照常校验各条目和图片文件头，发现非 WebP 页再补算整包摘要。本地包的两个内容指纹共用每个条目的摘要。见[读取量、大间隔、乱序及伪后缀测试](../internal/library/webp_inventory_reader_test.go)。
+
+试转和正式转换开始时，[复核书库变化](../internal/library/target_inventory.go)重新列举全部路径，按现有文件重算冲突。WebP 盘点只缓存成功读出的单个 GID 和[文件版本](../internal/local/version.go)。文件的修改和状态变更时间都要早于盘点开始的那一秒，读取前后版本一致。复核时 macOS 用文件状态、Windows 用文件句柄核对版本。新增、变化、描述异常、时钟回退或卷不支持时重读描述。目标书库扫描及备份还原不使用此缓存。见[复用计数测试](../internal/library/webp_inventory_test.go)。
+
+所选旧包单独核对当前登记、ComicInfo 和整包校验和，再由 [`convertWebP`](../internal/library/webp_archive.go) 在写入临时包时同步核对各条目 CRC 和盘点时的内容指纹，省去转码前单独解压一遍正文。新包仍独立验包。见[同编号冲突、整包变化及停止测试](../internal/library/webp_batch_test.go)。
+
+[旧包转换流水线](../internal/library/webp_pipeline.go)只在当前临时包写入成功且内容有变化时启动。主循环先为下一本核对登记并独占创建临时文件，后台只负责读包和转码写入，与当前本的同步、验包及正式转换的备份、发布重叠。提前准备遇到单本问题时等到该本再尝试，需停批的系统错误保留到该本报告。交接时检查文件版本、目标路径和 SQLite 变更，登记失效时清理临时包并重新核对，即使提前写入时报过单本错误也按最新登记判断。无法用盘点记录确认文件版本时，再比对整包校验和，避免误备份同大小、同修改时间的换版文件。同步、验包、按需备份、提交和统计都留在主循环。见[顺序、停止、回滚与登记变化测试](../internal/library/webp_pipeline_test.go)。
+
+遍历每项前检查停止请求。复核中止时丢弃不完整的冲突索引，保留所选总数，不保存备份目录。开始逐本转换后在两本之间响应停止，取消提前写入，等在途页面结束后核对文件身份并清理临时包。单本损坏或独立备份失败时保留旧包并继续，书库或备份盘离线、设备不可用、磁盘空间或配额不足、工作库提交失败时停止整批。
 
 包体大小、保留原图页数和对应提示只汇总成功和跳过的作品。提交失败时报告失败原因，已写入的永久备份仍计入占用。正式操作的净节省为转换前字节数减去转换后字节数和新增备份字节数。
 
@@ -256,11 +319,11 @@
 [《四季》WebP 验收](../acceptance/webp_test.go)用不同半透明像素标记 EhViewer、ZIP、图片目录和合并目录的页面。逐页解码后核对顺序，断开来源后验证标签编辑、试转和备份，再从正式书库恢复并接回原件，在原工作库还原旧包。[打包与指纹测试](../internal/library/webp_pack_test.go)从实际 CBZ 解码比原图更大的 WebP，逐像素核对细字和网点。另见[转换与故障测试](../internal/library/webp_batch_test.go)及[选择和确认测试](../frontend/src/WebP.test.ts)。
 
 ```sh
-go test -tags production,nodynamic ./internal/pagecodec ./internal/library ./acceptance
-go test -tags production,nodynamic ./internal/pagecodec -run '^$' -bench '^BenchmarkSamplePages$' -benchtime=1x -benchmem
+node package.mjs --test ./internal/pagecodec ./internal/library ./acceptance
+node package.mjs --test ./internal/pagecodec -run '^$' -bench '^BenchmarkSamplePages$' -benchtime=1x -benchmem
 ```
 
-在 Apple M4、Go 1.26.12 上对[合成细线、网点、渐变和动画](../internal/pagecodec/samples_test.go)各运行一次。JPEG 的 RGB PSNR 以解码后的输入为基准。分配量是累计分配，峰值内存和实际书库的体积变化需另测。
+下表是替换前的 Go 编码基线。在 Apple M4、Go 1.26.12 上对[合成细线、网点、渐变和动画](../internal/pagecodec/samples_test.go)各运行一次。JPEG 的 RGB PSNR 以解码后的输入为基准。分配量是累计分配，峰值内存和实际书库的体积变化需另测。
 
 | 样本 | 输入 → 输出（字节） | 耗时 | 累计分配 | PSNR |
 | --- | ---: | ---: | ---: | ---: |
@@ -289,8 +352,16 @@ go test -tags production,nodynamic ./internal/pagecodec -run '^$' -bench '^Bench
 
 **服务调用**　[桌面入口](../main.go) 注册 `library.Service`、`library.Dialogs` 和 `main.Reader`，名称与 [Wails 绑定](../frontend/src/bridge.ts) 一致。前端从[作品操作](../frontend/src/library.ts)、[后台任务](../frontend/src/taskApi.ts)和[阅读窗口](../frontend/src/reader.ts)调用对应方法。
 
+**从任务结果打开详情**　[任务消息](../frontend/src/TaskMessage.vue)在纯文本中识别行首、扫描分项、WebP 作品名后和本地登记提示中的完整 GID，保留原文及换行。[任务栏](../frontend/src/TaskBar.vue)和[本地预览](../frontend/src/LocalPreviewDialog.vue)通过主窗口调用 [LibraryBrowser.showDetail](../frontend/src/LibraryBrowser.vue)，无需先查询列表。打开详情时隐藏本地预览并保留选择。见[任务结果测试](../frontend/src/tasks.test.ts)及[预览返回测试](../frontend/src/LocalSources.test.ts)。
+
 **事务与进度**　[前台写入](../internal/library/write.go)与[后台任务](../internal/library/tasks.go)共用写锁。任务期间其他写入和切库请求会被拒绝，浏览通过 `readSnapshot` 读取已提交数据。扫描整批提交，批量整理、网络刷新和打包逐本提交。前端[接收任务事件](../frontend/src/tasks.ts)，按任务编号和序号过滤过期消息，静默 5 秒后补查快照。正常退出等待写入完成，重开可恢复最近一次未读结果。
 
-[任务栏](../frontend/src/TaskBar.vue)将扫描消息与计数分行，按阶段显示 `current / total`。EhViewer 扫描和深度校验先按下载目录、再按工作库记录计数。[书库盘点](../internal/library/target_inventory.go)在一次遍历中对遇到的 CBZ 单独编号，`total` 为 0 表示总数未知，遇到不可读文件也不重复编号。[目标扫描](../internal/library/target_scan.go)随后按候选文件、入库登记分别上报当前序号，两者都可能包含未通过核验的项。任务结果中的 `total` 仍为候选文件总数。验证见[目标书库扫描测试](../internal/library/target_scan_test.go)。
+**警告和错误**　[前端任务状态](../frontend/src/tasks.ts)在内存中按后台任务类型或单本 GID 保留警告和错误。组内按类别和原文去重，后续成功不清除，切库或退出时清空。[会话问题列表](../frontend/src/TaskIssues.vue)单独渲染，更新进度时无需遍历旧消息。保留这些消息不影响 `taskSeen` 和未读结果恢复。[任务栏](../frontend/src/TaskBar.vue)的操作按钮只对应当前任务。「关闭提示」只收起当前结果，「清除警告和错误」清空所有后台任务的警告和错误。[单本打包](../frontend/src/PackButton.vue)与[移除当前 CBZ](../frontend/src/RemoveArchive.vue)共用详情提示区，点「清除此书的警告和错误」只清除当前 GID 的消息。见[任务结果测试](../frontend/src/tasks.test.ts)和[单本操作测试](../frontend/src/edit.test.ts)。
+
+[原件 WebP 检查](../internal/library/source_webp.go)在核对登记后一次取出关联，提交扫描事务后再读原件。按作品并发，按 GID 和阅读页序合并报告。[`OpenPages`、`InspectPage`](../internal/local/reader.go)沿用阅读范围，最多预读 64 字节，识别为 WebP 且不超过 24 MiB 才从同一流继续读取。完整读取的 ZIP 页校验 CRC。[`CheckWebP`](../internal/pagecodec/check_webp.go)核对数据块、画布和帧尺寸，按阅读器限制解码，共用转码像素预算。超过播放限制的动画继续核对帧头，安全时解码首帧。原件检查阶段按已完成作品数上报进度。结果和日志的 `source_webp.checked` 包含 `damaged` 页，`unverified` 按未核验的作品或页面计数。未启用时省略整项。见[原件核验测试](../internal/library/source_webp_test.go)、[按需读取测试](../internal/local/reader_test.go)和[帧损坏测试](../internal/pagecodec/check_webp_test.go)。
+
+[任务栏](../frontend/src/TaskBar.vue)将扫描消息与计数分行，按阶段显示 `current / total`。同步 EhViewer 时先按下载目录计数，再按工作库记录计数。深度扫描的 `total` 仅统计同步的下载目录，`ehv_archives` 和 `local_archives` 分别统计纳入核对的两类登记包，`verified` 仅统计完整通过的包。[书库盘点](../internal/library/target_inventory.go)在一次遍历中对遇到的 CBZ 单独编号，`total` 为 0 表示总数未知，遇到不可读文件也不重复编号。[目标扫描](../internal/library/target_scan.go)随后按候选文件、入库登记分别上报当前序号，两者都可能包含未通过核验的项。任务结果中的 `total` 仍为候选文件总数。验证见[目标书库扫描测试](../internal/library/target_scan_test.go)。
+
+[阶段估算](../internal/tasks/estimate.go)在合并事件前取本阶段首次上报为起点。上报已完成数的阶段从 0 开始，进入一项时上报序号的阶段从 1 开始。进度推进且用时至少一秒后，按已完成项的平均用时计算预计结束时间，随事件和快照返回 Unix 毫秒值 `estimated_end_ms`。总数变化、变为未知或计数回退时放弃旧估算。只更新文案不会延长预计时间。[倒计时](../frontend/src/TaskRemaining.vue)在前端刷新，不增加后台查询。[批量和全库打包](../frontend/src/PackProgressBar.vue)使用整批的 `fraction` 和 `elapsed_ms`，至少三秒且已有进展才估算。重载时根据打包进度的 `reported_at_ms` 扣除上次上报后的等待时间。已请求安全停止的 WebP 任务通过[任务快照](../internal/library/tasks.go)恢复等待停止状态，隐藏整批估算。见[阶段计时测试](../internal/tasks/estimate_test.go)和 [WebP 停止测试](../frontend/src/WebP.test.ts)。
 
 验证见 [切换书库](../internal/library/archive_root_test.go)、[来源保护](../internal/library/protection_test.go)、[任务中浏览](../internal/library/concurrent_test.go)、[进度与结果](../frontend/src/tasks.test.ts) 和 [工作库验收](../acceptance/workflow_test.go)。运行方式见 [README 的测试与验证](../README.md#测试与验证)。
