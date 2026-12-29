@@ -52,15 +52,15 @@ func NewViewerSettings(path string) (*ViewerSettings, error) {
 	return d, nil
 }
 
-func (d *ViewerSettings) checkDatabase(path string) error {
-	if path == "" {
+func checkViewerDatabase(dir, path string) error {
+	if dir == "" || path == "" {
 		return nil
 	}
 	physical, err := safepath.Physical(path)
 	if err != nil {
 		return err
 	}
-	if safepath.Overlaps(physical, filepath.Join(d.dir, "libraries.json")) || safepath.Overlaps(physical, filepath.Join(d.dir, "remote.json")) {
+	if safepath.Overlaps(physical, filepath.Join(dir, "libraries.json")) || safepath.Overlaps(physical, filepath.Join(dir, "remote.json")) {
 		return errors.New("工作库不能与远程阅读设置共用文件。")
 	}
 	return nil

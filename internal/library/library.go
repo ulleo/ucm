@@ -42,6 +42,7 @@ type Manga struct {
 
 type Service struct {
 	viewer           atomic.Pointer[Viewer]
+	viewerDir        string // reserved under writer even if Viewer fails to load
 	viewerGeneration uint64
 	removal          *removalPlan
 	trash            func(string) (string, error)
@@ -86,6 +87,9 @@ func (s *Service) Open() (*Page, error) {
 		return nil, err
 	}
 	defer s.unlockWrite()
+	if err := checkViewerDatabase(s.viewerDir, path); err != nil {
+		return nil, err
+	}
 	page, err := readPage(path, 1)
 	if err == nil {
 		if err := s.rememberLibrary(s.path, s.identity == nil); err != nil {
@@ -93,9 +97,6 @@ func (s *Service) Open() (*Page, error) {
 		}
 		v := s.viewer.Load()
 		if v != nil {
-			if err := v.checkDatabase(path); err != nil {
-				return nil, err
-			}
 			if err := s.rememberLibrary(path, true); err != nil {
 				return nil, err
 			}

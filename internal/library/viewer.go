@@ -62,12 +62,15 @@ func NewViewer(books *Service, stateDir string) (*Viewer, error) {
 	v := &Viewer{books: books, ViewerSettings: settings, inFlight: make(chan struct{}, 24), images: make(chan struct{}, 3), prefetch: make(chan struct{}, 1)}
 	books.writer.Lock()
 	defer books.writer.Unlock()
+	if books.viewer.Load() == nil {
+		books.viewerDir = settings.dir
+	}
 	if books.settingsFile != "" {
 		if _, err := books.savedPaths(); err != nil {
 			return nil, err
 		}
 	}
-	if err := v.checkDatabase(books.path); err != nil {
+	if err := checkViewerDatabase(settings.dir, books.path); err != nil {
 		return nil, err
 	}
 	if err := books.rememberLibrary(books.path, books.identity == nil); err != nil {
@@ -86,6 +89,7 @@ func NewViewer(books *Service, stateDir string) (*Viewer, error) {
 			return nil, errViewerFile
 		}
 	}
+	books.viewerDir = settings.dir
 	books.viewer.Store(v)
 	return v, nil
 }

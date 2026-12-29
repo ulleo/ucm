@@ -49,10 +49,8 @@ func (s *Service) validatePaths(p Paths) error {
 	if err := checkSettingsFile(s.settingsFile); err != nil {
 		return err
 	}
-	if v := s.viewer.Load(); v != nil {
-		if err := v.checkDatabase(p.Database); err != nil {
-			return err
-		}
+	if err := checkViewerDatabase(s.viewerDir, p.Database); err != nil {
+		return err
 	}
 	if strings.EqualFold(filepath.Ext(p.Database), ".backup") {
 		return errors.New("备份只能只读打开，请导入到新的工作库文件。")
