@@ -9,18 +9,27 @@ import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.PixelCopy
 import androidx.activity.compose.setContent
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ulleo.ucm.viewer.MainActivity
 import com.ulleo.ucm.viewer.ViewerBytes
+import com.ulleo.ucm.viewer.ViewerFailure
+import com.ulleo.ucm.viewer.ViewerLibrary
+import com.ulleo.ucm.viewer.ViewerRemote
 import com.ulleo.ucm.viewer.shelf.Member
+import com.ulleo.ucm.viewer.shelf.ReadingStart
+import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,6 +73,100 @@ class AnimationTest {
                     }
                 }
                 assertTrue("$type 停播，采样颜色 $colors", colors.containsAll(listOf(Color.RED, Color.GREEN, Color.BLUE)))
+            }
+        } finally {
+            test.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test fun updatedAnimationIsRemovedUntilTheReplacementIsShown() = runBlocking {
+        val test = InstrumentationRegistry.getInstrumentation()
+        val intent = Intent(test.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val activity = test.startActivitySync(intent) as MainActivity
+        val main = Handler(Looper.getMainLooper())
+        val pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        suspend fun colors(): Set<Int> = buildSet {
+            repeat(12) {
+                delay(90)
+                val done = CompletableDeferred<Int>()
+                test.runOnMainSync {
+                    val window = activity.window
+                    val view = window.decorView
+                    val x = view.width / 2
+                    val y = view.height / 2 - minOf(view.width, view.height) / 3
+                    PixelCopy.request(window, Rect(x, y, x + 1, y + 1), pixel, { done.complete(it) }, main)
+                }
+                assertEquals(PixelCopy.SUCCESS, done.await())
+                add(pixel.getPixel(0, 0))
+            }
+        }
+        try {
+            for (type in listOf("gif", "webp")) {
+                val data = test.context.assets.open("reader/0.$type").use { it.readBytes() }
+                val member = Member("rain", "book", readable = true)
+                val scans = CopyOnWriteArrayList<Long>()
+                val changed = CompletableDeferred<Unit>()
+                val failed = CompletableDeferred<Unit>()
+                val reading = CompletableDeferred<Unit>()
+                val allow = CompletableDeferred<Unit>()
+                val remote = object : ViewerRemote {
+                    override val computerId = "test"
+                    override val library = ViewerLibrary("work", "target", "current", false)
+                    override val cacheDir: File get() = error("正文不可写入磁盘")
+                    var opens = 0
+                    override suspend fun post(path: String, body: String): String {
+                        if (path == "close") return "{}"
+                        check(path == "open")
+                        if (++opens == 2) {
+                            failed.complete(Unit)
+                            throw ViewerFailure("retry", "稍后重试")
+                        }
+                        val version = if (opens == 1) "old" else "new"
+                        return Json.encodeToString(Session(version, version, if (opens == 1) 1 else 2, listOf(member), 2, false,
+                            List(2) { PageSize(100, 100, 1) }))
+                    }
+                    override suspend fun fetch(path: String, body: String): ViewerBytes {
+                        val request = JSONObject(body)
+                        val version = request.getString("packageVersion")
+                        if (version == "old" && request.getBoolean("prefetch")) {
+                            changed.await()
+                            throw ViewerFailure("updated", "漫画已更新")
+                        }
+                        if (version == "new") {
+                            reading.complete(Unit)
+                            allow.await()
+                        }
+                        return ViewerBytes(data, version, version, request.getString("operation"), "image/$type")
+                    }
+                }
+                test.runOnMainSync {
+                    activity.setContent {
+                        ReaderScreen(remote, type == "webp", ReadingStart("", member), { scans += it.scan }, {})
+                    }
+                }
+                withTimeout(15000) {
+                    while (scans.isEmpty()) delay(20)
+                    assertTrue("$type 首次显示应播放", colors().size > 1)
+                    changed.complete(Unit)
+                    for (step in listOf(failed, reading)) {
+                        do {
+                            delay(250)
+                            if (!step.isCompleted) test.runOnMainSync {
+                                activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER))
+                                activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER))
+                            }
+                        } while (!step.isCompleted)
+                    }
+                    delay(150)
+                    val waiting = colors()
+                    assertTrue("$type 重开失败后再次等待新图时仍显示旧页 $waiting",
+                        waiting.none { it == Color.RED || it == Color.GREEN || it == Color.BLUE })
+                    assertEquals(listOf(1L), scans)
+                    allow.complete(Unit)
+                    while (scans.last() != 2L) delay(20)
+                    assertTrue("$type 新版显示后应播放", colors().size > 1)
+                    assertEquals(listOf(1L, 2L), scans)
+                }
             }
         } finally {
             test.runOnMainSync { activity.finish() }

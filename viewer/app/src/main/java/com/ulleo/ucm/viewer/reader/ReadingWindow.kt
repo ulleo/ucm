@@ -37,6 +37,11 @@ internal class ReadingWindow(
     var requested: Position? = null
         private set
 
+    suspend fun close() {
+        requested = null
+        reader.close()
+    }
+
     suspend fun load(
         page: Position, offset: Int = 0, resume: ReadingStart? = null, previous: Scene? = null,
         offerNext: Boolean = false,

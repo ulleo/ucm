@@ -152,9 +152,9 @@ internal class Reader(private val remote: ViewerRemote, private val entry: Readi
         return pos
     }
 
-    suspend fun reopen(pos: Position): Position {
+    suspend fun reopen(resume: ReadingStart): Position {
         close()
-        return open(pos.book.member, pos.page)
+        return open(resume.member, resume.page)
     }
 
     suspend fun start(): Position {
