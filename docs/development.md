@@ -10,6 +10,7 @@
 | 标签从哪里来，哪些会被刷新，译名改动影响哪些书？ | [标签和编辑](#标签和编辑) |
 | 自动整理如何选目录，批量操作影响哪些书，多系列作品按哪个系列打包？ | [整理和系列](#整理和系列) |
 | CBZ 如何命名、校验、重建、移除，如何接回下载源？ | [打包和恢复](#打包和恢复) |
+| 如何转码、试转、备份和还原旧包？ | [WebP 转换](#webp-转换) |
 | 切换书库会发生什么，后台任务如何提交，如何验证改动？ | [工作库和后台任务](#工作库和后台任务) |
 | 设置和日志里的版本从哪里来，怎样发版？ | [应用版本](#应用版本) |
 
@@ -165,7 +166,8 @@
 ### 按页读取
 
 - [OpenBook](../internal/library/reader.go)与[封面](../internal/library/cover.go)共享来源定位和 CBZ 归属校验。释放数据库快照后再建[页索引](../internal/local/reader.go)。目录与 ZIP 按原件范围和自然序枚举当前图片，CBZ 保留包内顺序。浏览不逐页比对导入指纹，单页损坏不切换来源。
-- [页面请求](../frontend/src/reader.ts)通过 Wails 内置资源处理器读取 `GET /reader-pages/{会话编号}/{页码}`。页码从 1 开始，前端无需传文件路径。仅接受当前会话和有效页码，返回长边不超过 3840 像素的 JPEG。换书、关窗或切库后旧地址失效。
+- [页面请求](../frontend/src/reader.ts)通过 Wails 内置资源处理器读取 `GET /reader-pages/{会话编号}/{页码}`。仅接受当前会话和从 1 开始的有效页码，换书、关窗或切库后旧地址失效。[预览](../internal/pagecodec/preview.go)和封面共用两路解码，每页最多 24 MiB 和 2400 万像素。静图返回 JPEG，阅读长边最多 3840 像素，封面最多 480 像素。
+- GIF、APNG 和动态 WebP 在结构、长边及[动画开销](../internal/pagecodec/animation.go)检查通过后返回原字节。[ReaderImage](../frontend/src/ReaderImage.vue)预读静图时可提前解码，预读动图只保留 Blob。仅在当前页创建动图 URL，离页释放，翻回重新播放。WebView 播放失败时请求 `?still=1`。后端用 `X-Ucm-First-Frame: 1` 标记静态首帧，前端显示原因。未能安全取得首帧则按坏页处理。
 - [单页阅读组件](../frontend/src/MangaReader.vue)在当前页加载成功后预读相邻页，拖动进度条只预览页码，松手才跳页。换章回到第 1 页，保留工具栏的隐藏状态，并阻止按键重复和触控板惯性跳过首页。页码常显、页码位置和进度条位置保存在 `localStorage`，存储不可用时仍可在当前窗口调整。
 
 ### 阅读回归验证
@@ -177,6 +179,7 @@
 | 单本与系列封面、只读库跨目录首本、多系列归属和旧库空章号 | [详情与目录树](../frontend/src/browse.test.ts)、[连读章序](../internal/library/reader_series_test.go) |
 | 目录边界、ZIP 与 CBZ 页序、按需校验、坏页保留位置和文件归属 | [页索引](../internal/local/reader_test.go)、[来源选择](../internal/library/reader_test.go) |
 | 过期地址、换章失败、切库和重复打开 | [会话与资源](../reader_test.go)、[窗口事件](../frontend/src/ReaderWindow.test.ts) |
+| 动画在原件和 CBZ 间的格式变化、首帧合成、播放限制和翻回重播 | [预览测试](../internal/pagecodec/preview_test.go)、[阅读来源](../internal/library/reader_test.go)、[动图预读与回退](../frontend/src/MangaReader.test.ts) |
 | 两侧单击、横划、跨章首页、跳页、工具栏显隐和四种位置组合 | [翻页与阅读设置](../frontend/src/MangaReader.test.ts) |
 
 ## 打包和恢复
@@ -188,14 +191,15 @@
 | 生成路径和描述 | 单本通常为 `分组/标题.cbz`，系列有章号时如 `作者/四季/2-3.cbz`。同名可追加 GID，已登记的带编号路径仍符合规则时优先沿用 | [`cbz.Load`](../internal/cbz/book.go)、[`chooseArchive`](../internal/library/pack_target.go) |
 | EhViewer 内容 | 按自然顺序读取作品目录顶层非隐藏普通文件，含附件。跳过子目录、文件符号链接和任意大小写的根级 `ComicInfo.xml`，在根目录生成一份新描述 | [`sourceFiles` 和 `writePayload`](../internal/library/pack_archive.go) |
 | 本地来源内容 | 只收录图片并生成一份根级描述。跨目录时根层在前，按目录和文件名自然排序后统一编号。按页序核对已确认的图片内容，另行核对旧包登记的内容指纹，拒绝写入未确认的新图 | [页序](../internal/local/pages.go)、[本地打包](../internal/library/local_pack.go) |
-| 缺源重建 | 来源不存在或没有可用图片时，可从当前书库能核实归属的旧包重建。按原序复制内容并校验，避免用残留附件替换唯一存本 | [旧件归属](../internal/library/pack_target.go)、[重建测试](../internal/library/pack_rebuild_test.go) |
+| 缺源重建 | 来源不存在或没有可用图片时，可从当前书库能核实归属的旧包重建。保留页名、内容、顺序及原件指纹，校验旧包并更新描述。跳过转码，避免用残留附件替换唯一存本 | [旧件归属](../internal/library/pack_target.go)、[重建测试](../internal/library/pack_rebuild_test.go) |
 | 写入与提交 | 同步临时包后复查整理记录、目录、旧件和占用。发布新包，提交路径、书库归属、内容指纹和状态，复核通过后才清理旧件。失败时保留或恢复可用副本 | [`finish`](../internal/library/pack.go)、[提交](../internal/library/pack_catalog.go)、[失败恢复](../internal/library/pack_publish.go) |
 | 移除当前包 | `PrepareRemoval` 展示上次登记的文件及风险，`RemoveArchive` 再次核对确认信息。优先使用系统回收，明确不支持时才单独确认永久删除 | [移除流程](../internal/library/remove.go)、[换版测试](../internal/library/remove_version_test.go) |
 
 ### 校验能证明什么
 
-- [`VerifyMetadata`](../internal/cbz/verify.go) 检查登记路径、ZIP 结构、唯一的根级 `ComicInfo.xml` 和至少一个其他普通文件。描述与工作库生成结果逐字节比较。批量打包跳过已入库作品前调用 `Verify`，额外读取包内普通文件并检查 CRC。
+- [`VerifyMetadata`](../internal/cbz/verify.go) 检查登记路径、ZIP 结构、唯一的根级 `ComicInfo.xml` 和至少一个其他普通文件。描述与工作库生成结果逐字节比较。批量打包跳过已入库作品前通过 [`verifyForPacking`](../internal/library/archive_check.go) 额外核对 CRC 和已登记的内容指纹。旧 EhViewer 包允许尚未登记指纹。
 - [内容指纹](../internal/cbz/payload.go) 依据普通文件名、内容和顺序计算，忽略目录条目、根级 `ComicInfo.xml`、压缩方式和时间戳。其他 XML 按附件处理。[完整扫描核验](../internal/library/archive_check.go) 发现指纹与上次记录不同时，保护存疑路径。已入库状态、CRC 和包内指纹都不能单独证明原件已收齐或图片可解码。
+- [`SetOrigin` 和 `CheckOrigin`](../internal/cbz/origin.go)用 ZIP 注释 `ucm:webp:1:` 保存原件指纹及校验和。校验和覆盖原件指纹、成品指纹和描述，工作库登记前两者的组合摘要，元数据另核对。更新描述时重新计算注释。旧包没有这项注释时沿用原校验。校验和不提供数字签名，空库无法识别连同校验和一起重新生成的伪造包。
 - [目标书库盘点](../internal/library/target_inventory.go) 先查路径和 GID 冲突，再逐包核验。[新建记录](../internal/library/target_description.go) 要求规范的目录层级、`ComicInfo.xml` 中唯一的 `ehv:数字` 或 `local:UUID` 编号，以及可还原的路径和描述。EhViewer 包调用 `PayloadFingerprint`，额外要求至少一个文件具有受支持的图片扩展名。[本地包](../internal/local/archive.go)除描述外只允许根级图片，检查重名和页序。核验通过才登记为已入库。
 - [目标复扫](../internal/library/target_scan.go) 确认缺包时保留路径并让已入库作品待重打。目录不可访问时单列未核验。自动跟随分组移动要求同库完整盘点、旧位置已空、内容指纹一致、分组以下的相对路径不变，且没有多系列或待重打的分组冲突。
 - [描述读取](../internal/library/target_description.go)遇到错误时保留首个错误，继续读取其余根级描述中的编号供盘点查重。每份描述仍要求普通文件、最多 8 MiB 且 CRC 正确。多份或损坏的描述不能用于登记。见[描述顺序与重复编号测试](../internal/library/target_scan_test.go)。
@@ -204,11 +208,53 @@
 
 从目标 CBZ 恢复的新记录以空 `source_path` 表示尚未关联原件。[本地来源预览](../internal/library/local_scan.go)按图片内容和顺序匹配无源记录或本次确认缺失的原件。双向唯一时预选接回或更新位置，有歧义时需手选。见[本地打包和恢复测试](../internal/library/local_pack_test.go)。
 
-扫描 EhViewer 下载源时，[`reconnectSource`](../internal/library/source_match.go) 只在同 GID 来源唯一、登记包归属明确、待打包的图片和附件名称、内容及顺序一致时自动接回。
+扫描 EhViewer 下载源时，[`reconnectSource`](../internal/library/source_match.go) 只在同 GID 来源唯一、登记包归属明确、图片和附件的名称、内容及顺序与原件指纹一致时自动接回。两类来源都优先用转码前的指纹，旧包才从包内文件计算原件指纹。
 
 有差异的候选通过[核对原件对话框](../frontend/src/SourceCandidates.vue)确认。`ConfirmSource` 要求候选仍在最近的任务结果中，重新检查来源唯一性、路径和指纹。确认只补来源，不改整理状态或现有包。若要用新来源更新已入库的包，可单本重打。[批量打包](../internal/library/pack_catalog.go)仍会跳过核验通过的已入库作品。
 
 验证见 [路径与 XML](../internal/cbz/book_test.go)、[写入回滚](../internal/library/pack_faults_test.go)、[接回原件](../internal/library/source_match_test.go) 和 [整库恢复验收](../acceptance/target_scan_test.go)。
+
+## WebP 转换
+
+### 日常打包与编码
+
+[设置](../frontend/src/Settings.vue)将「转换图片为 WebP」映射到 `!paths.disable_webp`，缺省开启。[`Configure`](../internal/library/setup.go)在保存当前工作库设置时接受变更，换库沿用已有偏好。单本、目录和全库打包共用 [`writePage`](../internal/library/webp_page.go)。按[图片后缀](../internal/cbz/payload.go)确定收录范围，再按[编码特征](../internal/pagecodec/format.go)识别真实格式。只给图片从 1 起补零编号。已有 WebP 和超过 64 MiB 的页流式复制，其他页调用 [`pagecodec.Convert`](../internal/pagecodec/convert.go)。完整读入但无法转码的页保留原字节，警告经 `PackResult.Skipped` 或任务结果返回。读取和 CRC 错误让该本失败。
+
+[桌面构建](../package.mjs)和开发启动都使用 `nodynamic`，编解码器随程序离线交付。[编码](../internal/pagecodec/webp.go)采用质量 90、Method 0。JPEG 和支持的 [AVIF、HEIC/HEIF、JXL 静图](../internal/pagecodec/modern.go)使用有损模式，其余可转码的输入使用无损模式。[元数据处理](../internal/pagecodec/metadata.go)应用方向并保留支持的 RGB ICC 配置。GIF、APNG [逐帧合成](../internal/pagecodec/animation.go)，写入完整画布、毫秒时长和播放次数。无法精确表示的时长、无法可靠保留的多帧或色彩格式会回退。
+
+转码边长最多 16383 像素，画布像素数上限取物理内存字节数除以 `6 × 112` 与 `32 × 1024²` 的较小值，内存未知时取 `8 × 1024²`。大图、动画或 `GOMAXPROCS < 4` 时独占编码，其他情况可由两路打包并行。动画转码和播放均最多 1024 帧，画布面积乘以帧数最多 `64 × 1024²` 像素。阅读端的单页限制单独生效。
+
+### 旧包转换与还原
+
+[选择与确认](../frontend/src/WebPDialog.vue)通过 [WebP 调用](../frontend/src/webp.ts)传递盘点任务编号和明确勾选的 GID。[任务栏](../frontend/src/TaskBar.vue)从事件和快照显示进度、警告和统计。
+
+| 阶段 | 读取与提交边界 |
+| --- | --- |
+| [盘点](../internal/library/webp_inventory.go) | 先查目标书库冲突，再逐本核对当前库已入库作品的归属、路径、描述、CRC 和内容。记录整包校验和，连重新压缩也会使确认失效。最近一次成功盘点只留在服务内存，切库或退出后重扫 |
+| [试转与正式转换](../internal/library/webp_batch.go) | 重验所选包，按[原包页序](../internal/library/webp_archive.go)转换。试转在系统临时目录生成并清理结果。正式转换在原包旁准备临时文件，有变化才核验、按需备份并通过 `finish` 逐本提交。发布前再次核对旧包、临时包和备份或免备份条件 |
+| [备份](../internal/library/webp_backup.go) | 核对实际原件和包内内容，证据不足就先独立复制旧包并校验。桌面配置记住根目录，`.ucm-webp-backups` 标记专用目录。以 `.cbz.bak` 隔离副本，在提交登记的同一事务中保存还原依据 |
+| [还原](../internal/library/webp_restore.go) | 校验备份、转换后的整包、GID、目标书库、相对路径和工作库记录版本。复核临时副本后按同一发布流程恢复旧包及其指纹，保留备份 |
+
+试转和转换在两本之间响应安全停止。单本损坏或独立备份失败时保留旧包并继续，书库或备份盘离线、磁盘空间不足或工作库提交失败时停止整批。包体统计使用同一批成功和跳过的作品。正式操作的净节省为转换前字节数减去转换后字节数和新增备份字节数。
+
+### 验证与样本
+
+[《四季》WebP 验收](../acceptance/webp_test.go)用不同半透明像素标记 EhViewer、ZIP、图片目录和合并目录的页面。逐页解码后核对顺序，断开来源后验证标签编辑、试转和备份，再从正式书库恢复并接回原件，在原工作库还原旧包。另见[打包与指纹测试](../internal/library/webp_pack_test.go)、[转换与故障测试](../internal/library/webp_batch_test.go)及[选择和确认测试](../frontend/src/WebP.test.ts)。
+
+```sh
+go test -tags production,nodynamic ./internal/pagecodec ./internal/library ./acceptance
+go test -tags production,nodynamic ./internal/pagecodec -run '^$' -bench '^BenchmarkSamplePages$' -benchtime=1x -benchmem
+```
+
+在 Apple M4、Go 1.26.12 上对[合成细线、网点、渐变和动画](../internal/pagecodec/samples_test.go)各运行一次。JPEG 的 RGB PSNR 以解码后的输入为基准。分配量是累计分配，峰值内存和实际书库的体积变化需另测。
+
+| 样本 | 输入 → 输出（字节） | 耗时 | 累计分配 | PSNR |
+| --- | ---: | ---: | ---: | ---: |
+| 黑白 JPEG 1200×1600 | 455838 → 204214 | 96 ms | 38 MB | 46.72 dB |
+| 彩色 JPEG 1200×1600 | 480384 → 268922 | 98 ms | 62 MB | 34.99 dB |
+| 黑白 PNG 1200×1600 | 36349 → 4344 | 42 ms | 181 MB | — |
+| 12 帧 GIF 480×640 | 32451 → 1268 | 69 ms | 239 MB | — |
+| 黑白 PNG 4096×6144 | 1015270 → 44682 | 601 ms | 2322 MB | — |
 
 ## 工作库和后台任务
 
