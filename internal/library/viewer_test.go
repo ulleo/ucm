@@ -108,7 +108,7 @@ type viewerReply struct {
 	Total, Page, Part                  int
 	Strip                              bool
 	Members                            []viewerMember
-	Pages                              []struct{ Width, Height, Parts int }
+	Pages                              []*struct{ Width, Height, Parts int }
 	Library                            library.ViewerLibrary
 	Code, Version, Cursor, SnapshotID  string
 	Unchanged                          bool
@@ -349,6 +349,47 @@ func TestViewerSessionBindsDeviceOperationAndCurrentPack(t *testing.T) {
 	ask(t, v, "open", req, "unavailable")
 	ask(t, v, "close", body{"epoch": req["epoch"], "session": next.Session}, "")
 	ask(t, v, "check", page, "expired")
+}
+
+func TestViewerPartialLayoutStopsWhenDecidedAndIncludesReadingPage(t *testing.T) {
+	tall, short := coverPNG(t, 8, 20), coverPNG(t, 8, 19)
+	for _, strip := range []bool{false, true} {
+		t.Run("strip="+strconv.FormatBool(strip), func(t *testing.T) {
+			pages := []string{short, "坏图", short, tall, tall, tall}
+			decided := 3 // At most three of six can be tall, including the unknown tail.
+			if strip {
+				pages = []string{tall, tall, tall, tall, short, short}
+				decided = 4
+			}
+			s, _ := viewerBooks(t, pages...)
+			v := viewerAt(t, s, t.TempDir())
+			shelf := ask(t, v, "catalog", body{}, "")
+			member := shelf.Cards[0].Members[0]
+			req := body{"epoch": shelf.Library.Epoch, "bookId": member.BookID, "pathId": member.PathID, "operation": "partial", "page": 1}
+			first := ask(t, v, "open", req, "")
+			if first.Strip != strip || first.Total != 6 || len(first.Pages) != 6 || first.Pages[decided-1] == nil || first.Pages[decided] != nil || first.Pages[5] != nil {
+				t.Fatalf("一旦能确定布局就应停止读取后续尺寸，实际 %+v", first)
+			}
+			if !strip && (first.Pages[1] == nil || first.Pages[1].Width != 0 || first.Pages[1].Parts != 1) {
+				t.Fatal("已检查的坏图不能与未读尺寸混淆")
+			}
+			req["page"] = -1 // Turning backwards enters on the last page.
+			last := ask(t, v, "open", req, "")
+			if last.Pages[5] == nil || last.Pages[5].Width != 8 || last.Pages[4] != nil {
+				t.Fatal("反向过章只需补齐末页")
+			}
+			req["page"] = 5
+			resume := ask(t, v, "open", req, "")
+			if resume.Pages[4] == nil || resume.Pages[5] == nil || resume.Strip != strip {
+				t.Fatal("续读应包含落点尺寸，复用同包已有尺寸及排版")
+			}
+			delete(req, "operation")
+			old := ask(t, v, "open", req, "")
+			if slices.Contains(old.Pages, nil) || old.Strip != strip {
+				t.Fatal("旧版客户端仍需完整尺寸")
+			}
+		})
+	}
 }
 
 func TestViewerLayoutImagesAndSegments(t *testing.T) {

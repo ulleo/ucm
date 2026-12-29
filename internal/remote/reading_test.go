@@ -35,11 +35,11 @@ func TestRemoteRevocationAfterPagePrefetch(t *testing.T) {
 	if member["title"] != "雨" || member["readable"] != true {
 		t.Fatal(member)
 	}
-	open := fmt.Sprintf(`{"epoch":%q,"bookId":%q,"pathId":%q,"seriesId":""}`, epoch, member["bookId"], member["pathId"])
+	open := fmt.Sprintf(`{"epoch":%q,"bookId":%q,"pathId":%q,"seriesId":"","operation":"partial","page":1}`, epoch, member["bookId"], member["pathId"])
 	openBook := func(token string) map[string]any {
 		t.Helper()
 		book := v.post(t, "open", token, open, 200)
-		if book["total"] != float64(2) {
+		if book["total"] != float64(2) || book["pages"].([]any)[1] != nil {
 			t.Fatal(book)
 		}
 		return book
@@ -49,6 +49,15 @@ func TestRemoteRevocationAfterPagePrefetch(t *testing.T) {
 			epoch, book["session"], book["packageVersion"], op, prefetch)
 	}
 	phoneBook, tvBook := openBook(phone), openBook(tv)
+	lookup := page(phoneBook, "size", true)
+	if got := v.post(t, "check", tv, lookup, 410); got["code"] != "expired" || got["size"] != nil {
+		t.Fatal("其他设备不能补取此会话的尺寸", got)
+	}
+	size := v.post(t, "check", phone, lookup, 200)
+	dimensions, ok := size["size"].(map[string]any)
+	if !ok || dimensions["width"] != float64(4) || dimensions["height"] != float64(7) || dimensions["parts"] != float64(1) {
+		t.Fatal("未补齐第 2 页尺寸", size)
+	}
 	headers, data := v.fetch(t, "page", phone, page(phoneBook, "next", true), 200)
 	if headers.Get("X-Operation") != "next" || headers.Get("X-Image-Id") == "" ||
 		headers.Get("X-Version") != phoneBook["packageVersion"] || !bytes.Equal(data, want) {
@@ -60,7 +69,7 @@ func TestRemoteRevocationAfterPagePrefetch(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"check", "page"} {
-		if got := v.post(t, path, phone, check, 401); got["code"] != "unauthorized" {
+		if got := v.post(t, path, phone, check, 401); got["code"] != "unauthorized" || got["size"] != nil {
 			t.Fatal("撤权后仍能使用原阅读会话", got)
 		}
 	}

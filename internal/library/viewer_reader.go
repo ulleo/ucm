@@ -25,9 +25,25 @@ var (
 
 type viewerPage = pagecodec.ViewerPage
 
+// Nil means uninspected, unlike an unreadable image (one part, zero
+// dimensions). Sessions for this edition can fill in the same slot.
+type viewerPageSlot struct {
+	entry int
+	size  atomic.Pointer[viewerPage]
+}
+
+func (slot *viewerPageSlot) inspect(z *zip.Reader) *viewerPage {
+	if size := slot.size.Load(); size != nil {
+		return size
+	}
+	size := viewerDimensions(z.File[slot.entry])
+	slot.size.Store(&size)
+	return &size
+}
+
 type viewerLayout struct {
 	version, change string
-	pages           []viewerPage
+	pages           []viewerPageSlot
 	strip           bool
 }
 
@@ -43,21 +59,26 @@ func (v *Viewer) layout(ctx context.Context, scope viewerScope, z *zip.Reader, v
 	}
 	v.mu.Unlock()
 	layout := viewerLayout{version: version, change: change}
-	long := 0
-	for _, entry := range z.File {
+	for i, entry := range z.File {
+		if local.ArchiveImage(entry) {
+			layout.pages = append(layout.pages, viewerPageSlot{entry: i})
+		}
+	}
+	total, long := len(layout.pages), 0
+	for i := range layout.pages {
 		if ctx.Err() != nil {
 			return layout, retryViewer
 		}
-		if !local.ArchiveImage(entry) {
-			continue
-		}
-		page := viewerDimensions(entry)
-		layout.pages = append(layout.pages, page)
+		page := layout.pages[i].inspect(z)
 		if page.Width > 0 && int64(page.Height)*2 >= int64(page.Width)*5 {
 			long++
 		}
+		remaining := total - i - 1
+		if long > total/2 || long+remaining <= total/2 {
+			break
+		}
 	}
-	layout.strip = long > len(layout.pages)/2
+	layout.strip = long > total/2
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if scope != v.current {
@@ -82,7 +103,7 @@ type viewerSession struct {
 	displayed                               bool // guarded by v.mu, never set by prefetch
 	change                                  atomic.Value
 	id, device, epoch, gid, pathID, version string
-	pages                                   []viewerPage
+	pages                                   []viewerPageSlot
 	expires                                 time.Time
 }
 
@@ -148,6 +169,23 @@ func (v *Viewer) openViewer(ctx context.Context, scope viewerScope, req viewerRe
 		return nil, problem
 	}
 	session.pages = layout.pages
+	// v1 desktops already accept operation and page on open. Only clients
+	// opting in can receive nulls. A backwards chapter turn requests -1.
+	target := req.Page
+	if target == -1 {
+		target = len(session.pages)
+	}
+	sizes := make([]*viewerPage, len(session.pages))
+	for i := range session.pages {
+		if ctx.Err() != nil {
+			return nil, retryViewer
+		}
+		if req.Operation != "partial" || i+1 == target {
+			sizes[i] = session.pages[i].inspect(z)
+		} else {
+			sizes[i] = session.pages[i].size.Load()
+		}
+	}
 	if problem := v.recheck(scope, session); problem != nil {
 		return nil, problem
 	}
@@ -180,7 +218,7 @@ func (v *Viewer) openViewer(ctx context.Context, scope viewerScope, req viewerRe
 	session.expires = time.Now().Add(5 * time.Minute)
 	v.sessions[session.id] = session
 	scan, _ := v.cleanups(scope, -1)
-	return map[string]any{"scan": scan, "session": session.id, "packageVersion": session.version, "members": sel.card.Members, "total": len(session.pages), "strip": layout.strip, "pages": session.pages}, nil
+	return map[string]any{"scan": scan, "session": session.id, "packageVersion": session.version, "members": sel.card.Members, "total": len(session.pages), "strip": layout.strip, "pages": sizes}, nil
 }
 
 func (v *Viewer) activeSession(req viewerRequest, close bool) *viewerSession {
@@ -292,7 +330,7 @@ func (v *Viewer) useViewer(scope viewerScope, req viewerRequest, route string) (
 	if req.PackageVersion != s.version {
 		return nil, updatedBook
 	}
-	if req.Operation == "" || len(req.Operation) > 128 || strings.ContainsAny(req.Operation, "\x00\r\n") || req.Page < 1 || req.Page > len(s.pages) || req.Part < 0 || req.Part >= s.pages[req.Page-1].Parts {
+	if req.Operation == "" || len(req.Operation) > 128 || strings.ContainsAny(req.Operation, "\x00\r\n") || req.Page < 1 || req.Page > len(s.pages) || req.Part < 0 {
 		return nil, invalidRequest
 	}
 	f, z, problem := v.currentArchive(scope, s)
@@ -300,14 +338,30 @@ func (v *Viewer) useViewer(scope viewerScope, req viewerRequest, route string) (
 		return nil, problem
 	}
 	defer f.Close()
+	slot := &s.pages[req.Page-1]
+	cached := slot.size.Load() != nil
+	size := slot.inspect(z)
+	if req.Part >= size.Parts {
+		return nil, invalidRequest
+	}
 	if route == "/v1/check" {
-		return map[string]any{"page": req.Page, "part": req.Part, "operation": req.Operation, "packageVersion": s.version}, nil
+		// The first inspection performs I/O. Recheck the same package after
+		// reading the header, just as we do after reading a page.
+		if !cached {
+			if problem := v.recheck(scope, s); problem != nil {
+				return nil, problem
+			}
+		}
+		if v.activeSession(req, false) != s {
+			return nil, expiredViewer
+		}
+		return map[string]any{"page": req.Page, "part": req.Part, "operation": req.Operation, "packageVersion": s.version, "size": size}, nil
 	}
 	data, err := local.ArchivePages(z).Read(req.Page-1, pagecodec.PreviewBytes)
 	if err != nil {
 		return nil, badViewerPage
 	}
-	img := s.pages[req.Page-1].Part(data, req.Part)
+	img := size.Part(data, req.Part)
 	if img == nil {
 		return nil, badViewerPage
 	}

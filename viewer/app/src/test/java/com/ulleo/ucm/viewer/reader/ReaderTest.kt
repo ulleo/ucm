@@ -34,6 +34,33 @@ class ReaderTest {
         assertEquals("unavailable", runCatching { reader.chapter(fourth) }.code())
     }
 
+    @Test fun partialLayoutRestoresAndTurnsWithOnlyTheRequiredDimensions() = runBlocking {
+        val desktop = Desktop().apply { partial = true }
+        val reader = Reader(desktop, ReadingStart("seasons", combined, 14))
+        val start = reader.start()
+        assertEquals(14, start.page)
+        assertEquals(PageSize(600, 800, 1), start.size)
+        assertEquals(listOf(14), desktop.targets)
+        assertTrue(desktop.checks.isEmpty())
+        desktop.problem = "busy"
+        assertEquals("busy", runCatching { reader.turn(start, 1, prefetch = true) }.code())
+        desktop.problem = null
+        val next = reader.turn(start, 1, prefetch = true)!!
+        assertEquals(PageSize(600, 800, 1), next.size)
+        assertEquals(listOf(15 to true, 15 to true), desktop.checks)
+        reader.prefetch(next, 0)
+        assertEquals("img-15", reader.page(reader.turn(start, 1)!!, 0).imageId)
+        assertEquals(listOf(15 to true, 15 to true, 15 to false), desktop.checks)
+        reader.close()
+
+        val back = Reader(desktop, ReadingStart("seasons", special))
+        val previous = back.turn(back.start(), -1)!!
+        assertEquals(18, previous.page)
+        assertEquals(PageSize(600, 800, 1), previous.size)
+        assertEquals(listOf(14, 1, -1), desktop.targets)
+        assertEquals(3, desktop.checks.size)
+    }
+
     @Test fun onlyAutomaticNavigationSkipsAConfirmedUnavailableVolume() = runBlocking {
         val desktop = Desktop()
         val reader = Reader(desktop, ReadingStart("seasons", first))
@@ -180,6 +207,9 @@ class ReaderTest {
     private inner class Desktop : ViewerRemote {
         var problem: String? = null
         var tall = false
+        var partial = false
+        val targets = mutableListOf<Int>()
+        val checks = mutableListOf<Pair<Int, Boolean>>()
         val sessions = mutableSetOf<String>()
         var allowBinary = true
         val inFlight = CompletableDeferred<Unit>()
@@ -202,11 +232,16 @@ class ReaderTest {
                     assertEquals(member.pathId, request.getString("pathId"))
                     sessions.add("session-$id")
                     val pages = if (id == "2") 18 else 4
+                    val target = if (partial) {
+                        assertEquals("partial", request.optString("operation"))
+                        request.getInt("page").also { targets.add(it) }
+                    } else 1
                     JSONObject().put("session", "session-$id").put("scan", 14).put("packageVersion", "pkg-$id")
                         .put("total", pages).put("strip", tall)
                         .put("members", JSONArray(kotlinx.serialization.json.Json.encodeToString(series)))
                         .put("pages", JSONArray(List(pages) {
-                            JSONObject().put("width", 600).put("height", if (tall) 6003 else 800).put("parts", if (tall) 3 else 1)
+                            if (partial && it >= pages / 2 && it + 1 != (if (target == -1) pages else target)) JSONObject.NULL
+                            else JSONObject().put("width", 600).put("height", if (tall) 6003 else 800).put("parts", if (tall) 3 else 1)
                         })).toString()
                 }
                 "close" -> {
@@ -214,6 +249,10 @@ class ReaderTest {
                     "{}"
                 }
                 "check" -> {
+                    if (partial) {
+                        checks.add(request.getInt("page") to request.optBoolean("prefetch"))
+                        request.put("size", JSONObject().put("width", 600).put("height", 800).put("parts", 1))
+                    }
                     problem?.takeUnless { it == "bad_page" }?.let { throw ViewerFailure(it, it) }
                     request.toString()
                 }
