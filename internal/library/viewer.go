@@ -67,6 +67,9 @@ func NewViewer(books *Service, stateDir string) (*Viewer, error) {
 			return nil, err
 		}
 	}
+	if err := v.checkDatabase(books.path); err != nil {
+		return nil, err
+	}
 	if err := books.rememberLibrary(books.path); err != nil {
 		return nil, err
 	}
@@ -74,13 +77,14 @@ func NewViewer(books *Service, stateDir string) (*Viewer, error) {
 	if err := v.CheckDirectory(); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(v.dir, "libraries.json")
-	if err := checkSettingsFile(path); err != nil {
-		return nil, err
-	}
-	data, err := os.ReadFile(path)
-	if !os.IsNotExist(err) && (err != nil || json.Unmarshal(data, &v.bindings) != nil) {
+	data, err := v.load("libraries.json")
+	if err != nil || data != nil && (json.Unmarshal(data, &v.bindings) != nil || len(v.bindings) == 0) {
 		return nil, errors.New("远程阅读书库记录无法读取，请检查服务配置。")
+	}
+	for _, binding := range v.bindings {
+		if binding.WorkspaceID == "" || binding.Database == "" || binding.DatabaseKey == "" {
+			return nil, errViewerFile
+		}
 	}
 	books.viewer.Store(v)
 	return v, nil

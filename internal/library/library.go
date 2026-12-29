@@ -92,6 +92,9 @@ func (s *Service) Open() (*Page, error) {
 			return nil, err
 		}
 		if v := s.viewer.Load(); v != nil {
+			if err := v.checkDatabase(path); err != nil {
+				return nil, err
+			}
 			if err := s.rememberLibrary(path); err != nil {
 				return nil, err
 			}
