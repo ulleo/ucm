@@ -1,6 +1,9 @@
 package com.ulleo.ucm.viewer
 
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.Call
@@ -124,16 +127,47 @@ class Connection internal constructor(val computer: Computer) {
         token: String,
         library: ViewerLibrary,
         cacheDir: File,
+        ready: Deferred<Unit>? = null,
+        onReconnect: (Session) -> Unit = {},
         onInvalid: (String) -> Unit,
     ): ViewerRemote = object : ViewerRemote {
         override val computerId = computer.id
         override val library = library
         override val cacheDir = cacheDir
         private val active = AtomicBoolean(true)
+        private val reconnect = Mutex()
+        @Volatile private var offline = false
+        @Volatile private var confirmed = ready == null
+
+        private suspend fun checkSession(path: String) {
+            if (confirmed) return
+            val retry = offline
+            try {
+                ready?.await()
+                confirmed = true
+            } catch (e: ViewerFailure) {
+                // Only browsing can retry an offline startup. Covers and page loads cannot resume access.
+                if (e.code != "offline" || path !in setOf("catalog", "detail")) throw e
+                if (!retry) {
+                    offline = true
+                    throw e
+                }
+                reconnect.withLock {
+                    if (confirmed) return
+                    val next = session(token)
+                    if (next.library != library || next.compatibility != "ok" || next.reading != 1) {
+                        throw ViewerFailure("changed", "书库已变化，请重新连接")
+                    }
+                    confirmed = true
+                    onReconnect(next)
+                }
+            }
+        }
 
         private suspend fun <T> read(path: String, body: String, block: (Response) -> T): T {
             if (!active.get()) throw ViewerFailure("changed", "连接已失效，请重新连接")
             try {
+                checkSession(path)
                 val payload = JSONObject(body).put("epoch", library.epoch)
                 val result = request(path, payload.toString(), token, block)
                 if (!active.get()) throw ViewerFailure("changed", "连接已失效，请重新连接")

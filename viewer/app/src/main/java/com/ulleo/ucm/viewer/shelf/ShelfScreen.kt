@@ -33,7 +33,7 @@ import com.ulleo.ucm.viewer.ViewerRemote
 import kotlinx.coroutines.*
 
 @Composable
-fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit) {
+fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updateNotice: String?) {
     val context = LocalContext.current
     val device = remember { context.getSharedPreferences("shelf", 0) }
     val reading by produceState<History?>(null, remote) {
@@ -51,7 +51,7 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
     var reset by remember { mutableIntStateOf(0) }
     var message by remember { mutableStateOf("") }
-    var loading by remember { mutableStateOf(false) }
+    var loading by remember { mutableStateOf(true) }
     var offline by remember { mutableStateOf(false) }
     val grid = key(reset) { rememberLazyGridState() }
 
@@ -151,6 +151,12 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit) {
                         else -> ""
                     }
                     if (note.isNotEmpty()) Hint(note, Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
+                    if (message.isEmpty() && updateNotice != null) {
+                        Text(updateNotice, Modifier.fillMaxWidth().press(action = onSettings)
+                            .background(colors.surfaceVariant).padding(horizontal = 12.dp, vertical = 6.dp),
+                            color = colors.primary, fontSize = 13.sp, lineHeight = 19.sp,
+                            maxLines = 3, overflow = TextOverflow.Ellipsis)
+                    }
                     if (state.cards.isEmpty()) {
                         Column(Modifier.weight(1f).fillMaxWidth().padding(24.dp),
                             verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
