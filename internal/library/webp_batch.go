@@ -213,13 +213,7 @@ func (l *webPLibrary) commitConversion(j *packJob, old webPArchive, sum string, 
 	if err := l.backups.save(old, l.paths, l.disk, r.WebP); err != nil {
 		return fmt.Errorf("备份失败：%w", err)
 	}
-	commit := j.Commit
-	j.Commit = func(tx *sql.Tx) error {
-		if err := recordWebPBackup(tx, old, sum, l.lib.Root()); err != nil {
-			return err
-		}
-		return commit(tx)
-	}
+	j.receipt = &webPBackupReceipt{before: old.checksum, after: sum}
 	verify := func(sqliteReader) error { return l.backups.verify(old, l.paths) }
 	return l.publishWebP(j, old, sum, verify, r)
 }
