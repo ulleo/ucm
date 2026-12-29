@@ -91,9 +91,10 @@ func (scope viewerScope) readShelf(db sqliteReader) (shelfData, error) {
 			return shelf, err
 		}
 	}
-	registration := "''"
+	reservation, registration := "''", "''"
 	var args []any
 	if scope.root != "" {
+		reservation = "coalesce(packed_path,'')"
 		registration = "CASE WHEN coalesce(packed_path,'')<>'' AND " + strings.ReplaceAll(rootQuery, "manga.gid", "m.gid") + "=?2 THEN packed_path ELSE '' END"
 		args = []any{initialArchiveRoot, scope.root}
 	}
@@ -107,7 +108,7 @@ func (scope viewerScope) readShelf(db sqliteReader) (shelfData, error) {
 	}
 	order, _ := ListOrder{}.orderBy(created)
 	rows, err := db.Query(`SELECT rowid,gid,coalesce(nullif(final_title,''),nullif(title,''),gid),
-  status,coalesce(packed_path,''),`+placement+","+sub+","+chapter+","+registration+`
+  status,`+reservation+","+placement+","+sub+","+chapter+","+registration+`
   FROM manga m ORDER BY `+order, args...)
 	if err != nil {
 		return shelf, err
