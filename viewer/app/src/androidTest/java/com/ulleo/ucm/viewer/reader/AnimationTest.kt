@@ -83,6 +83,7 @@ class AnimationTest {
         val test = InstrumentationRegistry.getInstrumentation()
         val intent = Intent(test.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val activity = test.startActivitySync(intent) as MainActivity
+        val wasInTouchMode = activity.window.decorView.isInTouchMode
         val main = Handler(Looper.getMainLooper())
         val pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
         suspend fun colors(): Set<Int> = buildSet {
@@ -101,6 +102,8 @@ class AnimationTest {
             }
         }
         try {
+            // Direct dispatchKeyEvent calls bypass Android's switch to D-pad focus.
+            test.setInTouchMode(false)
             for (type in listOf("gif", "webp")) {
                 val data = test.context.assets.open("reader/0.$type").use { it.readBytes() }
                 val member = Member("rain", "book", readable = true)
@@ -169,6 +172,7 @@ class AnimationTest {
                 }
             }
         } finally {
+            test.setInTouchMode(wasInTouchMode)
             test.runOnMainSync { activity.finish() }
         }
     }
