@@ -18,8 +18,9 @@ var (
 )
 
 type metadata struct {
-	orientation int
-	icc         []byte
+	orientation     int
+	zeroOrientation bool
+	icc             []byte
 }
 
 func (m *metadata) jpeg(data []byte) error {
@@ -103,13 +104,23 @@ func (m *metadata) tiff(b []byte, standalone bool) error {
 		tag, typ, n := order.Uint16(field), order.Uint16(field[2:]), int(order.Uint32(field[4:]))
 		switch tag {
 		case 274:
-			m.orientation = int(order.Uint16(field[8:]))
-			if typ != 3 || n != 1 || m.orientation < 1 || m.orientation > 8 {
+			if n != 1 || m.zeroOrientation {
 				return errMetadata
 			}
+			// Some EXIF writers use a single SHORT or LONG zero for unset.
+			// Check the full LONG and never let zero override another tag.
+			value := order.Uint16(field[8:])
+			if !standalone && m.orientation == 0 && (typ == 3 && value == 0 || typ == 4 && order.Uint32(field[8:]) == 0) {
+				m.zeroOrientation = true
+				continue
+			}
+			if typ != 3 || value < 1 || value > 8 {
+				return errMetadata
+			}
+			m.orientation = int(value)
 		case 34675:
 			offset := int(order.Uint32(field[8:]))
-			if n == 0 || n > maxICC || offset > len(b)-n {
+			if m.icc != nil || n == 0 || n > maxICC || offset > len(b)-n {
 				return errMetadata
 			}
 			m.icc = b[offset : offset+n]
@@ -129,6 +140,14 @@ func (m *metadata) image(src image.Image) *image.NRGBA {
 			return v
 		}
 		dst := image.NewNRGBA(image.Rect(0, 0, w, h))
+		switch src.(type) {
+		case *image.Gray, *image.YCbCr:
+			// Opaque pixels have identical RGBA and NRGBA bytes. Use draw's
+			// specialized JPEG paths directly on the encoder input buffer.
+			rgba := &image.RGBA{Pix: dst.Pix, Stride: dst.Stride, Rect: dst.Rect}
+			draw.Draw(rgba, rgba.Bounds(), src, src.Bounds().Min, draw.Src)
+			return dst
+		}
 		if p, ok := src.(*image.Paletted); ok {
 			for y := range h {
 				for x := range w {

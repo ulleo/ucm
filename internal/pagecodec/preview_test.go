@@ -153,16 +153,55 @@ func TestPreviewGIFBounds(t *testing.T) {
 	}
 	binary.LittleEndian.PutUint16(bad[frame+5:], 65535)
 	firstFrame(t, bad, true)
-	// Even small deltas may require a full canvas per frame in the WebView.
-	updates := append(bytes.Clone(original[:frame]), bytes.Repeat(original[frame:len(original)-1], 1023)...)
-	updates = append(updates, 0x3b)
-	binary.LittleEndian.PutUint16(updates[6:], 257)
-	binary.LittleEndian.PutUint16(updates[8:], 257)
-	firstFrame(t, updates, true)
 	huge := bytes.Clone(original)
 	binary.LittleEndian.PutUint16(huge[6:], 65535)
 	binary.LittleEndian.PutUint16(huge[8:], 65535)
 	if p := pagecodec.Preview(huge, 3840, 92, true); p != nil {
 		t.Error("必须先拒绝超出 2400 万像素的画布")
+	}
+}
+
+func TestGIFPlaybackBudget(t *testing.T) {
+	// Repeat one encoded image block so large logical animations stay cheap.
+	animation := func(canvas, update image.Point, count int) []byte {
+		t.Helper()
+		palette := color.Palette{color.Black, color.White}
+		frame := image.NewPaletted(image.Rectangle{Max: update}, palette)
+		var out bytes.Buffer
+		if err := gif.EncodeAll(&out, &gif.GIF{
+			Config: image.Config{Width: canvas.X, Height: canvas.Y, ColorModel: palette},
+			Image:  []*image.Paletted{frame}, Delay: []int{5}, LoopCount: -1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		data := out.Bytes()
+		const header = 13 + 2*3 // logical screen and two palette entries
+		blocks := bytes.Repeat(data[header:len(data)-1], count)
+		return append(append(bytes.Clone(data[:header]), blocks...), 0x3b)
+	}
+	for _, data := range [][]byte{
+		animation(image.Pt(900, 1500), image.Pt(900, 1500), 60),
+		animation(image.Pt(720, 650), image.Pt(224, 192), 933),
+		animation(image.Pt(448, 1024), image.Pt(96, 1024), 1024),
+		animation(image.Pt(1024, 1024), image.Pt(1, 1), 97),
+	} {
+		p := pagecodec.Preview(data, pagecodec.ReaderSide, 92, true)
+		if p == nil || p.Type != "image/gif" || p.FirstFrame || !bytes.Equal(p.Data, data) {
+			t.Fatal("播放范围内的 GIF 应原样返回")
+		}
+		firstFrame(t, data, false)
+		out, err := pagecodec.Convert(data)
+		if err != nil || out.Extension != ".gif" || out.Warning != "动画超出安全转码范围" || !bytes.Equal(out.Data, data) {
+			t.Fatalf("超出转码范围时应保留 GIF 和警告，得到 %q %v", out.Warning, err)
+		}
+	}
+	for _, data := range [][]byte{
+		animation(image.Pt(448, 1024), image.Pt(97, 1024), 1024), // update pixels
+		animation(image.Pt(449, 1024), image.Pt(1, 1), 1024),     // full canvases
+		animation(image.Pt(1025, 1024), image.Pt(1, 1), 97),      // large canvas
+		animation(image.Pt(4, 4), image.Pt(1, 1), 1025),          // frame count
+		animation(image.Pt(3841, 4), image.Pt(1, 1), 2),          // reader side
+	} {
+		firstFrame(t, data, true)
 	}
 }

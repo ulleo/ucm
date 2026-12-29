@@ -104,9 +104,39 @@ type pngFrame struct {
 }
 
 type pngFile struct {
-	frames       []pngFrame
-	palette      []byte
-	count, plays int
+	frames        []pngFrame
+	palette       []byte
+	count, plays  int
+	exif, profile []byte
+}
+
+// Defer decompression until the converter or a grayscale preview needs it.
+// Both must honor a profile in EXIF and reject ambiguous profile sources.
+func (m *metadata) png(file *pngFile) error {
+	if file.exif != nil {
+		if err := m.tiff(file.exif, false); err != nil {
+			return err
+		}
+	}
+	p := file.profile
+	if p == nil {
+		return nil
+	}
+	i := bytes.IndexByte(p, 0)
+	if i <= 0 || i+2 >= len(p) || p[i+1] != 0 || m.icc != nil {
+		return errColor
+	}
+	r, err := zlib.NewReader(bytes.NewReader(p[i+2:]))
+	if err != nil {
+		return errColor
+	}
+	defer r.Close()
+	icc, err := io.ReadAll(io.LimitReader(r, maxICC+1))
+	if err != nil || len(icc) == 0 || len(icc) > maxICC {
+		return errColor
+	}
+	m.icc = icc
+	return nil
 }
 
 // For previews (m == nil), count and check all frames but only collect the
@@ -114,9 +144,11 @@ type pngFile struct {
 func readPNG(data []byte, w, h int, m *metadata) (*pngFile, error) {
 	var frames []pngFrame
 	var palette []byte
+	var exif, profile []byte
 	var count, plays, seq, seen int
 	var idat, ended, nonSRGB bool
 	be := binary.BigEndian
+chunks:
 	for b := data[8:]; len(b) > 0; {
 		if len(b) < 12 {
 			return nil, errInvalidPNG
@@ -129,29 +161,23 @@ func readPNG(data []byte, w, h int, m *metadata) (*pngFile, error) {
 		name := string(b[4:8])
 		if m == nil {
 			switch name {
-			case "eXIf", "iCCP", "gAMA", "cHRM", "cICP":
+			case "gAMA", "cHRM", "cICP":
 				b = b[12+n:]
 				continue
 			}
 		}
 		switch name {
-		case "eXIf":
-			if err := m.tiff(p, false); err != nil {
-				return nil, err
+		case "eXIf", "iCCP":
+			dst := &profile
+			if name == "eXIf" {
+				dst = &exif
 			}
-		case "iCCP":
-			i := bytes.IndexByte(p, 0)
-			if i <= 0 || i+2 >= len(p) || p[i+1] != 0 {
-				return nil, errColor
-			}
-			r, err := zlib.NewReader(bytes.NewReader(p[i+2:]))
-			if err != nil {
-				return nil, errColor
-			}
-			m.icc, err = io.ReadAll(io.LimitReader(r, maxICC+1))
-			r.Close()
-			if err != nil || len(m.icc) == 0 || len(m.icc) > maxICC {
-				return nil, errColor
+			if *dst != nil {
+				// An empty chunk will fail metadata validation, but does not
+				// block a preview of the uncorrected image.
+				*dst = []byte{}
+			} else {
+				*dst = p
 			}
 		case "gAMA":
 			if n != 4 || be.Uint32(p) != 45455 {
@@ -234,20 +260,32 @@ func readPNG(data []byte, w, h int, m *metadata) (*pngFile, error) {
 			f := &frames[len(frames)-1]
 			f.pixels = append(f.pixels, p[4:]...)
 		case "IEND":
-			if n != 0 || len(b) != 12 {
-				return nil, errFrames
+			if n != 0 {
+				return nil, errInvalidPNG
+			}
+			// Only static previews return freshly decoded pixels. Re-encoding
+			// would drop the tail, and animated previews send the original file.
+			if len(b) > 12 && (m != nil || count != 0) {
+				return nil, errors.New("PNG 末尾含附加数据")
 			}
 			ended = true
+			break chunks
 		}
 		b = b[12+n:]
 	}
 	if !ended || !idat || seen != count {
 		return nil, errInvalidPNG
 	}
-	if nonSRGB && len(m.icc) == 0 {
-		return nil, errColor
+	file := &pngFile{frames, palette, count, plays, exif, profile}
+	if m != nil {
+		if err := m.png(file); err != nil {
+			return nil, err
+		}
+		if nonSRGB && len(m.icc) == 0 {
+			return nil, errColor
+		}
 	}
-	return &pngFile{frames, palette, count, plays}, nil
+	return file, nil
 }
 
 func (m *metadata) convertPNG(data []byte, w, h int) ([]byte, error) {

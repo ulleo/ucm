@@ -10,7 +10,7 @@
 
 ## 安装与验证
 
-从仓库根目录执行，依赖 Go 1.26+、Node.js 22 和 npm。平台要求、工作库设置和启动验收见 [README.md](README.md)。
+从仓库根目录执行，依赖 Go 1.27+、Node.js 22 和 npm。平台要求、工作库设置和启动验收见 [README.md](README.md)。
 
 ```sh
 npm ci

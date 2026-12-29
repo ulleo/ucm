@@ -31,8 +31,12 @@ func TestAlreadyWebP(t *testing.T) {
 	if !bytes.Equal(src, convertedWebP(t, src)) {
 		t.Fatal("已有 WebP 被改写")
 	}
-	if out, err := pagecodec.Convert(src[:len(src)-1]); err == nil || out.Data != nil {
+	out, err := pagecodec.Convert(src[:len(src)-1])
+	if err == nil || out.Data != nil {
 		t.Fatal("放行了字节数不足的 WebP")
+	}
+	if err.Error() != "WebP 数据不完整（文件头声明 42 字节，实际 41 字节）" {
+		t.Fatalf("WebP 长度提示不符：%v", err)
 	}
 }
 
@@ -157,6 +161,56 @@ func TestJPEGOrientationColorAndPrivacy(t *testing.T) {
 	}
 }
 
+func TestZeroEXIFOrientationPreservesStoredPixels(t *testing.T) {
+	src := image.NewGray(image.Rect(0, 0, 24, 12))
+	for i := range src.Pix {
+		src.Pix[i] = byte(i)
+	}
+	var jpg, still bytes.Buffer
+	if err := jpeg.Encode(&jpg, src, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(&still, src); err != nil {
+		t.Fatal(err)
+	}
+	withJPEG := func(data, exif []byte) []byte {
+		b := binary.BigEndian.AppendUint16([]byte{0xff, 0xd8, 0xff, 0xe1}, uint16(8+len(exif)))
+		b = append(b, "Exif\x00\x00"...)
+		return append(append(b, exif...), data[2:]...)
+	}
+	withPNG := func(data, exif []byte) []byte {
+		b := append(bytes.Clone(data[:33]), chunk("eXIf", exif)...)
+		return append(b, data[33:]...)
+	}
+	// Single IFD0 orientation, including nonzero padding after a SHORT.
+	short := []byte("II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x00\x00\xab\xcd\x00\x00\x00\x00")
+	long := []byte("MM\x00*\x00\x00\x00\x08\x00\x01\x01\x12\x00\x04\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00\x00\x00")
+	for _, data := range [][]byte{jpg.Bytes(), still.Bytes(), apng(false)} {
+		add := withPNG
+		if data[0] == 0xff {
+			add = withJPEG
+		}
+		want := convertedWebP(t, data)
+		for _, exif := range [][]byte{short, long} {
+			if got := convertedWebP(t, add(data, exif)); !bytes.Equal(got, want) {
+				t.Fatal("方向 0 应与无方向标签的编码完全一致")
+			}
+		}
+	}
+	for offset, value := range map[int]byte{13: 1, 17: 2, 18: 1, 21: 1} {
+		invalid := bytes.Clone(long)
+		invalid[offset] = value // wrong type, multiple values or a nonzero LONG
+		keep(t, withJPEG(jpg.Bytes(), invalid), ".jpg")
+	}
+	bad := bytes.Clone(short)
+	bad[18] = 9
+	keep(t, withPNG(still.Bytes(), bad), ".png")
+	rotated := bytes.Clone(short)
+	rotated[18] = 6
+	keep(t, withJPEG(withJPEG(jpg.Bytes(), short), rotated), ".jpg")
+	keep(t, withJPEG(withJPEG(jpg.Bytes(), rotated), short), ".jpg")
+}
+
 func TestFallbackKeepsEveryByte(t *testing.T) {
 	for _, src := range []image.Image{image.NewGray16(image.Rect(0, 0, 2, 2)), image.NewGray(image.Rect(0, 0, 2, 16384)), image.NewGray(image.Rect(0, 0, 5800, 5800))} {
 		var in bytes.Buffer
@@ -193,6 +247,38 @@ func TestTruncatedImageCannotBeUsedAsFallback(t *testing.T) {
 			if out, err := pagecodec.Convert(in.Bytes()[:n]); err == nil || out.Data != nil {
 				t.Errorf("截断的 %s（%d/%d）被放行：%s", format, n, in.Len(), out.Warning)
 			}
+		}
+	}
+}
+
+func TestDamagedHeaderCannotBeUsedAsFallback(t *testing.T) {
+	var jpg bytes.Buffer
+	if err := jpeg.Encode(&jpg, image.NewGray(image.Rect(0, 0, 8, 8)), nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{
+		"overwritten": append(make([]byte, 128), jpg.Bytes()[128:]...),
+		"missing":     jpg.Bytes()[50:],
+		"blank":       make([]byte, 512),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if out, err := pagecodec.Convert(data); err == nil || out.Data != nil || out.Warning != "" {
+				t.Fatalf("损坏页被保留：%q %v", out.Warning, err)
+			}
+		})
+	}
+}
+
+func TestCopyUnknownChecksAcrossReads(t *testing.T) {
+	for _, data := range [][]byte{[]byte("\x00unknown"), make([]byte, 128), []byte("broken\xff\xd9")} {
+		// The end marker can span two reads. The first byte alone may be zero.
+		var dst bytes.Buffer
+		n, err := pagecodec.CopyUnknown(&dst, io.MultiReader(
+			bytes.NewReader(data[:1]), bytes.NewReader(data[1:len(data)-1]), bytes.NewReader(data[len(data)-1:]),
+		))
+		_, want := pagecodec.Convert(data)
+		if (err == nil) != (want == nil) || n != int64(len(data)) || !bytes.Equal(dst.Bytes(), data) {
+			t.Fatalf("流式复制和整页检查不一致：%d %v %v", n, err, want)
 		}
 	}
 }

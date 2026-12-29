@@ -38,24 +38,40 @@ func (f webpFrame) valid() bool {
 	if len(rest) != 0 {
 		return false
 	}
+	return webpImageSize(name, p) == f.area.Size()
+}
+
+func webpImageSize(name string, p []byte) image.Point {
 	switch name {
 	case "VP8L":
 		cfg, err := vp8l.DecodeConfig(bytes.NewReader(p))
-		return err == nil && cfg.Width == f.area.Dx() && cfg.Height == f.area.Dy()
+		if err == nil {
+			return image.Pt(cfg.Width, cfg.Height)
+		}
 	case "VP8 ":
 		d := vp8.NewDecoder()
 		d.Init(bytes.NewReader(p), len(p))
 		header, err := d.DecodeFrameHeader()
-		return err == nil && header.Width == f.area.Dx() && header.Height == f.area.Dy()
+		if err == nil {
+			return image.Pt(header.Width, header.Height)
+		}
 	}
-	return false
+	return image.Point{}
+}
+
+func webpUint24(p []byte) int {
+	return int(p[0]) | int(p[1])<<8 | int(p[2])<<16
+}
+
+func readWebPFrame(p []byte) webpFrame {
+	x, y := 2*webpUint24(p), 2*webpUint24(p[3:])
+	return webpFrame{image.Rect(x, y, x+1+webpUint24(p[6:]), y+1+webpUint24(p[9:])), p[16:]}
 }
 
 func webpFrames(data []byte, canvas image.Rectangle) (first webpFrame, playable bool) {
 	if len(data) < 30 || int(binary.LittleEndian.Uint32(data[4:])) != len(data)-8 {
 		return first, false
 	}
-	read24 := func(p []byte) int { return int(p[0]) | int(p[1])<<8 | int(p[2])<<16 }
 	count := 0
 	var animationHeader bool
 	for b := data[30:]; len(b) > 0; {
@@ -77,8 +93,7 @@ func webpFrames(data []byte, canvas image.Rectangle) (first webpFrame, playable 
 		if len(p) < 16 {
 			return first, false
 		}
-		x, y := 2*read24(p), 2*read24(p[3:])
-		frame := webpFrame{image.Rect(x, y, x+1+read24(p[6:]), y+1+read24(p[9:])), p[16:]}
+		frame := readWebPFrame(p)
 		if !frame.area.In(canvas) || !frame.valid() {
 			return first, false
 		}
@@ -86,14 +101,14 @@ func webpFrames(data []byte, canvas image.Rectangle) (first webpFrame, playable 
 		if count == 1 {
 			first = frame
 		}
-		if !withinFrameBudget(canvas.Dx(), canvas.Dy(), count) {
+		if !withinPlaybackBudget(canvas.Dx(), canvas.Dy(), count, playbackPixels) {
 			return first, false
 		}
 	}
 	return first, animationHeader && count > 0
 }
 
-// Decode just the first frame as an independent WebP, including ALPH.
+// Decode one frame as an independent WebP, including ALPH.
 func (f webpFrame) decode() (image.Image, error) {
 	if len(f.pixels) == 0 {
 		return nil, errFrames
