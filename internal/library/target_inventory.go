@@ -25,12 +25,17 @@ type targetInventory struct {
 	paths, ids map[string]int
 }
 
+var errInventoryStopped = errors.New("已停止盘点")
+
 // Count every readable Gid before claiming any candidate. Even an archive
 // rejected for duplicate descriptions or a bad page can conflict with another.
-func inventoryTarget(root string, report tasks.Report) (targetInventory, error) {
+func inventoryTarget(root string, report tasks.Report, stopped func() bool) (targetInventory, error) {
 	inv := targetInventory{paths: make(map[string]int), ids: make(map[string]int)}
 	seen := 0
 	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if stopped != nil && stopped() {
+			return errInventoryStopped
+		}
 		if err != nil {
 			inv.gaps = append(inv.gaps, fmt.Sprintf("%s 未核验：%v", path, err))
 			return nil
@@ -70,6 +75,9 @@ func inventoryTarget(root string, report tasks.Report) (targetInventory, error) 
 		}
 		return nil
 	})
+	if err != nil {
+		return targetInventory{}, err
+	}
 	for i := range inv.files {
 		c := &inv.files[i]
 		if c.problem == nil {
@@ -81,7 +89,7 @@ func inventoryTarget(root string, report tasks.Report) (targetInventory, error) 
 			}
 		}
 	}
-	return inv, err
+	return inv, nil
 }
 
 func (c *targetCandidate) inspect() ([]string, error) {

@@ -15,7 +15,7 @@ import (
 func (s *Service) StartWebPRestore(path string) (string, error) {
 	return s.startTask("webp_restore", func(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) {
 		started := time.Now()
-		l, err := openWebPLibrary(db, p, report)
+		l, err := openWebPLibrary(db, p, report, nil)
 		if err != nil {
 			return tasks.Result{}, err
 		}
