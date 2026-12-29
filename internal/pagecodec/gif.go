@@ -24,7 +24,9 @@ func gifBackground(area image.Rectangle, palette color.Palette) image.Rectangle 
 
 // gif.DecodeAll allocates all frame rectangles. Count their enclosing
 // blocks first so even a GIF made entirely of tiny updates is bounded.
-func gifFrames(b []byte, checkColor bool) (int, error) {
+// Conversion also needs the disposal for each image: DecodeAll can carry
+// the preceding value into a frame with no graphic control extension.
+func gifFrames(b []byte, disposals []byte) (int, error) {
 	if len(b) < 13 {
 		return 0, errFrames
 	}
@@ -37,6 +39,7 @@ func gifFrames(b []byte, checkColor bool) (int, error) {
 	word := func(pos int) int { return int(binary.LittleEndian.Uint16(b[pos:])) }
 	width, height := word(6), word(8)
 	count := 0
+	var disposal byte
 	for pos := 13 + table(b[10]); pos < len(b); {
 		switch b[pos] {
 		case 0x3b:
@@ -49,11 +52,24 @@ func gifFrames(b []byte, checkColor bool) (int, error) {
 			if w == 0 || h == 0 || word(pos+1)+w > width || word(pos+3)+h > height {
 				return 0, errFrames
 			}
+			if disposals != nil {
+				if count == len(disposals) {
+					return 0, errAnimationLimit
+				}
+				disposals[count], disposal = disposal, 0
+			}
 			count++
 			pos += 11 + table(b[pos+9]) // descriptor, local palette and LZW width
 		case 0x21:
-			if checkColor && bytes.HasPrefix(b[pos:], []byte("\x21\xff\x0bICCRGBG1012")) {
-				return 0, errColor
+			if disposals != nil {
+				switch {
+				case bytes.HasPrefix(b[pos:], []byte("\x21\xff\x0bICCRGBG1012")):
+					return 0, errColor
+				case bytes.HasPrefix(b[pos:], []byte("\x21\x01")):
+					return 0, errors.New("无法可靠保留 GIF 文本绘制块")
+				case pos+4 <= len(b) && bytes.HasPrefix(b[pos:], []byte("\x21\xf9\x04")):
+					disposal = b[pos+3] >> 2 & 7
+				}
 			}
 			pos += 2
 		default:
@@ -71,7 +87,8 @@ func gifFrames(b []byte, checkColor bool) (int, error) {
 }
 
 func convertGIF(data []byte, w, h int) ([]byte, error) {
-	count, err := gifFrames(data, true)
+	var disposals [maxAnimationFrames]byte
+	count, err := gifFrames(data, disposals[:])
 	if err != nil {
 		return nil, err
 	}
@@ -103,7 +120,7 @@ func convertGIF(data []byte, w, h int) ([]byte, error) {
 			return nil, errors.New("无法可靠保留 GIF 背景色")
 		}
 		d := retain
-		switch g.Disposal[i] {
+		switch disposals[i] {
 		case 0, gif.DisposalNone:
 			background = image.Rectangle{}
 		case gif.DisposalBackground:

@@ -206,6 +206,17 @@ func TestGIFBackground(t *testing.T) {
 	checkAnimation(t, encode(full, last, gif.DisposalNone), 1, []int{400, 600}, []string{"RRR", "RRG"})
 	checkAnimation(t, encode(full, frame(0, 3, 1), gif.DisposalBackground), 1, []int{400, 600}, []string{"RRR", "GGG"})
 
+	// No control extension for the third frame. It must not inherit the
+	// preceding frame's restore operation and lose its green pixel.
+	var in bytes.Buffer
+	if err := gif.EncodeAll(&in, &gif.GIF{
+		Config: config, Image: []*image.Paletted{full, frame(0, 1, 1), frame(1, 2, 1), last},
+		Delay: []int{40, 40, 0, 40}, Disposal: []byte{1, 3, 0, 1}, LoopCount: -1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkAnimation(t, in.Bytes(), 1, []int{400, 400, 0, 400}, []string{"RRR", "GRR", "RGR", "RGG"})
+
 	palette = append(palette, color.Transparent)
 	hole := frame(0, 3, 1)
 	hole.SetColorIndex(1, 0, 3)

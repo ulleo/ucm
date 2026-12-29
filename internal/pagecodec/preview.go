@@ -86,7 +86,7 @@ func Preview(data []byte, maxSide, quality int, play bool) (result *Display) {
 			src, err = decodeWebP(r)
 		}
 	case ".gif":
-		count, parseErr := gifFrames(data, false)
+		count, parseErr := gifFrames(data, nil)
 		firstFrame = count > 1 || parseErr != nil
 		if firstFrame && play && parseErr == nil && withinFrameBudget(w, h, count) {
 			return &Display{Data: data, Type: "image/gif"}
