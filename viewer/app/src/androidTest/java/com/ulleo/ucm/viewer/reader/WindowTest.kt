@@ -163,6 +163,67 @@ class WindowTest {
         }
     }
 
+    @Test fun interruptedReopenRejectsLatePicturesAndProgress() = runBlocking {
+        val desktop = StripDesktop(listOf(1000))
+        val waiting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val returned = CompletableDeferred<Unit>()
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                val page = desktop.fetch(path, body)
+                if (page.version == "new" && waiting.complete(Unit)) {
+                    withContext(NonCancellable) { release.await() }
+                    returned.complete(Unit)
+                    return page.copy(imageId = "late")
+                }
+                return page
+            }
+        }
+        val marks = mutableListOf<ReadingProgress>()
+        val state = ReaderState(this, remote, prefs, ReadingStart("", desktop.members.single()), false, marks::add)
+        try {
+            withTimeout(5000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(10)
+                val old = state.scene!!
+                desktop.replaced = 0
+                desktop.replaceImage = true
+                state.step(1)
+                while (state.problem == null) delay(10)
+                assertEquals("updated", state.problem?.code)
+                assertNull(state.scene)
+                assertNull(state.preview)
+                assertTrue(desktop.sessions.isEmpty())
+                state.retry()
+                waiting.await()
+                assertNull(state.scene)
+                state.shown(old) // The old draw callback arrived after the rejection.
+                state.flush()
+                assertTrue(marks.isEmpty())
+                state.pause()
+                state.resume()
+                assertEquals("updated", state.problem?.code)
+                assertNull(state.scene)
+                state.retry()
+                while (state.scene == null && state.problem == null) delay(10)
+                assertNull(state.problem)
+                val fresh = state.scene!!
+                state.shown(fresh)
+                release.complete(Unit)
+                returned.await()
+                yield()
+                state.shown(old)
+                state.flush()
+                assertSame(fresh, state.scene)
+                assertEquals(listOf("new-0"), marks.map { it.imageId })
+            }
+        } finally {
+            release.complete(Unit)
+            state.close()
+        }
+    }
+
     @Test fun reopeningAnUpdatedVisibleChapterRestoresTheTopStripImage() = runBlocking {
         for (changed in listOf(0, 1)) {
             for (changeImage in listOf(false, true)) {
@@ -195,9 +256,10 @@ class WindowTest {
                 }
                 while (state.problem == null && state.scene === before) delay(10)
                 assertEquals("updated", state.problem?.code)
+                assertNull(state.scene)
                 assertEquals(start, history.plan(card).resume)
                 state.retry()
-                while (state.scene === before && state.problem == null) delay(10)
+                while (state.scene == null && state.problem == null) delay(10)
                 assertNull(state.problem)
                 val restored = state.scene!!
                 assertEquals(start.member, restored.pos.book.member)
@@ -377,9 +439,10 @@ class WindowTest {
 
     @Test fun stripReadsTheEntireTailBeforeRetryingOrSkippingABadPage() = runBlocking {
         for (tv in listOf(false, true)) {
-            for (outcome in listOf("skip", "last", "retry", "busy")) {
+            for (outcome in listOf("skip", "last", "retry", "busy", "offline")) {
+                val temporary = outcome == "busy" || outcome == "offline"
                 val desktop = StripDesktop(listOf(1000), if (outcome == "last") 2 else 3)
-                desktop.failure = if (outcome == "busy") "busy" else "bad_page"
+                desktop.failure = if (temporary) outcome else "bad_page"
                 val start = ReadingStart("seasons", desktop.members.first())
                 val state = ReaderState(this, desktop, prefs, start, tv) {}
                 suspend fun advance() {
@@ -398,10 +461,10 @@ class WindowTest {
                         advance()
                         assertEquals(320, state.scene!!.offset)
                         advance()
-                        if (outcome == "busy") {
-                            assertEquals("busy", state.problem?.code)
+                        if (temporary) {
+                            assertEquals(outcome, state.problem?.code)
                             state.skip()
-                            assertEquals("busy", state.problem?.code)
+                            assertEquals(outcome, state.problem?.code)
                             assertEquals(320, state.scene!!.offset)
                             desktop.failure = null
                             state.retry()

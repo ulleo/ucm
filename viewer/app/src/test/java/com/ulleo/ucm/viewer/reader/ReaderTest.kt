@@ -91,6 +91,23 @@ class ReaderTest {
         assertEquals("invalid", runCatching { reader.page(next.copy(page = 17), 0) }.code())
     }
 
+    @Test fun reopensWithoutReusingAPreparedPage() = runBlocking {
+        val desktop = Desktop()
+        val start = ReadingStart("seasons", combined, 15)
+        val reader = Reader(desktop, start)
+        val now = reader.start()
+        val next = reader.turn(now, 1)!!
+        reader.prefetch(next, 0)
+        desktop.problem = "updated"
+        assertEquals("updated", runCatching { reader.page(next, 0) }.code())
+        desktop.problem = null
+        val reopened = reader.reopen(start)
+        assertEquals(15, reopened.page)
+        desktop.problem = "bad_page" // check would still pass, only fresh binary fetch fails.
+        assertEquals("bad_page", runCatching { reader.page(reader.turn(reopened, 1)!!, 0) }.code())
+        reader.close()
+    }
+
     @Test fun reusingTheSamePathForAnotherGidNeverTransfersOrOverwritesProgress() {
         val disk = mutableMapOf<String, String?>()
         val old = first.copy(bookId = "ehv:42")
@@ -126,7 +143,7 @@ class ReaderTest {
         assertFalse(view.progress(page, 200, "same").finished)
         assertEquals(ReadingProgress("spring", "1", 4, 4, 14, true, "same", .5f),
             view.progress(page, 400, "same"))
-        assertEquals(1, reader.reopen(page.copy(page = 15)).page)
+        assertEquals(1, reader.reopen(start.copy(page = 15)).page)
         assertEquals(1, Reader(Desktop(), start.copy(page = 15)).start().page)
     }
 

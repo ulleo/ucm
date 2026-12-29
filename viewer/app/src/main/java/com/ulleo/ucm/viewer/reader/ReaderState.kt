@@ -45,6 +45,8 @@ internal class ReaderState(
     private var retryAction: (suspend () -> Unit)? = null
     private var lastDrawn: Scene? = null
     private var failed: Position? = null
+    private class Replacement(val issue: ViewerFailure, val resume: ReadingStart)
+    private var replacement: Replacement? = null
     private var forward = 1
     private var wide = false
 
@@ -157,9 +159,8 @@ internal class ReaderState(
                 throw cancel
             } catch (error: Exception) {
                 ensureActive()
-                resetDrag()
-                failed = window.requested ?: scene?.pos
-                problem = error as? ViewerFailure ?: ViewerFailure("invalid", "无法读取页面，请重试")
+                val issue = error as? ViewerFailure ?: ViewerFailure("invalid", "无法读取页面，请重试")
+                reject(issue, window.requested ?: scene?.pos)
             } finally {
                 timer.cancel()
                 if (isActive) {
@@ -191,6 +192,7 @@ internal class ReaderState(
             pan = Offset.Zero
         }
         scene = next
+        replacement = null
         resetDrag()
         retainWindow()
     }
@@ -238,8 +240,7 @@ internal class ReaderState(
                 if (drawn.samePictures(scene) && e.code in setOf("updated", "expired", "unavailable")) {
                     work?.cancel()
                     loading = false
-                    failed = drawn.pos
-                    problem = e
+                    reject(e, drawn.pos)
                 }
             } catch (_: Exception) {
                 // Surface invalid responses if a foreground request still fails.
@@ -323,19 +324,46 @@ internal class ReaderState(
         }
     }
 
+    // When a strip straddles chapters, restore from the top of the screen
+    // even if the rejected package belongs to a chapter farther down.
+    private fun reopenLocation(): ReadingStart? {
+        val current = scene
+        val target = failed ?: return current?.location()
+        if (current?.tiles?.any { it.slice.pos.book == target.book } == true) return current.location()
+        if (current == null && start.member.bookId == target.book.member.bookId && start.page == target.page) return start
+        return ReadingStart(start.seriesId, target.book.member, target.page)
+    }
+
+    private fun reject(error: ViewerFailure, target: Position?) {
+        resetDrag()
+        problem = error
+        failed = target
+        if (error.code != "updated") return
+        if (replacement == null) replacement = Replacement(error, reopenLocation() ?: start)
+        ahead?.cancel()
+        tap?.cancel()
+        tools = false
+        pendingScroll = 0f
+        flush()
+        scene = null
+        lastDrawn = null
+        failed = null
+        retryAction = null
+        // Drop prepared bytes and sessions immediately, before any network
+        // close can suspend. Do not retain a previous scene in a retry lambda.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { window.close() }
+    }
+
     fun retry() {
         val error = problem ?: return
         val current = scene
         if (error.code == "updated" || error.code == "expired") {
-            // Reopening drops every session. Rebuild a visible strip from
-            // its top image even when a chapter lower on screen expired.
             pendingScroll = 0f
-            val visible = current?.tiles?.any { it.slice.pos.book == failed?.book } == true
-            val target = if (visible) current?.pos else failed ?: current?.pos
-            if (target == null) startReading()
+            val resume = replacement?.resume ?: reopenLocation()
+            if (resume == null) startReading()
             else submit {
-                val reopened = reader.reopen(target)
-                display(window.load(reopened, resume = current?.location() ?: start))
+                val reopened = reader.reopen(resume)
+                display(window.load(reopened, resume = resume))
             }
         } else retryAction?.let { submit(it) } ?: if (current == null) startReading()
         else submit { display(window.load(current.pos, resume = current.location())) }
@@ -455,6 +483,7 @@ internal class ReaderState(
         tap?.cancel()
         foreground = false
         work?.cancel()
+        if (problem == null) problem = replacement?.issue
         ahead?.cancel()
         resetDrag()
         loading = false
@@ -469,6 +498,6 @@ internal class ReaderState(
 
     suspend fun close() {
         pause()
-        withContext(NonCancellable) { withTimeoutOrNull(1800) { reader.close() } }
+        withContext(NonCancellable) { withTimeoutOrNull(1800) { window.close() } }
     }
 }
