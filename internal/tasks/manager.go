@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 	"sync"
+	"time"
 )
 
 type SourceCandidate struct {
@@ -15,7 +16,14 @@ type SourceCandidate struct {
 	Reason      string `json:"reason"`
 }
 
+type SourceWebPResult struct {
+	Checked    int `json:"checked"`
+	Damaged    int `json:"damaged"`
+	Unverified int `json:"unverified"`
+}
+
 type Result struct {
+	SourceWebP       *SourceWebPResult `json:"source_webp,omitempty"`
 	WebP             *WebPResult       `json:"webp,omitempty"`
 	SourceID         string            `json:"source_id,omitempty"`
 	SourceName       string            `json:"source_name,omitempty"`
@@ -36,22 +44,26 @@ type Result struct {
 	StalePacked      int               `json:"stale_packed"`
 	RestoredPacked   int               `json:"restored_packed"`
 	Verified         int               `json:"verified,omitempty"` // CBZs that passed full verification, including books without a download.
+	EHVArchives      int               `json:"ehv_archives,omitempty"`
+	LocalArchives    int               `json:"local_archives,omitempty"`
 	SourceConflicts  int               `json:"source_conflicts,omitempty"`
 	Errors           []string          `json:"errors"`
 	Warnings         []string          `json:"warnings"`
 }
 
 type Progress struct {
-	ID      string        `json:"task_id"`
-	Seq     uint64        `json:"seq"`
-	Phase   string        `json:"phase"`
-	Status  string        `json:"status"`
-	Message string        `json:"message"`
-	Current int           `json:"current"`
-	Total   int           `json:"total"`
-	Packing *PackProgress `json:"packing,omitempty"`
-	Result  *Result       `json:"result"`
-	Seen    bool          `json:"seen"`
+	ID             string        `json:"task_id"`
+	Seq            uint64        `json:"seq"`
+	Phase          string        `json:"phase"`
+	Status         string        `json:"status"`
+	Message        string        `json:"message"`
+	Current        int           `json:"current"`
+	Total          int           `json:"total"`
+	EstimatedEndMS int64         `json:"estimated_end_ms,omitempty"`
+	Stopping       bool          `json:"stopping,omitempty"`
+	Packing        *PackProgress `json:"packing,omitempty"`
+	Result         *Result       `json:"result"`
+	Seen           bool          `json:"seen"`
 }
 
 type Report func(current, total int, message string)
@@ -86,10 +98,12 @@ func (m *Manager) Start(phase string, work func(Report) (Result, error)) (string
 		m.workers.Go(func() { dispatch(first, updates, emit) })
 	}
 	m.workers.Go(func() {
+		var stage stageClock
 		result, err := work(func(current, total int, message string) {
 			m.mu.Lock()
 			defer m.mu.Unlock()
 			if m.current.ID == id && m.current.Status == "running" {
+				m.current.EstimatedEndMS = stage.estimate(&m.current, current, total)
 				m.current.Current, m.current.Total, m.current.Message = current, total, message
 				m.changed()
 			}
@@ -102,6 +116,7 @@ func (m *Manager) Start(phase string, work func(Report) (Result, error)) (string
 			m.current.Status, m.current.Message, m.current.Result = "completed", "", &result
 		}
 		m.current.Packing = nil
+		m.current.EstimatedEndMS = 0
 		m.changed()
 		m.updates = nil
 	})
@@ -112,6 +127,7 @@ func (m *Manager) UpdatePack(p PackProgress) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.current.Status == "running" && m.current.Phase == "packing" {
+		p.ReportedAtMS = time.Now().UnixMilli()
 		m.current.Packing = &p
 		m.changed()
 	}
@@ -144,6 +160,10 @@ func (p Progress) clone() Progress {
 	}
 	if p.Result != nil {
 		result := *p.Result
+		if result.SourceWebP != nil {
+			summary := *result.SourceWebP
+			result.SourceWebP = &summary
+		}
 		if result.WebP != nil {
 			summary := *result.WebP
 			result.WebP = &summary
