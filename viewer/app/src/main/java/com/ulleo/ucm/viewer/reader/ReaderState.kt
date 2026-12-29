@@ -64,6 +64,7 @@ internal class ReaderState(
     private var pendingScroll = 0f
     private var gesture = 0L
     private var authorizedGesture = -1L
+    private var blockedGesture = -1L
     private var savePosition: Job? = null
     private var pendingPosition: ReadingProgress? = null
 
@@ -166,6 +167,7 @@ internal class ReaderState(
     private suspend fun retainWindow() {
         reader.retain(buildSet {
             scene?.tiles?.forEach { add(it.slice.pos.book) }
+            scene?.blocked?.let { add(it.book) }
             preview?.tiles?.forEach { add(it.slice.pos.book) }
             if (problem != null) failed?.let { add(it.book) }
         })
@@ -300,7 +302,7 @@ internal class ReaderState(
                     window.authorize(current)
                     val pixels = (bounds.height * .8f * direction).roundToInt()
                     val moved = window.scroll(current, pixels, tv)
-                    if (moved.progress == current.progress) {
+                    if (moved.progress == current.progress && moved.blocked == current.blocked) {
                         if (tv && direction > 0 && moved.boundary != null) display(window.load(moved.boundary))
                         else edge(direction)
                     } else display(moved)
@@ -329,7 +331,9 @@ internal class ReaderState(
     }
 
     fun skip() {
+        if (problem?.code != "bad_page") return
         val from = failed ?: return
+        pendingScroll = 0f
         submit {
             val after = next(from, forward)
             if (after != null) display(after)
@@ -408,7 +412,7 @@ internal class ReaderState(
     }
 
     fun scroll(delta: Float) {
-        if (problem != null) return
+        if (problem != null || blockedGesture == gesture && delta > 0) return
         pendingScroll += delta
         if (work?.isActive == true) return
         submit {
@@ -421,8 +425,12 @@ internal class ReaderState(
                 }
                 val move = pendingScroll.toInt()
                 forward = move.compareTo(0)
-                display(window.scroll(current, move, tv))
-                pendingScroll -= move
+                val moved = window.scroll(current, move, tv)
+                display(moved)
+                if (moved.blocked != null && move > 0) {
+                    blockedGesture = id
+                    pendingScroll = 0f
+                } else pendingScroll -= move
             }
         }
     }

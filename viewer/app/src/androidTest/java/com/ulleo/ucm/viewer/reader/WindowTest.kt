@@ -254,7 +254,73 @@ class WindowTest {
         }
     }
 
-    private class StripDesktop(private val heights: List<Int>) : ViewerRemote {
+    @Test fun stripReadsTheEntireTailBeforeRetryingOrSkippingABadPage() = runBlocking {
+        for (tv in listOf(false, true)) {
+            for (outcome in listOf("skip", "last", "retry", "busy")) {
+                val desktop = StripDesktop(listOf(1000), if (outcome == "last") 2 else 3)
+                desktop.failure = if (outcome == "busy") "busy" else "bad_page"
+                val start = ReadingStart("seasons", desktop.members.first())
+                val state = ReaderState(this, desktop, prefs, start, tv) {}
+                suspend fun advance() {
+                    val before = state.scene
+                    if (tv) state.step(1) else {
+                        state.beginGesture()
+                        state.scroll(320f)
+                    }
+                    while (before === state.scene && state.problem == null) delay(10)
+                }
+                try {
+                    state.resume()
+                    state.resize(IntSize(100, 400))
+                    withTimeout(3000) {
+                        while (state.scene == null) delay(10)
+                        advance()
+                        assertEquals(320, state.scene!!.offset)
+                        advance()
+                        if (outcome == "busy") {
+                            assertEquals("busy", state.problem?.code)
+                            state.skip()
+                            assertEquals("busy", state.problem?.code)
+                            assertEquals(320, state.scene!!.offset)
+                            desktop.failure = null
+                            state.retry()
+                            while (state.scene!!.offset == 320 && state.problem == null) delay(10)
+                            assertNull(state.problem)
+                            assertEquals(2, state.scene!!.tiles.last().slice.pos.page)
+                        } else {
+                            assertNull(state.problem)
+                            val tail = state.scene!!
+                            assertEquals(1, tail.pos.page)
+                            assertTrue(tail.offset in 600..720)
+                            assertTrue(tail.tiles.last().slice.bottom <= 400)
+                            advance()
+                            assertEquals("bad_page", state.problem?.code)
+                            if (outcome == "retry") {
+                                desktop.failure = null
+                                state.retry()
+                            } else state.skip()
+                            if (outcome == "last") {
+                                while (state.notice.isEmpty() && state.problem == null) delay(10)
+                                assertEquals(1, state.scene!!.pos.page)
+                                state.step(-1)
+                                while (tail === state.scene && state.problem == null) delay(10)
+                                assertTrue(state.scene!!.offset < tail.offset)
+                            } else {
+                                while (tail === state.scene && state.problem == null) delay(10)
+                                assertEquals(if (outcome == "retry") 2 else 3, state.scene!!.pos.page)
+                            }
+                            assertNull(state.problem)
+                        }
+                    }
+                } finally {
+                    state.close()
+                }
+            }
+        }
+    }
+
+    private class StripDesktop(private val heights: List<Int>, private val pages: Int = 1) : ViewerRemote {
+        var failure: String? = null
         val members = heights.indices.map { Member("chapter-$it", "id-$it", readable = true) }
         val sessions = mutableMapOf<String, Int>()
         val prefetched = CompletableDeferred<Unit>()
@@ -273,7 +339,7 @@ class WindowTest {
                     val index = members.indexOfFirst { it.bookId == request.getString("bookId") }
                     val id = "session-${++sequence}"
                     sessions[id] = index
-                    return Json.encodeToString(Session(id, "v", 1, members, 1, true, listOf(PageSize(100, heights[index], 1))))
+                    return Json.encodeToString(Session(id, "v", 1, members, pages, true, List(pages) { PageSize(100, heights[index], 1) }))
                 }
                 "check" -> chapter(request)
                 "close" -> sessions.remove(request.getString("session"))
@@ -285,6 +351,7 @@ class WindowTest {
         override suspend fun fetch(path: String, body: String): ViewerBytes {
             val request = JSONObject(body)
             val index = chapter(request)
+            if (request.getInt("page") == 2) failure?.let { throw ViewerFailure(it, it) }
             if (request.getBoolean("prefetch")) prefetched.complete(Unit)
             val bitmap = Bitmap.createBitmap(100, heights[index], Bitmap.Config.ARGB_8888)
             val buffer = ByteArrayOutputStream()
