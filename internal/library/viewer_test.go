@@ -573,6 +573,77 @@ func TestViewerPackingRejectsSpeculativeWork(t *testing.T) {
 	ask(t, v, "check", page, "")
 }
 
+func TestViewerDetailPausesOnlyCardsContainingTheReplacedBook(t *testing.T) {
+	for _, series := range []bool{false, true} {
+		t.Run("series="+strconv.FormatBool(series), func(t *testing.T) {
+			s := viewerSource(t, coverPNG(t, 15, 16))
+			other := t.TempDir()
+			if err := os.WriteFile(filepath.Join(other, "1.png"), []byte(coverPNG(t, 17, 18)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			editPack(t, s, `INSERT INTO manga(gid,title,source_path,target_folder,status,created_at,updated_at)
+ VALUES('ehv:43','雨',?,'Artist','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, other)
+			if series {
+				editPack(t, s, `INSERT INTO manga(gid,title,source_path,target_folder,status,created_at,updated_at)
+ VALUES('ehv:41','春','','Artist','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`)
+				if _, err := s.CreateSeries(library.NewSeries{Name: "四季", GIDs: []string{"ehv:41", "ehv:42"}}); err != nil {
+					t.Fatal(err)
+				}
+				editPack(t, s, "UPDATE manga_series SET chapter=CASE manga_gid WHEN 'ehv:41' THEN '1' ELSE '2' END")
+			}
+			for _, gid := range []string{"ehv:42", "ehv:43"} {
+				if _, err := s.Pack(gid); err != nil {
+					t.Fatal(err)
+				}
+			}
+			v := viewerAt(t, s, t.TempDir())
+			shelf := ask(t, v, "catalog", body{}, "")
+			requests := map[string]body{}
+			for _, card := range shelf.Cards {
+				req := body{"epoch": shelf.Library.Epoch, "cardId": card.CardID}
+				d := ask(t, v, "detail", req, "")
+				req["version"] = d.Version
+				for _, member := range d.Card.Members {
+					if member.Readable {
+						requests[member.BookID] = req
+					}
+				}
+			}
+			if len(requests) != 2 {
+				t.Fatal("样本应有两册可读")
+			}
+			var checked int
+			check := func(stage string) {
+				checked++
+				w := viewerCall(t, v, "phone", "detail", requests["ehv:42"])
+				if w.Code != 503 || !strings.Contains(w.Body.String(), `"code":"busy"`) {
+					t.Errorf("%s：替换中的详情应提示稍后重试，实际 %d %.350s", stage, w.Code, w.Body.String())
+				}
+				if !ask(t, v, "detail", requests["ehv:43"], "").Unchanged {
+					t.Error("其他卡片应照常提供详情")
+				}
+			}
+			disk := library.PackStorage{Link: func(dir *os.Root, from, to string) error {
+				if filepath.Ext(to) != ".cbz" {
+					return dir.Link(from, to)
+				}
+				check("原包已备份")
+				if err := dir.Link(from, to); err != nil {
+					return err
+				}
+				check("新包尚有临时硬链接")
+				return nil
+			}}
+			if _, err := disk.Pack(s, "ehv:42"); err != nil {
+				t.Fatal(err)
+			}
+			if checked != 2 || !ask(t, v, "detail", requests["ehv:42"], "").Unchanged {
+				t.Fatal("换包后应可复核原详情")
+			}
+		})
+	}
+}
+
 func TestViewerRollbackPausesReplacementAndRechecks(t *testing.T) {
 	s, _ := viewerBooks(t, coverPNG(t, 15, 16))
 	v := viewerAt(t, s, t.TempDir())

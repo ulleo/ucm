@@ -398,6 +398,7 @@ func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err erro
 	if p.viewer != nil {
 		replacing := &p.viewer.replacing
 		replacing.Store(&gid)
+		p.viewer.replacements.Add(1)
 		defer replacing.Store(nil)
 	}
 	err = pub.publish()
