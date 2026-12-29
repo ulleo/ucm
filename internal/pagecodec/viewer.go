@@ -3,6 +3,8 @@ package pagecodec
 import (
 	"bufio"
 	"bytes"
+	"encoding/binary"
+	"hash/crc32"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -43,9 +45,9 @@ func ViewerDimensions(src io.Reader) (page ViewerPage) {
 		page.animated = len(head) >= 30 && string(head[12:16]) == "VP8X" && head[20]&2 != 0
 	case ".gif":
 		page.animated = true
-	case ".jpg", ".tiff":
+	case ".jpg", ".tiff", ".png":
 		input = io.TeeReader(r, &prefix)
-	case ".png", ".bmp":
+	case ".bmp":
 	default:
 		return page
 	}
@@ -60,6 +62,11 @@ func ViewerDimensions(src io.Reader) (page ViewerPage) {
 	if page.ext == ".tiff" {
 		_ = m.tiff(prefix.Bytes(), true)
 	}
+	if page.ext == ".png" {
+		// DecodeConfig consumes different chunks for indexed and true-color
+		// images. Replay its prefix inside the same bounded header read.
+		m.viewerPNG(io.MultiReader(bytes.NewReader(prefix.Bytes()), r))
+	}
 	page.orientation = m.orientation
 	page.Width, page.Height = cfg.Width, cfg.Height
 	if m.orientation >= 5 {
@@ -70,6 +77,32 @@ func ViewerDimensions(src io.Reader) (page ViewerPage) {
 		page.Parts = (page.Height + rows - 1) / rows
 	}
 	return page
+}
+
+func (m *metadata) viewerPNG(r io.Reader) {
+	var h [8]byte
+	if _, err := io.ReadFull(r, h[:]); err != nil {
+		return
+	}
+	for {
+		if _, err := io.ReadFull(r, h[:]); err != nil {
+			return
+		}
+		n := int64(binary.BigEndian.Uint32(h[:]))
+		switch string(h[4:]) {
+		case "eXIf":
+			body, err := io.ReadAll(io.LimitReader(r, n+4))
+			if err == nil && int64(len(body)) == n+4 && binary.BigEndian.Uint32(body[n:]) == crc32.Update(crc32.ChecksumIEEE(h[4:]), crc32.IEEETable, body[:n]) {
+				_ = m.tiff(body[:n], false)
+			}
+			return
+		case "IEND":
+			return
+		}
+		if _, err := io.CopyN(io.Discard, r, n+4); err != nil {
+			return
+		}
+	}
 }
 
 // Part never converts animated content to a still image. Validate the frame
@@ -108,7 +141,7 @@ func (p ViewerPage) Part(data []byte, part int) (out *Display) {
 		}
 		src, err = jpeg.Decode(r)
 	case ".png":
-		if p.Parts == 1 {
+		if p.orientation <= 1 && p.Parts == 1 {
 			return &Display{Data: data, Type: "image/png"}
 		}
 		src, err = png.Decode(r)
