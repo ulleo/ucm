@@ -1,10 +1,12 @@
 # ucm 开发速查
 
-本文随桌面版实现更新，列出处理流程、写入条件和回归测试。操作步骤和构建命令见 [README](../README.md)，关键决策见[领域文档](agents/domain.md)，数据保护约定见 [AGENTS.md](../AGENTS.md)。
+本文列出桌面版和 Android Viewer 的处理流程、写入条件和回归测试。操作步骤和桌面构建命令见 [README](../README.md)，关键决策见[领域文档](agents/domain.md)，数据保护约定见 [AGENTS.md](../AGENTS.md)。
 
 | 要查的问题 | 阅读入口 |
 | --- | --- |
 | 独立阅读窗口如何选原件、翻页和换书？ | [浏览漫画](#浏览漫画) |
+| Viewer 如何授权、取图和续读，怎样验证手机与电视？ | [远程阅读开发与验收](#远程阅读开发与验收) |
+| 怎样构建 APK、配置发布签名和复用上一个版本？ | [Viewer 构建与签名](#viewer-构建与签名) |
 | 为什么待整理的书会参与全库打包，已整理的书却可能无法打包？ | [状态和分组](#状态和分组) |
 | 首扫写什么，复扫覆盖什么，什么时候会清理记录？ | [扫描和建档](#扫描和建档) |
 | 标签从哪里来，哪些会被刷新，译名改动影响哪些书？ | [标签和编辑](#标签和编辑) |
@@ -22,7 +24,26 @@
 
 日常 PR 复用[本地验证结果](../README.md#测试与验证)。推送到 `main` 时自动运行 [Checks](../.github/workflows/checks.yml) 和 [Desktop](../.github/workflows/desktop.yml)。如需在合入前验证某个分支，可用 `gh workflow run checks.yml --ref <分支名>` 或 `gh workflow run desktop.yml --ref <分支名>`。手动运行 Desktop 会生成开发版安装包。推送 `v*` 标签时只运行 Desktop，发布任务仅在新建标签且双平台验收都通过后执行。
 
-手动构建和标签构建按架构输出 macOS 镜像。启动与重开测试只运行构建机的原生架构。`package.mjs` 总是写入 `build/ucm.app`，因此先把验收过的应用封装成 DMG，再复用前端产物交叉编译。两份应用分别用 `lipo -archs` 核对唯一架构（`arm64` 对应 Apple 芯片，Go 的 `amd64` 对应 Intel 的 `x86_64` 和文件名中的 `x64`），用 `codesign --verify --strict` 校验签名，再用 `hdiutil verify` 校验各自的镜像。发布前检查两份 DMG 和 Windows ZIP 均非空，按最终文件名生成三条 SHA-256 校验记录。
+手动构建和标签构建按架构输出 macOS 镜像。启动与重开测试只运行构建机的原生架构。`package.mjs` 总是写入 `build/ucm.app`，因此先把验收过的应用封装成 DMG，再复用前端产物交叉编译。两份应用分别用 `lipo -archs` 核对唯一架构（`arm64` 对应 Apple 芯片，Go 的 `amd64` 对应 Intel 的 `x86_64` 和文件名中的 `x64`），用 `codesign --verify --strict` 校验签名，再用 `hdiutil verify` 校验各自的镜像。发布前检查两份 DMG 和 Windows ZIP 均非空，连同 Viewer APK 和更新清单生成五条 SHA-256 校验记录。
+
+### Viewer 构建与签名
+
+[Android 工程](../viewer/app/build.gradle.kts)最低 API 26，目标 API 37。按本地验证环境准备 JDK 21、Gradle 9.6.0、Android SDK Platform 37、Build Tools 36.0.0 和 37.0.0。设置 `JAVA_HOME` 和 `ANDROID_HOME`（或 `ANDROID_SDK_ROOT`），确保 `java`、`gradle` 在 `PATH` 中。首次构建需联网下载依赖。在仓库根目录运行以下命令。
+
+```sh
+gradle -p viewer :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+node viewer-build.mjs prepare
+npm run package
+```
+
+第一行验证独立工程并生成调试 APK。第二行单独准备 `build/viewer/ucm-viewer.apk` 和 `ucm-viewer.json`。只需带 APK 的桌面版时，装好 npm 依赖后直接运行第三行即可。[打包入口](../package.mjs)检测到 SDK 的 37.0.0 签名工具和 Gradle 后自动准备调试包，通过 [`viewer_apk` 构建标签](../viewer_apk.go)嵌入两份文件。未检测到时构建无 APK 的本地桌面版，忽略旧产物。`npm run dev`、`node package.mjs --test ./...` 和普通 Go 构建都不要求 Android 工具，也不含 APK。
+
+调试包与发布包都使用 `com.ulleo.ucm.viewer`，签名不同，不能互相覆盖。开发版计数只沿用当前构建目录的旧包。发布前按以下规则检查。
+
+1. **签名**　在 GitHub Actions 仓库变量 `UCM_VIEWER_CERT_SHA256` 填固定发布证书的 SHA-256 十六进制指纹。仓库 Secrets 使用 `UCM_VIEWER_KEYSTORE_BASE64` 保存签名库的 Base64，`UCM_VIEWER_KEY_ALIAS` 保存别名，`UCM_VIEWER_STORE_PASSWORD` 和 `UCM_VIEWER_KEY_PASSWORD` 分别保存库和密钥密码。长期保管原密钥，签名材料不入库。只有新标签需要新包时，独立的 `node viewer-build.mjs sign` 步骤才使用密钥。`main` 和手动构建用调试签名。
+2. **版本**　改动 Viewer 时同步更新[构建脚本](../viewer-build.mjs)的 `notes`，写明影响手机、电视或两端。[版本判定](../viewer-package.mjs)按首次随附该 APK 的完整桌面版本去掉 `v`，追加 `+YYYYMMDD.日序号` 生成 `versionName`。日期按北京时间，同日从 1 递增。预览和正式共用从 1 递增的 `versionCode`，只有新包加一，设备只按此值判断更新。
+3. **复用**　[Desktop 工作流](../.github/workflows/desktop.yml)按实际发布时间倒序取上一份非草稿 Release，含预览版，仅跳过没有 Android 工程的旧标签。核对 APK、清单和 `SHA256SUMS.txt`。若 `viewer/app/src/main`、构建配置、更新说明和协议范围均未变，复用原签名包、清单和版本。预览 APK 转正式必须重打。
+4. **一致性**　Linux 作业提供唯一一套 APK 和清单，产物名为 `ucm-viewer-<提交号>`。桌面作业核对上游清单摘要，用 `apksigner` 和 `aapt2` 校验签名、包名和版本，再核对长度、摘要及协议。完成应用签名或资源写入后比对内嵌字节。发布前再核对上次发布未变、独立文件摘要相同。缺件、缺发布证书或任一核对失败均停止发布。验证见[版本与验包测试](../viewer-package.test.mjs)。
 
 ## 状态和分组
 
@@ -203,6 +224,40 @@ EhViewer 同步期间，若已入库作品因书库离线或单包路径不安�
 | 动画在原件和 CBZ 间的格式变化、首帧合成、播放限制和翻回重播 | [预览测试](../internal/pagecodec/preview_test.go)、[阅读来源](../internal/library/reader_test.go)、[动图预读与回退](../frontend/src/MangaReader.test.ts) |
 | 两侧单击、横划、跨章首页、跳页、工具栏显隐和四种位置组合 | [翻页与阅读设置](../frontend/src/MangaReader.test.ts) |
 
+## 远程阅读开发与验收
+
+操作见[手机和电视远程阅读](../README.md#手机和电视远程阅读)，书目、入库资格和记录隔离见[远程阅读规则](agents/domain.md#远程阅读规则)。Android 的[手机和电视入口](../viewer/app/src/main/AndroidManifest.xml)共用 [MainActivity](../viewer/app/src/main/java/com/ulleo/ucm/viewer/MainActivity.kt)，自动模式按入口和系统电视特性判断。
+
+| 入口 | 核对行为与回归测试 |
+| --- | --- |
+| [远程阅读设置](../frontend/src/RemoteSettings.vue)与[桌面服务](../internal/remote/service.go) | 主实例注册服务。设置页每 4 秒刷新状态，后台任务期间仍可停服、改密、撤权。主窗关闭先停监听和发现，再等待工作库写入。见[设置界面](../frontend/src/RemoteSettings.test.ts)与[写锁期间撤权](../internal/remote/library_test.go) |
+| [网络授权](../internal/remote/network.go)与[连接](../viewer/app/src/main/java/com/ulleo/ucm/viewer/Connection.kt) | 在获准 IPv4 地址监听 HTTPS，发布 `_ucm._tcp`。定时及请求时复查网卡和默认网关的地址及硬件标识，Windows 另查网络 GUID。电脑用 macOS 钥匙串或 Windows DPAPI 保护根密钥，按地址签发证书。Viewer 从实际证书计算校验码，以 Android Keystore 保护登录。见[服务测试](../internal/remote/service_test.go)和[重连测试](../viewer/app/src/test/java/com/ulleo/ucm/viewer/ConnectionTest.kt) |
+| [协议入口](../internal/remote/http.go)与[登录恢复](../viewer/app/src/main/java/com/ulleo/ucm/viewer/ViewerModel.kt) | `POST /v1/hello`、`login`、`session` 分别处理握手、登录、会话核验。连接与更新、书目与阅读分开协商，目前均为版本 1。重开先展示对应缓存，核验通过才向当前库发请求。阅读协议不兼容时仍可登录及检查更新 |
+| [书目](../internal/library/viewer_catalog.go)与[书架](../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/) | 短事务读已提交资料，事务外折叠系列。每批 256 张卡，游标绑定设备、库和快照，2 分钟过期。完整版本未变仍补取路径清理信息。[详情](../internal/library/viewer_detail.go)和封面各自核对版本。见[书架与历史测试](../viewer/app/src/test/java/com/ulleo/ucm/viewer/shelf/) |
+| [开册与取页](../internal/library/viewer_reader.go)及[客户端阅读器](../viewer/app/src/main/java/com/ulleo/ucm/viewer/reader/) | `open` 固定包版本并返回章序和[图像尺寸](../internal/pagecodec/viewer.go)。每次 `page` 或 `check` 重开核验，命中预取也要核实操作、包、页码和区段。客户端最多预取两个区段合计 8 MiB，正文仅驻内存。`close` 或闲置 5 分钟使会话失效。见[服务端测试](../internal/library/viewer_test.go)和[翻页与迟到响应](../viewer/app/src/test/java/com/ulleo/ucm/viewer/reader/ReaderTest.kt) |
+| [打包优先](../internal/library/viewer_http.go) | 替换过程中暂停对应册。批量打包和转换期间先拒绝预取和封面，按转码占用情况暂停开册、跨章和取页。重试由读者发起 |
+| [设备授权](../internal/remote/auth.go)与[换库](../internal/library/viewer_bindings.go) | 配置写入 `desktop.yaml` 同级的 `viewer/` 目录。`remote.json` 保存网络、电脑身份和设备授权，密码仅存随机盐和 Argon2id 验证值，设备凭证仅存摘要。`libraries.json` 保存库身份、路径登记和清理证据 |
+| [电脑更新包](../internal/remote/update.go)与[设备验包](../viewer/app/src/main/java/com/ulleo/ucm/viewer/Update.kt) | 有效登录可请求 `update/info` 和 `update/apk`，只提供固定内嵌文件，无需打开工作库。设备核对长度、摘要、应用标识、签名、版本名和构建号，交系统确认安装 |
+
+### 回归与真机验收
+
+在仓库根目录完成[常规验证](../README.md#测试与验证)和 [Android 构建](#viewer-构建与签名)。以下 Go 命令用合成数据检查并发和书目处理耗时。最后一行只在连接了隔离测试设备或模拟器时运行，覆盖[动图与排版](../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/reader/)。
+
+```sh
+go test -race -count=1 ./internal/remote
+go test -race -count=1 ./internal/library -run '^TestViewer'
+go test ./internal/library -run '^$' -bench '^BenchmarkViewerCatalog' -benchtime=3x
+gradle -p viewer :app:connectedDebugAndroidTest
+```
+
+[双设备撤权回归](../internal/remote/reading_test.go)用真实导入和打包流程，经回环 HTTPS 验证两台设备不能互用会话，撤销一台后该台连已预取的下一页也不能读。开发期用 API 26 和 37 模拟器联调过登录、独立续读和撤权。回环绕过实际局域网发现，电视入口模拟也无法验证遥控器和电视系统安装限制。书目基准不含网络、解码和渲染。
+
+**正式验收待实测**　按 [#60 的验收路线与性能目标](https://github.com/ulleo/ucm/issues/60)记录设备、系统、版本、网络、初始状态、预期、实得和计时。仅用隔离配置、临时工作库和合成图片，前后核对原件，纯浏览还要比对书目与 CBZ。
+
+1. macOS 接一台安卓手机和一台电视或盒子。分别试发现、手填、拒绝权限和重新登录。用《雨》《四季》《鲸落之夜》核对跨组章序、手机合章第 15 页和电视首章第 2 页独立续读、条漫图内位置、GIF 和动态 WebP 播放次数。电视只用方向、确认和返回。另测断线、撤权、同名换库、搬迁、扫描中断、换包和打包繁忙。
+2. Windows 复验开关、授权、发现与手填、登录、读图、重打、撤权、导出和升级。比对两种 Mac 和 Windows 导出、独立下载、局域网更新的 APK 字节。用同签名高构建号完成系统确认和覆盖安装，核对记录保留，另测取消、损坏、错误签名与协议不兼容。
+3. 在真机分别测 2,048 册与 10,000 册的首屏、封面、完整索引及缓存启动，再测阅读响应。家中局域网正常阅读每项 20 次至少 19 次达标。外出网络、打包并发和内存压力单列。模拟器和本地构建结果不能替代真机性能、Windows 运行或正式签名升级验收。
+
 ## 打包和恢复
 
 ### 从整理记录到 CBZ
@@ -352,7 +407,7 @@ node package.mjs --test ./internal/pagecodec -run '^$' -bench '^BenchmarkSampleP
 
 写入、回滚和清理都要保护[当前与历史来源](../internal/library/sources.go)，包括 EhViewer 下载源和本地来源。通过[路径检查](../internal/safepath/)解析物理路径和别名，防止目标与来源相同或互相包含。测试仅用隔离的合成数据。
 
-**服务调用**　[桌面入口](../main.go) 注册 `library.Service`、`library.Dialogs` 和 `main.Reader`，名称与 [Wails 绑定](../frontend/src/bridge.ts) 一致。前端从[作品操作](../frontend/src/library.ts)、[后台任务](../frontend/src/taskApi.ts)和[阅读窗口](../frontend/src/reader.ts)调用对应方法。
+**服务调用**　[桌面入口](../main.go) 注册 `library.Service`、`library.Dialogs`、`main.Reader` 和 `remote.Service`，名称与 [Wails 绑定](../frontend/src/bridge.ts) 一致。前端从[作品操作](../frontend/src/library.ts)、[后台任务](../frontend/src/taskApi.ts)、[阅读窗口](../frontend/src/reader.ts)和[远程阅读](../frontend/src/remote.ts)调用对应方法。
 
 **从任务结果打开详情**　[任务消息](../frontend/src/TaskMessage.vue)在纯文本中识别行首、扫描分项、WebP 作品名后和本地登记提示中的完整 GID，保留原文及换行。[任务栏](../frontend/src/TaskBar.vue)和[本地预览](../frontend/src/LocalPreviewDialog.vue)通过主窗口调用 [LibraryBrowser.showDetail](../frontend/src/LibraryBrowser.vue)，无需先查询列表。打开详情时隐藏本地预览并保留选择。见[任务结果测试](../frontend/src/tasks.test.ts)及[预览返回测试](../frontend/src/LocalSources.test.ts)。
 
