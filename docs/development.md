@@ -43,7 +43,7 @@ npm run package
 1. **签名**　在 GitHub Actions 仓库变量 `UCM_VIEWER_CERT_SHA256` 填固定发布证书的 SHA-256 十六进制指纹。仓库 Secrets 使用 `UCM_VIEWER_KEYSTORE_BASE64` 保存签名库的 Base64，`UCM_VIEWER_KEY_ALIAS` 保存别名，`UCM_VIEWER_STORE_PASSWORD` 和 `UCM_VIEWER_KEY_PASSWORD` 分别保存库和密钥密码。长期保管原密钥，签名材料不入库。只有新标签需要新包时，独立的 `node viewer-build.mjs sign` 步骤才使用密钥。`main` 和手动构建用调试签名。
 2. **版本**　改动 Viewer 时同步更新[构建脚本](../viewer-build.mjs)的 `notes`，写明影响手机、电视或两端。[版本判定](../viewer-package.mjs)按首次随附该 APK 的完整桌面版本去掉 `v`，追加 `+YYYYMMDD.日序号` 生成 `versionName`。日期按北京时间，同日从 1 递增。预览和正式共用从 1 递增的 `versionCode`，只有新包加一，设备只按此值判断更新。
 3. **复用**　[Desktop 工作流](../.github/workflows/desktop.yml)按实际发布时间倒序取上一份非草稿 Release，含预览版，仅跳过没有 Android 工程的旧标签。核对 APK、清单和 `SHA256SUMS.txt`。若 `viewer/app/src/main`、构建配置、更新说明和协议范围均未变，复用原签名包、清单和版本。预览 APK 转正式必须重打。
-4. **一致性**　Linux 作业提供唯一一套 APK 和清单，产物名为 `ucm-viewer-<提交号>`。桌面作业核对上游清单摘要，用 `apksigner` 和 `aapt2` 校验签名、包名和版本，再核对长度、摘要及协议。完成应用签名或资源写入后比对内嵌字节。发布前再核对上次发布未变、独立文件摘要相同。缺件、缺发布证书或任一核对失败均停止发布。验证见[版本与验包测试](../viewer-package.test.mjs)。
+4. **一致性**　Linux 作业安装 Android 平台 37.0 和两版 Build Tools，Windows、macOS 作业安装校验用的 Build Tools 37.0.0，均指定 JDK 21。Linux 作业提供唯一一套 APK 和清单，产物名为 `ucm-viewer-<提交号>`。桌面作业核对上游清单摘要，用 `apksigner` 和 `aapt2` 校验签名、包名和版本，再核对长度、摘要及协议。完成应用签名或资源写入后比对内嵌字节。发布前再核对上次发布未变、独立文件摘要相同。缺件、缺发布证书或任一核对失败均停止发布。验证见[版本与验包测试](../viewer-package.test.mjs)。
 
 ## 状态和分组
 
