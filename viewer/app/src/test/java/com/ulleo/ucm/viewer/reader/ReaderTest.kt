@@ -1,0 +1,195 @@
+package com.ulleo.ucm.viewer.reader
+
+import com.ulleo.ucm.viewer.*
+import com.ulleo.ucm.viewer.shelf.*
+import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class ReaderTest {
+    private val first = Member("1", "spring", readable = true)
+    private val combined = Member("2", "summer", chapter = "2-3", readable = true)
+    private val fourth = Member("4", reason = "未入库")
+    private val special = Member("5", "winter", special = true, readable = true)
+    private val series = listOf(first, combined, fourth, special)
+
+    @Test fun continuesWithinChosenSeriesButExplicitChapterAlwaysStartsAtOne() = runBlocking {
+        val reader = Reader(Desktop(), ReadingStart("seasons", combined, 18))
+        val last = reader.start()
+        val extra = reader.turn(last, 1)!!
+        assertEquals(special, extra.book.member)
+        assertEquals(1, extra.page)
+        val previous = reader.turn(extra, -1)!!
+        assertEquals(combined, previous.book.member)
+        assertEquals(18, previous.page)
+        assertEquals(17, reader.turn(previous, -1)!!.page)
+        assertEquals(1, reader.chapter(combined).page)
+        assertEquals("unavailable", runCatching { reader.chapter(fourth) }.code())
+    }
+
+    @Test fun onlyAutomaticNavigationSkipsAConfirmedUnavailableVolume() = runBlocking {
+        val desktop = Desktop()
+        val reader = Reader(desktop, ReadingStart("seasons", first))
+        val end = reader.start().copy(page = 4)
+        desktop.problem = "busy"
+        assertEquals("busy", runCatching { reader.turn(end, 1) }.code())
+        desktop.problem = "unavailable"
+        assertEquals(special, reader.turn(end, 1)!!.book.member)
+        assertEquals(special, Reader(desktop, ReadingStart("seasons", combined, 15)).start().book.member)
+        val manual = Reader(desktop, ReadingStart("seasons", combined, manual = true))
+        assertEquals("unavailable", runCatching { manual.start() }.code())
+    }
+
+    @Test fun preparedPageMustBeReauthorizedForThisOperationAndPackage() = runBlocking {
+        val desktop = Desktop()
+        val reader = Reader(desktop, ReadingStart("seasons", combined, 15))
+        val next = reader.turn(reader.start(), 1)!!
+        reader.prefetch(next, 0)
+        desktop.problem = "offline"
+        assertEquals("offline", runCatching { reader.page(next, 0) }.code())
+        desktop.problem = "updated"
+        assertEquals("updated", runCatching { reader.page(next, 0) }.code())
+        desktop.problem = null
+        assertEquals("img-16", reader.page(next, 0).imageId)
+        desktop.problem = "late"
+        assertEquals("invalid", runCatching { reader.page(next.copy(page = 17), 0) }.code())
+    }
+
+    @Test fun resumeRestoresOnlyTheSameImageAndCompletesOnlyAtTheBottom() = runBlocking {
+        val start = ReadingStart("seasons", first, 4, "same", .25f)
+        val reader = Reader(Desktop(), start)
+        val page = reader.start()
+        val view = Viewport(600, 400, Layout.Strip)
+        assertEquals(200, view.restore(page, start, "same"))
+        assertEquals(0, view.restore(page, start, "new"))
+        assertFalse(view.progress(page, 200, "same").finished)
+        assertEquals(ReadingProgress("spring", 4, 4, 14, true, "same", .5f),
+            view.progress(page, 400, "same"))
+        assertEquals(1, reader.reopen(page.copy(page = 15)).page)
+        assertEquals(1, Reader(Desktop(), start.copy(page = 15)).start().page)
+    }
+
+    @Test fun tvScrollCoversEightyPercentAndWaitsAtTheEdgeBeforeTurning() = runBlocking {
+        val reader = Reader(Desktop(), ReadingStart("seasons", combined, 2))
+        val page = reader.start()
+        val tv = Viewport(600, 400, Layout.Width)
+        assertEquals(320, tv.verticalStep(page, 0, 1))
+        assertEquals(400, tv.verticalStep(page, 320, 1))
+        assertNull(tv.verticalStep(page, 400, 1))
+        assertEquals(400, tv.bottom(reader.turn(page, -1)!!))
+        assertEquals(80, tv.verticalStep(page, 400, -1))
+        assertNull(Viewport(600, 400, Layout.Whole).verticalStep(page, 0, 1))
+    }
+
+    @Test fun visibleSlicesFollowServerBoundariesWithoutGaps() = runBlocking {
+        val reader = Reader(Desktop().apply { tall = true }, ReadingStart("seasons", combined))
+        val page = reader.start()
+        val view = Viewport(300, 500, Layout.Strip)
+        // [0, 2001), [2001, 4002), [4002, 6003) -> 1001, 2001, 3002.
+        val pieces = view.slices(page, -998)
+        assertEquals(listOf(0, 1), pieces.map { it.part })
+        assertEquals(3, pieces.first().bottom)
+        assertEquals(3, pieces.last().top)
+        assertEquals(1003, pieces.last().bottom)
+        assertEquals(listOf(2), view.slices(page, -2490).map { it.part })
+    }
+
+    @Test fun nearChapterEndCanPrepareButCannotDisplayWithoutANewCheck() = runBlocking {
+        val desktop = Desktop()
+        val reader = Reader(desktop, ReadingStart("seasons", combined, 18))
+        val last = reader.start()
+        val pending = reader.turn(last, 1, prefetch = true)!!
+        reader.prefetch(pending, 0)
+        desktop.problem = "offline"
+        val next = reader.turn(last, 1)!!
+        assertEquals("offline", runCatching { reader.page(next, 0) }.code())
+        desktop.allowBinary = false
+        desktop.problem = null
+        assertEquals("img-1", reader.page(next, 0).imageId)
+        reader.close()
+        assertTrue(desktop.sessions.isEmpty())
+    }
+
+    @Test fun canceledTransferCannotSupplyAStalePageAfterAJump() = runBlocking {
+        val desktop = Desktop()
+        val reader = Reader(desktop, ReadingStart("seasons", combined, 15))
+        val original = reader.start()
+        desktop.delaySixteen = true
+        val delayed = async { reader.prefetch(original.copy(page = 16), 0) }
+        desktop.inFlight.await()
+        delayed.cancel()
+        val jumped = reader.page(original.copy(page = 4), 0)
+        assertEquals("img-4", jumped.imageId)
+        desktop.release.complete(Unit)
+        delayed.join()
+        desktop.problem = "bad_page"
+        assertEquals("bad_page", runCatching { reader.page(original.copy(page = 16), 0) }.code())
+    }
+
+    private fun Result<*>.code() = (exceptionOrNull() as? ViewerFailure)?.code
+
+    private inner class Desktop : ViewerRemote {
+        var problem: String? = null
+        var tall = false
+        val sessions = mutableSetOf<String>()
+        var allowBinary = true
+        val inFlight = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var delaySixteen = false
+        override val computerId = "computer"
+        override val library = ViewerLibrary("work", "target", "current", false)
+        override val cacheDir: File get() = error("正文不可写入磁盘")
+        override suspend fun post(path: String, body: String): String {
+            val request = JSONObject(body)
+            return when (path) {
+                "detail" -> JSONObject().put("card", JSONObject()
+                    .put("members", JSONArray(kotlinx.serialization.json.Json.encodeToString(series)))).toString()
+                "open" -> {
+                    assertEquals("seasons", request.getString("seriesId"))
+                    val id = request.getString("bookId")
+                    if (id == "2") problem?.let { throw ViewerFailure(it, it) }
+                    val member = series.single { it.bookId == id }
+                    if (!member.readable) throw ViewerFailure("unavailable", member.reason)
+                    assertEquals(member.pathId, request.getString("pathId"))
+                    sessions.add("session-$id")
+                    val pages = if (id == "2") 18 else 4
+                    JSONObject().put("session", "session-$id").put("scan", 14).put("packageVersion", "pkg-$id")
+                        .put("total", pages).put("strip", tall)
+                        .put("members", JSONArray(kotlinx.serialization.json.Json.encodeToString(series)))
+                        .put("pages", JSONArray(List(pages) {
+                            JSONObject().put("width", 600).put("height", if (tall) 6003 else 800).put("parts", if (tall) 3 else 1)
+                        })).toString()
+                }
+                "close" -> {
+                    sessions.remove(request.getString("session"))
+                    "{}"
+                }
+                "check" -> {
+                    problem?.takeUnless { it == "bad_page" }?.let { throw ViewerFailure(it, it) }
+                    request.toString()
+                }
+                else -> error(path)
+            }
+        }
+        override suspend fun fetch(path: String, body: String): ViewerBytes {
+            val request = JSONObject(body)
+            check(allowBinary)
+            val operation = request.getString("operation")
+            val page = request.getInt("page")
+            if (delaySixteen && page == 16) {
+                inFlight.complete(Unit)
+                withContext(NonCancellable) { release.await() }
+            }
+            if (problem == "late") return ViewerBytes(byteArrayOf(1), "pkg-2", "old", "previous")
+            problem?.let { throw ViewerFailure(it, it) }
+            return ViewerBytes(byteArrayOf(1), request.getString("packageVersion"), "img-$page", operation)
+        }
+    }
+}
