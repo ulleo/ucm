@@ -296,6 +296,8 @@ gradle -p viewer :app:connectedDebugAndroidTest
 
 [打包进度](../internal/library/pack_progress.go)按组累计写入字节和进度。提交期间由主循环合并下一组的 `next_group_done` 和 `next_group_size`，切换到该组时接续已有进度，不重复计数。[`wait_ms`](../internal/library/pack_metrics.go) 只计主循环等待准备和同步的耗时。`prefetched` 含跨组提前准备的首本。
 
+[打包指标回归](../internal/library/pack_metrics_test.go)用固定时长核对阶段求和、毫秒换算和最慢项。小样本在 Windows 上可能测得 `write_ms = 0`，实际写入仍须核对 CBZ 文件大小和页数。
+
 ### 校验能证明什么
 
 - [`VerifyMetadata`](../internal/cbz/verify.go) 检查登记路径、ZIP 结构、唯一的根级 `ComicInfo.xml` 和至少一个其他普通文件。描述与工作库生成结果逐字节比较。批量打包跳过已入库作品前通过 [`verifyForPacking`](../internal/library/archive_check.go) 额外核对 CRC 和已登记的内容指纹。旧 EhViewer 包允许尚未登记指纹。

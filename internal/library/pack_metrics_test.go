@@ -9,7 +9,21 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/ulleo/ucm/internal/tasks"
 )
+
+func TestPackMetricsAccumulateStageTimes(t *testing.T) {
+	var stats packStats
+	stats.addWork(1, &packJob{writeTime: 1250 * time.Microsecond, syncTime: time.Millisecond})
+	stats.addWork(2, &packJob{writeTime: 2 * time.Millisecond, publishTime: 500 * time.Microsecond})
+	m := stats.summary(tasks.Result{}, nil, 5*time.Millisecond)
+	if m.WriteMS != 3.25 || m.SyncMS != 1 || m.PublishMS != 0.5 || m.ElapsedMS != 5 ||
+		m.SlowestIndex != 2 || m.SlowestMS != 2.5 {
+		t.Fatalf("打包各阶段耗时汇总不符 %+v", m)
+	}
+}
 
 func TestPackMetricsBatchAndFullVerification(t *testing.T) {
 	s := benchmarkLibrary(t, sampleBooks(t, 2), 2)
@@ -32,9 +46,11 @@ func TestPackMetricsBatchAndFullVerification(t *testing.T) {
 			}
 			size += info.Size()
 		}
+		// Both 1 KiB writes can finish within one Windows clock tick.
+		// The file sizes above attest to the writes independently of timing.
 		if m.Scope != "batch" || m.Total != 4 || m.Success != 2 || m.Skipped != 1 || m.Failed != 1 ||
 			m.Failures["prepare"] != 1 || m.Prefetched != 1 || m.Pages != 2 || m.Bytes != size ||
-			m.ElapsedMS <= 0 || m.WriteMS <= 0 || m.PublishMS <= 0 || m.SlowestIndex < 1 || m.SlowestIndex > 2 || m.SlowestMS <= 0 {
+			m.ElapsedMS <= 0 || m.WriteMS < 0 || m.PublishMS <= 0 || m.SlowestIndex < 1 || m.SlowestIndex > 2 || m.SlowestMS <= 0 {
 			return fmt.Errorf("批量汇总不符 %+v", m)
 		}
 		r, err = disk.runBatch(pool, p, report, nil, true, record)
