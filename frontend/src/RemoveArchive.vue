@@ -12,11 +12,12 @@ const busy = ref(false)
 async function reviewOrRemove() {
   if (!canWrite.value || props.saving || busy.value) return
   const request = preview.value
+  const gid = props.gid
   const previous = singlePack.gid
   busy.value = singlePack.busy = true
   singlePack.gid = ''
   try {
-    const result = request ? await removeArchive(props.gid, request.confirmation) : await prepareRemoval(props.gid)
+    const result = request ? await removeArchive(gid, request.confirmation) : await prepareRemoval(gid)
     if (!result.removed) {
       preview.value = result
       busy.value = false
@@ -25,20 +26,18 @@ async function reviewOrRemove() {
       return
     }
     preview.value = undefined
-    singlePack.failed = false
     singlePack.message = result.permanent ? '已永久删除 CBZ，已释放路径。' : '已移入系统废纸篓或回收站，已释放路径。'
   } catch (cause) {
     preview.value = undefined
-    singlePack.failed = true
-    singlePack.message = cause instanceof Error ? cause.message : String(cause)
+    singlePack.message = ''
+    singlePack.issues.add(gid, 'errors', [cause instanceof Error ? cause.message : String(cause)])
   } finally {
     if (preview.value) {
       singlePack.gid = previous
     } else {
-      singlePack.warnings = []
       // A post-commit cleanup error may also have released the path.
-      if (request) await refresh().catch(() => singlePack.warnings.push('刷新失败，请重新打开详情核对入库状态。'))
-      singlePack.gid = props.gid
+      if (request) await refresh().catch(() => singlePack.issues.add(gid, 'warnings', ['刷新失败，请重新打开详情核对入库状态。']))
+      singlePack.gid = gid
     }
     singlePack.busy = busy.value = false
   }

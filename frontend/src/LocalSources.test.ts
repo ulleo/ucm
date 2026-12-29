@@ -70,6 +70,38 @@ it('空工作库可单独添加本地来源，保存配置不会扫描或建档'
   expect(invoke).not.toHaveBeenCalledWith(service + '.StartLocalPreview', 'disk')
 })
 
+it('本地目录按全量排序和跳页，编辑定位到保存后的来源，移除末页最后一项回到有效页', async () => {
+  const sources = Array.from({ length: 51 }, (_, i) =>
+    ({ ...source, id: 'disk' + i, name: '来源' + (51 - i), root: '/漫画' + i }))
+  const saved = { ...sources[0], name: '来源0' }
+  await open({ LocalSources: sources, SaveLocalSource: saved,
+    PreviewLocalRemoval: { token: 'check', keep: 0, remove: 0 }, RemoveLocalSource: undefined })
+  await click('漫画来源')
+  const rows = () => app.findAll('dialog article h4').map(h => h.text())
+  const jump = async () => {
+    const target = app.get('[aria-label="本地目录页码"]')
+    await target.setValue('3')
+    await target.trigger('keydown.enter')
+  }
+  expect(rows()).toHaveLength(25)
+  expect(rows()[0]).toBe('来源51')
+  await app.get('dialog [aria-label="排序字段"]').setValue('name')
+  expect(rows().slice(0, 3)).toEqual(['来源1', '来源2', '来源3'])
+  await jump()
+  expect(rows()).toEqual(['来源51'])
+  await click('编辑')
+  await app.get('[aria-label="来源名称"]').setValue(saved.name)
+  await click('保存来源')
+  expect(invoke).toHaveBeenCalledWith(service + '.SaveLocalSource', saved)
+  expect(rows()[0]).toBe('来源0')
+  await jump()
+  await click('移除')
+  await click('确认移除')
+  expect(invoke).toHaveBeenCalledWith(service + '.RemoveLocalSource', 'disk1', 'check')
+  expect(app.get('[aria-label="本地目录翻页"]').text()).toContain('2 / 2')
+  expect(rows().at(-1)).toBe('来源49')
+})
+
 it('按原身份更换根目录、配置子目录规则与解除单本忽略，列明已导入作品的冲突', async () => {
   const disk = { ...source, ignored: [{ path: '封面', hash: 'original' }] }
   const message = '不能合并 四季/春 · local:123'
@@ -105,7 +137,7 @@ it('停用保留配置，移除前给出保留和删除数量并允许取消，�
   await click('漫画来源')
   await click('停用')
   expect(invoke).toHaveBeenCalledWith(service + '.SaveLocalSource', { ...source, disabled: true })
-  expect(button('扫描预览').attributes('disabled')).toBeDefined()
+  expect(button('快速扫描并预览').attributes('disabled')).toBeDefined()
   expect(button('启用')).toBeDefined()
   await click('移除')
   expect(invoke).toHaveBeenCalledWith(service + '.PreviewLocalRemoval', 'disk')
@@ -129,10 +161,30 @@ function candidate(path: string, state = 'new', gid = '', mixed = false) {
   return { item, state, gid, matches: null, current: null }
 }
 
+it('点击本地预览警告中的 GID 查看详情，再打开预览保留勾选', async () => {
+  const gid = 'local:12345678-1234-4abc-89ab-123456789abc'
+  await open({
+    LocalPreviewResult: { source, token: 'review', items: [candidate('夏')], warnings: ['春 原件缺失，保留入库登记：' + gid] },
+    Detail: { gid, title: '春', status: 'packed', tags: [], series: [], source_exists: false }, Cover: '',
+  })
+  await click('漫画来源')
+  await click('快速扫描并预览')
+  await click('查看预览')
+  const choice = () => app.get<HTMLInputElement>('dialog[open] [aria-label="选择 夏"]')
+  await choice().setValue(false)
+  await click(gid)
+  expect(app.find('dialog[open]').exists()).toBe(false)
+  expect(invoke).toHaveBeenCalledWith(service + '.Detail', gid)
+  expect(app.get('[aria-label="漫画详情"] h2').text()).toBe('春')
+  await click('查看预览')
+  expect(choice().element.checked).toBe(false)
+  expect(invoke.mock.calls.filter(([method]) => method === service + '.LocalPreviewResult')).toHaveLength(1)
+})
+
 async function scan(...items: object[]) {
   await open({ LocalPreviewResult: { source, token: 'review', items, warnings: ['未扫描离线目录'] } })
   await click('漫画来源')
-  await click('扫描预览')
+  await click('快速扫描并预览')
   expect(invoke).toHaveBeenCalledWith(service + '.StartLocalPreview', 'disk')
   expect(app.find('dialog[open]').exists()).toBe(false)
   await click('查看预览')
@@ -247,6 +299,37 @@ it('预览批量标签跨页应用，改为忽略或取消勾选的作品不写�
   expect(choices[25]).toEqual({ path: '卷/25', action: 'ignore', gid: '' })
 })
 
+it('扫描预览按页数和识别资料排序，跳页保留修正与勾选，按扫描顺序提交', async () => {
+  const books = Array.from({ length: 51 }, (_, i) => {
+    const book = candidate('卷/' + i)
+    book.item.pages = 51 - i
+    book.item.metadata = { ...metadata, volume: String(51 - i) }
+    return { ...book, volume_rank: 50 - i }
+  })
+  const missing = candidate('失效', 'missing', 'local:1')
+  missing.item.pages = 0
+  await scan(...books, missing)
+  await click('取消筛选内勾选')
+  const sort = app.get('dialog[open] [aria-label="排序字段"]')
+  await sort.setValue('pages')
+  expect(app.get('article input').attributes('aria-label')).toBe('选择 卷/50')
+  await app.get('[aria-label="选择 卷/50"]').setValue(true)
+  await click('修正资料')
+  await app.get('[aria-label="原标题"]').setValue('春日')
+  await app.get('[aria-label="预览页码"]').setValue('3')
+  await click('跳转')
+  expect(app.findAll('article input').map(input => input.attributes('aria-label'))).toEqual(['选择 卷/0', '选择 失效'])
+  await app.get('[aria-label="选择 卷/0"]').setValue(true)
+  await sort.setValue('volume')
+  expect(app.get('[aria-label="预览翻页"]').text()).toContain('1 / 3')
+  expect(app.get<HTMLInputElement>('[aria-label="原标题"]').element.value).toBe('春日')
+  await click('导入 2 本')
+  expect(invoke).toHaveBeenCalledWith(service + '.StartLocalApply', 'disk', 'review', [
+    { path: '卷/0', action: 'import', gid: '' },
+    { path: '卷/50', action: 'import', gid: '', metadata: { ...metadata, volume: '1', title: '春日' } },
+  ])
+})
+
 it('换图默认跳过，只批量接受筛选范围内的替换，可改为另建新书', async () => {
   await scan(candidate('四季/春', 'changed', 'local:1'), candidate('四季/夏', 'changed', 'local:2'),
     candidate('别册', 'changed', 'local:3'), candidate('特典', 'changed', 'local:4'))
@@ -322,7 +405,7 @@ it('清理失效记录需再次确认，原件恢复时保留错误提示与选�
   const warnings = ['有登记 原件缺失，保留入库登记：local:2']
   await open({ LocalPreviewResult: { source, token: 'missing', items, warnings }, StartLocalApply: new Error('预览已失效') })
   await click('漫画来源')
-  await click('扫描预览')
+  await click('快速扫描并预览')
   await click('查看预览')
   expect(button('确认处理').attributes('disabled')).toBeDefined()
   expect(app.get('dialog').text()).toContain(warnings[0])
@@ -535,7 +618,7 @@ it('保存成功后预览失败保留新来源，可以只重试预览', async (
   await click('保存并预览')
   expect(app.get('[aria-label="后台任务"] [role=alert]').text()).toContain('读取原件失败')
   await click('漫画来源')
-  await click('扫描预览')
+  await click('快速扫描并预览')
   expect(invoke.mock.calls.filter(([method]) => method.endsWith('.SaveLocalSource'))).toHaveLength(1)
   expect(invoke.mock.calls.filter(([method]) => method.endsWith('.StartLocalPreview'))).toHaveLength(2)
 })
@@ -558,7 +641,9 @@ it('EhViewer 从同一个入口配置。保留书库和翻译路径，不读取�
   expect(invoke).not.toHaveBeenCalledWith(service + '.StartScan')
   expect(app.get('dialog').text()).not.toContain('设置 EhViewer')
   expect(app.get('dialog').text()).toContain('直接同步')
-  expect(button('扫描 EhViewer')).toBeDefined()
+  expect(button('快速扫描')).toBeDefined()
+  expect(button('快速扫描并预览')).toBeDefined()
+  expect(app.get('dialog').text()).toContain('直接更新入库状态')
   expect(app.get('dialog').text()).toContain(source.name)
   await click('编辑 EhViewer')
   await app.get('#downloads').setValue('/错误目录')
@@ -581,7 +666,7 @@ it('编辑 EhViewer 保存失败保留输入，既有目录和本地来源不受
   expect(app.get('dialog').text()).toContain(source.name)
 })
 
-it('无目标目录可继续整理和扫描本地漫画，禁用单本和目录打包。未设下载目录禁用 EhViewer 深度校验', async () => {
+it('无目标目录可继续整理和扫描本地漫画，禁用单本和目录打包。两种路径均未设置时禁用深度扫描', async () => {
   await open({ Resume: result, Tree: [folder], Detail: { ...zip, target_folder: '温室', is_special: false },
     Settings: { database: '/work.db', kavita_library: '', ehviewer_download: '' } })
   await click(zip.title)
@@ -591,11 +676,11 @@ it('无目标目录可继续整理和扫描本地漫画，禁用单本和目录�
   await app.get('[data-folder="温室"]').trigger('click')
   expect(button('打包整个目录').attributes('disabled')).toBeDefined()
   await click('更多工具')
-  const verify = app.findAll('#library-tools button').find(b => b.text().startsWith('EhViewer 深度校验'))!
+  const verify = app.findAll('#library-tools button').find(b => b.text().startsWith('深度扫描'))!
   expect(verify.attributes('disabled')).toBeDefined()
-  expect(verify.text()).toContain('设置下载目录')
+  expect(verify.text()).toContain('设置目标目录或 EhViewer 下载目录')
   await click('漫画来源')
-  expect(button('扫描预览').element.matches(':disabled')).toBe(false)
+  expect(button('快速扫描并预览').element.matches(':disabled')).toBe(false)
 })
 
 it('本地目录名和内置筛选同名时仍能分清两种来源', async () => {
@@ -626,6 +711,71 @@ async function pushTask(snapshot: object) {
   await flushPromises()
 }
 
+it('本地复扫确认缺包后立即刷新当前来源的列表、统计和详情，无需确认导入', async () => {
+  const packed = { ...zip, status: 'packed', packed_path: '温室/四季.cbz' }
+  const stale = { ...packed, status: 'organized' }
+  const before = { ...result, items: [packed], stats: { ...page.stats, total: 1, packed: 1 } }
+  const after = { ...result, items: [stale], stats: { ...page.stats, total: 1, organized: 1 } }
+  await open({ Resume: before, SearchSource: after, Detail: stale })
+  invoke.mockResolvedValueOnce(before)
+  await app.get('[aria-label="漫画来源"]').setValue(source.id)
+  await flushPromises()
+  invoke.mockResolvedValueOnce(packed)
+  await click(zip.title)
+  expect(app.get('[aria-label="漫画详情"]').text()).toContain('已入库')
+  await click('漫画来源')
+  invoke.mockResolvedValueOnce('scan').mockResolvedValueOnce({
+    task_id: 'scan', phase: 'local_preview', status: 'completed',
+    result: { source_id: source.id, source_name: source.name, total: 1, new: 0, stale_packed: 1, missing: 1 },
+  })
+  await click('快速扫描并预览')
+  const bar = app.get('[aria-label="后台任务"]').text()
+  expect(bar).toContain('缺包 1 本 · 退回「已整理」1 本')
+  expect(bar).not.toContain('未核验')
+  expect(app.get('[aria-label="漫画列表"]').text()).toContain('已整理')
+  expect(app.get('[aria-label="仪表盘"]').text()).toMatch(/已整理\s*1/)
+  expect(app.get('[aria-label="漫画详情"]').text()).toContain('待重打')
+})
+
+it('本地重新快速扫描可直接恢复入库状态，提示区分 CBZ 核验与尚未导入的预览', async () => {
+  await open({ PendingLocalPreview: { task: 'old', source: source.id } })
+  await click('漫画来源')
+  expect(button('查看预览')).toBeDefined()
+  invoke.mockResolvedValueOnce('scan').mockResolvedValueOnce({
+    task_id: 'scan', phase: 'local_preview', status: 'completed',
+    result: { source_id: source.id, source_name: source.name, total: 5, new: 2, preview_warnings: 3,
+      verified: 1, stale_packed: 0, restored_packed: 1, warnings: ['登记包核验提示'] },
+  })
+  await click('重新快速扫描')
+  const bar = app.get('[aria-label="后台任务"]')
+  expect(bar.text()).toContain('快速扫描完成 · 候选 5 本 · 新书 2 本 · 尚未导入')
+  expect(bar.text()).toContain('预览中有 3 条提示')
+  expect(bar.text()).toContain('完整校验通过 1 本 · 恢复「已入库」1 本')
+  expect(bar.text()).not.toContain('缺包')
+  expect(bar.get('details summary').text()).toContain('查看 1 条核验提示')
+  expect(bar.get('details li').text()).toBe('登记包核验提示')
+  expect(invoke).toHaveBeenCalledWith(service + '.StartLocalPreview', source.id)
+  expect(invoke).toHaveBeenCalledWith(service + '.Search', 1, '', '')
+  expect(invoke.mock.calls.some(([name]) => name.endsWith('.StartLocalApply'))).toBe(false)
+})
+
+it('本地复扫仅有未核验的登记包时显示数量，不刷新列表', async () => {
+  await open()
+  await click('漫画来源')
+  invoke.mockResolvedValueOnce('scan').mockResolvedValueOnce({
+    task_id: 'scan', phase: 'local_preview', status: 'completed',
+    result: { source_id: source.id, source_name: source.name, total: 3, new: 1, stale_packed: 0, unverified: 2 },
+  })
+  await click('快速扫描并预览')
+  const bar = app.get('[aria-label="后台任务"]').text()
+  expect(bar).toContain('新书 1 本')
+  expect(bar).toContain('尚未导入')
+  expect(bar).toContain('未核验 2 本')
+  expect(bar).not.toContain('状态不变')
+  expect(bar).not.toContain('缺包')
+  expect(invoke).not.toHaveBeenCalledWith(service + '.Search', 1, '', '')
+})
+
 it('大目录扫描在后台更新实测进度，可搜索，关闭完成提示后仍能从对应来源取回预览', async () => {
   const ex = { ...source, name: 'EX' }
   const preview = { source: ex, token: 'ex', items: [candidate('新书')] }
@@ -634,7 +784,7 @@ it('大目录扫描在后台更新实测进度，可搜索，关闭完成提示�
   invoke.mockImplementationOnce(async () => [ex])
   await click('漫画来源')
   invoke.mockResolvedValueOnce('scan').mockResolvedValueOnce(running)
-  await click('扫描预览')
+  await click('快速扫描并预览')
   expect(app.find('dialog[open]').exists()).toBe(false)
   const bar = app.get('[aria-label="后台任务"]')
   expect(bar.text()).toContain('EX')
@@ -692,7 +842,7 @@ it('任务启动返回前已收到完成事件，预览可重试读取，停用�
       result: { source_id: 'disk', source_name: source.name, total: 1, new: 1 } })
     return 'scan'
   }).mockResolvedValueOnce({ task_id: 'scan', phase: 'local_preview', seq: 1, status: 'running' })
-  await click('扫描预览')
+  await click('快速扫描并预览')
   expect(button('查看预览')).toBeDefined()
   invoke.mockRejectedValueOnce(new Error('暂时无法读取'))
   await click('查看预览')
@@ -706,13 +856,19 @@ it('任务启动返回前已收到完成事件，预览可重试读取，停用�
   expect(app.find('[aria-label="后台任务"]').exists()).toBe(false)
 })
 
-it('刷新窗口后从来源列表找回已读预览，不重复启动扫描', async () => {
+it('刷新窗口后定位到已读预览所在页，允许手动换页，不重复启动扫描', async () => {
+  const others = Array.from({ length: 25 }, (_, i) => ({ ...source, id: 'other' + i, root: '/其他' + i }))
   await open({
+    LocalSources: [...others, source],
     TaskProgress: { task_id: 'old', status: 'completed', phase: 'local_preview', seen: true },
     PendingLocalPreview: { task: 'old', source: source.id },
     LocalPreviewResult: { source, token: 'token', items: [candidate('春')] },
   })
   await click('漫画来源')
+  expect(app.get('[aria-label="本地目录翻页"]').text()).toContain('2 / 2')
+  await app.get('[aria-label="本地目录上一页"]').trigger('click')
+  expect(app.get('[aria-label="本地目录翻页"]').text()).toContain('1 / 2')
+  await app.get('[aria-label="本地目录下一页"]').trigger('click')
   expect(invoke).not.toHaveBeenCalledWith(service + '.LocalPreviewResult', 'old')
   await click('查看预览')
   expect(invoke).toHaveBeenCalledWith(service + '.LocalPreviewResult', 'old')
@@ -725,8 +881,83 @@ it('打开工作库时接回运行中的本地扫描，失败不会显示导入�
   await open({ TaskProgress: scan })
   expect(app.get('[aria-label="后台任务"]').text()).toContain('23 / 55')
   await pushTask({ ...scan, status: 'failed', message: '来源已离线' })
-  expect(app.get('[role=alert]').text()).toContain('扫描本地目录失败')
+  expect(app.get('[role=alert]').text()).toContain('本地目录快速扫描失败')
   expect(app.get('[role=alert]').text()).toContain('来源已离线')
   expect(app.text()).not.toContain('查看预览')
   expect(button('漫画来源').element.matches(':disabled')).toBe(false)
+})
+
+it('已忽略单本按路径排序和跳页后，只取消当前记录，保留其余记录顺序', async () => {
+  const ignored = Array.from({ length: 51 }, (_, i) => ({ path: '书' + (51 - i), hash: 'h' + i }))
+  await open({ LocalSources: [{ ...source, ignored }] })
+  await click('漫画来源')
+  await click('编辑')
+  await app.get('[aria-label="已忽略单本排序字段"]').setValue('path')
+  const input = app.get('[aria-label="已忽略单本页码"]')
+  await input.setValue('3')
+  await input.trigger('keydown.enter')
+  expect(app.get('#source-form').text()).toContain('书51')
+  await click('取消忽略')
+  expect(app.get('[aria-label="已忽略单本翻页"]').text()).toContain('2 / 2')
+  await click('保存来源')
+  expect(invoke).toHaveBeenCalledWith(service + '.SaveLocalSource', { ...source, ignored: ignored.slice(1) })
+})
+
+it('按目录规则排序时编辑不跳行，跨页校验缺失路径，并按原顺序保存', async () => {
+  const rules = Array.from({ length: 26 }, (_, i) => ({
+    path: '目录' + (26 - i), mode: '', children: '', merge: false,
+    artist: '', group: '', folder: '', language: '', series: '',
+  }))
+  await open({ LocalSources: [{ ...source, rules }] })
+  await click('漫画来源')
+  await click('编辑')
+  await app.get('[aria-label="目录规则排序字段"]').setValue('path')
+  const firstPath = () => app.get<HTMLInputElement>('[aria-label="相对目录"]')
+  expect(firstPath().element.value).toBe('目录1')
+  await firstPath().setValue('目录27')
+  expect(firstPath().element.value).toBe('目录27')
+  await click('添加规则')
+  expect(app.get('[aria-label="目录规则翻页"]').text()).toContain('2 / 2')
+  await app.get('[aria-label="目录规则上一页"]').trigger('click')
+  await click('保存来源')
+  expect(invoke).not.toHaveBeenCalledWith(service + '.SaveLocalSource', expect.anything())
+  expect(app.get('[aria-label="目录规则翻页"]').text()).toContain('2 / 2')
+  expect(document.activeElement).toBe(app.findAll('[aria-label="相对目录"]').at(-1)?.element)
+  // A non-empty path consisting of a full-width space is a valid directory name.
+  const path = '\u3000'
+  await app.findAll('[aria-label="相对目录"]').at(-1)!.setValue(path)
+  await click('删除规则')
+  await app.get('[aria-label="目录规则上一页"]').trigger('click')
+  await click('保存来源')
+  expect(invoke).toHaveBeenCalledWith(service + '.SaveLocalSource', { ...source, rules: [
+    ...rules.slice(0, 25), { ...rules[25], path },
+  ] })
+})
+
+it('扫描预览按识别时的章号和卷号名次独立排序，缺失值始终置后', async () => {
+  const books = [
+    ['A', '16', 3, 'EX-2', 3],
+    ['B', '15.UH', 2, '', undefined],
+    ['C', '15', 0, 'ex-10', 2],
+    ['D', '15.HU', 1, '1.2', 1],
+    ['E', '', undefined, '2-1.11', 0],
+  ] as const
+  await scan(...books.map(([path, number, number_rank, volume, volume_rank]) => {
+    const book = candidate(path)
+    book.item.metadata = { ...metadata, number, volume }
+    return { ...book, number_rank, volume_rank }
+  }))
+  const sort = app.get('dialog[open] [aria-label="排序字段"]')
+  const rows = () => app.findAll('article p.select-text').map(row => row.text())
+  const reverse = () => app.get('dialog[open] [aria-label="切换排序方向"]').trigger('click')
+  await click('修正资料')
+  await app.get('[aria-label="章节号"]').setValue('1')
+  await sort.setValue('number')
+  expect(rows()).toEqual(['C', 'D', 'B', 'A', 'E'])
+  await reverse()
+  expect(rows()).toEqual(['A', 'B', 'D', 'C', 'E'])
+  await sort.setValue('volume')
+  expect(rows()).toEqual(['E', 'D', 'C', 'A', 'B'])
+  await reverse()
+  expect(rows()).toEqual(['A', 'C', 'D', 'E', 'B'])
 })

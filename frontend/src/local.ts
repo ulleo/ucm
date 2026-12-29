@@ -53,6 +53,8 @@ export interface LocalCandidate {
   gid: string
   matches: string[] | null
   current: Metadata | null
+  number_rank?: number
+  volume_rank?: number
 }
 
 export interface LocalPreviewRef {

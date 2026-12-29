@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
-import UiIcon from './UiIcon.vue'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef } from 'vue'
+import ListPager from './ListPager.vue'
+import ListSort from './ListSort.vue'
+import { orderedItems, useListPage, type ListOrder } from './listView'
 import { useTasks } from './tasks'
 import { selectPath } from './settings'
 import { size, startWebPConversion, startWebPTrial, webPInventory, type WebPItem } from './webp'
 
 const props = defineProps<{ task: string; target: string }>()
-defineEmits<{ rescan: [] }>()
+const emit = defineEmits<{ rescan: []; detail: [gid: string] }>()
 const { running, start } = useTasks()!
 const dialog = ref<HTMLDialogElement>()
 const items = shallowRef<WebPItem[]>()
@@ -33,13 +35,23 @@ const matches = computed(() => {
 })
 const selectable = computed(() => matches.value.filter(item => item.status === 'ready'))
 const outside = computed(() => checked.value.size - selectable.value.filter(item => checked.value.has(item.gid)).length)
-const list = ref<HTMLElement>()
-const page = ref(1)
-const pageSize = 25
-const pages = computed(() => Math.ceil(matches.value.length / pageSize))
-const visible = computed(() => matches.value.slice((page.value - 1) * pageSize, page.value * pageSize))
-watch(matches, () => { page.value = 1 })
-watch([matches, page], () => { if (list.value) list.value.scrollTop = 0 })
+const fields = [
+  { key: 'title', label: '标题' }, { key: 'gid', label: 'GID' }, { key: 'path', label: '入库路径' },
+  { key: 'bytes', label: '文件大小' }, { key: 'status', label: '盘点状态' }, { key: 'backup', label: '备份要求' },
+  { key: 'problem', label: '异常原因' }, { key: 'selected', label: '勾选状态' },
+]
+const statuses = { ready: '待转换', skip: '无需处理', error: '异常' }
+const order = ref<ListOrder>({ key: '', descending: false })
+const ordered = computed(() => orderedItems(matches.value, order.value, (item, key) => {
+  switch (key) {
+    case 'status': return statuses[item.status]
+    case 'backup': return item.status === 'ready' ? item.backup : undefined
+    case 'selected': return checked.value.has(item.gid)
+    case 'bytes': return item.bytes || undefined
+    case 'title': case 'gid': case 'path': case 'problem': return item[key]
+  }
+}))
+const { page, pages, visible, list } = useListPage(ordered, order, matches)
 
 function backupFor(books: WebPItem[]) {
   const backups = books.filter(item => item.backup)
@@ -91,6 +103,12 @@ function cancel() {
   if (busy.value) return
   if (confirming.value) confirm(false)
   else dialog.value?.close()
+}
+
+function showDetail(gid: string) {
+  if (busy.value) return
+  dialog.value?.close()
+  emit('detail', gid)
 }
 
 const missingBackup = computed(() => needed.value.count > 0 && !backupDir.value)
@@ -158,48 +176,50 @@ onBeforeUnmount(() => dialog.value?.close())
         <p v-else class="text-slate-600">原件已核实一致，本次不备份旧包。</p>
       </div>
       <template v-else-if="items">
-        <fieldset :disabled="busy" class="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-5 py-2 text-xs">
+        <fieldset :disabled="busy" class="flex min-w-0 shrink-0 flex-wrap items-center gap-2 border-b border-slate-200 bg-slate-50 px-5 py-2 text-xs">
           <input v-model="keyword" type="search" aria-label="筛选已入库作品" placeholder="搜索标题、路径或 GID"
                  class="min-w-36 flex-1 rounded-lg border border-slate-300 bg-white px-2 py-2">
           <select v-model="status" aria-label="盘点状态" class="rounded-lg border border-slate-300 bg-white px-2 py-2">
             <option value="">全部 {{ items.length }}</option>
-            <option value="ready">待转换</option>
+            <option value="ready">{{ statuses.ready }}</option>
             <option value="backup">需备份</option>
-            <option value="skip">无需处理</option>
-            <option value="error">异常</option>
+            <option value="skip">{{ statuses.skip }}</option>
+            <option value="error">{{ statuses.error }}</option>
           </select>
+          <ListSort v-model="order" :fields="fields" />
           <button class="secondary" :disabled="checked.size - outside === selectable.length"
                   @click="checked = new Set([...checked, ...selectable.map(item => item.gid)])">
             {{ filtered ? '全选筛选结果' : '全选待转换' }}
           </button>
           <button class="secondary" :disabled="!checked.size" @click="checked = new Set()">清空勾选</button>
-          <template v-if="pages > 1">
-            <button class="secondary" :disabled="page === 1" aria-label="盘点上一页" @click="page--"><UiIcon name="previous" /></button>
-            <span class="tabular-nums">{{ page }} / {{ pages }}</span>
-            <button class="secondary" :disabled="page === pages" aria-label="盘点下一页" @click="page++"><UiIcon name="next" /></button>
-          </template>
         </fieldset>
         <div ref="list" class="min-h-0 overflow-auto px-5">
           <p v-if="!items.length" class="py-8 text-center text-slate-600">当前书库没有已登记的入库作品。</p>
           <p v-else-if="!matches.length" class="py-8 text-center text-slate-600">没有匹配的作品。</p>
-          <label v-for="item in visible" :key="item.gid" class="flex items-start gap-3 border-b border-slate-100 py-3 last:border-0"
-                 :class="item.status === 'ready' && 'cursor-pointer hover:bg-teal-50'">
-            <input v-model="checked" type="checkbox" :value="item.gid" :disabled="busy || item.status !== 'ready'"
-                   :aria-label="'选择 ' + item.path" class="mt-0.5 size-4 shrink-0 accent-teal-700">
-            <span class="min-w-0 flex-1 wrap-anywhere">
-              <strong class="font-medium">{{ item.title }}</strong>
-              <span class="ml-2 text-xs text-slate-500">{{ item.gid }}</span>
-              <span class="mt-1 block text-xs text-slate-600">{{ item.path }}</span>
-              <span v-if="item.problem" class="mt-1 block text-xs text-rose-800">{{ item.problem }}</span>
-            </span>
-            <span v-if="item.bytes" class="text-xs leading-5 text-slate-500 tabular-nums">{{ size(item.bytes) }}</span>
-            <span class="w-16 shrink-0 text-right text-xs leading-5">
-              <span v-if="item.status === 'error'" class="text-rose-800">异常</span>
-              <span v-else-if="item.status === 'skip'" class="text-slate-500">无需处理</span>
-              <span v-else-if="item.backup" class="text-amber-800">需备份</span>
-              <span v-else class="text-teal-800">免备份</span>
-            </span>
-          </label>
+          <div v-for="item in visible" :key="item.gid" class="flex items-start gap-3 border-b border-slate-100 last:border-0">
+            <label class="flex min-w-0 flex-1 items-start gap-3 py-3"
+                   :class="item.status === 'ready' && 'cursor-pointer hover:bg-teal-50'">
+              <input v-model="checked" type="checkbox" :value="item.gid" :disabled="busy || item.status !== 'ready'"
+                     :aria-label="'选择 ' + item.path" class="mt-0.5 size-4 shrink-0 accent-teal-700">
+              <span class="min-w-0 flex-1 wrap-anywhere">
+                <strong class="font-medium">{{ item.title }}</strong>
+                <span class="ml-2 text-xs text-slate-500">{{ item.gid }}</span>
+                <span class="mt-1 block text-xs text-slate-600">{{ item.path }}</span>
+                <span v-if="item.problem" class="mt-1 block text-xs text-rose-800">{{ item.problem }}</span>
+              </span>
+              <span v-if="item.bytes" class="text-xs leading-5 text-slate-500 tabular-nums">{{ size(item.bytes) }}</span>
+              <span v-if="item.status !== 'error'" class="w-16 shrink-0 text-right text-xs leading-5">
+                <span v-if="item.status === 'skip'" class="text-slate-500">无需处理</span>
+                <span v-else-if="item.backup" class="text-amber-800">需备份</span>
+                <span v-else class="text-teal-800">免备份</span>
+              </span>
+            </label>
+            <div v-if="item.status === 'error'" class="flex w-16 shrink-0 flex-col items-end pt-3 text-xs leading-5 text-rose-800">
+              异常
+              <button type="button" class="px-0! whitespace-nowrap text-teal-800 hover:underline" :disabled="busy"
+                      :aria-label="'查看详情 ' + item.path" @click="showDetail(item.gid)">查看详情</button>
+            </div>
+          </div>
         </div>
       </template>
       <p v-if="busy && !items" role="status" class="p-5">正在读取盘点结果…</p>
@@ -211,6 +231,7 @@ onBeforeUnmount(() => dialog.value?.close())
         </template>
         <template v-else>
           <p v-if="items" role="status" class="mr-auto">已选 {{ selected.length }} 本<span v-if="outside" class="text-amber-800">（含筛选外 {{ outside }} 本）</span> · 需备份 {{ needed.count }} 本（{{ size(needed.bytes) }}）</p>
+          <ListPager v-if="pages > 1" label="盘点" :page="page" :pages="pages" :disabled="busy" @change="page = $event" />
           <button class="secondary" :disabled="busy" @click="cancel">关闭</button>
           <button v-if="items" class="secondary" :disabled="busy || !checked.size" @click="submit">试转</button>
           <button v-if="items" class="primary" :disabled="busy || !checked.size" @click="confirm(true)">正式转换</button>

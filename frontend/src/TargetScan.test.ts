@@ -1,6 +1,7 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 import App from './App.vue'
+import SourceCandidates from './SourceCandidates.vue'
 import { dialogs, service } from './bridge'
 import './test/dialog'
 
@@ -123,7 +124,7 @@ it('只有书库时手动发现 CBZ，浏览不受影响，按扫描结果刷新
   const restore = await restoreFromCBZ(app)
   const bar = expectTargetScan(app)
   expect(restore.element.matches(':disabled')).toBe(true)
-  for (const name of ['漫画来源', '添加漫画来源', '更多工具', 'EhViewer 深度校验先在漫画来源设置下载目录', '全库打包', '设置', '只读打开…']) {
+  for (const name of ['漫画来源', '添加漫画来源', '更多工具', '深度扫描', '全库打包', '设置', '只读打开…']) {
     expect(button(app, name).element.matches(':disabled'), name).toBe(true)
   }
   expect(button(app, '搜索').element.matches(':disabled')).toBe(false)
@@ -188,6 +189,29 @@ it.each(['scanning', 'deep_scanning'])('%s 发现内容不同的同号原件，�
   expect(app.get('aside').text()).toContain(source.source_path)
   expect(app.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('草稿')
   app.unmount()
+})
+
+it('候选原件全量排序后跳页，确认接回的编号、路径和指纹保持对应', async () => {
+  const candidates = Array.from({ length: 26 }, (_, i) => ({
+    gid: 'ehv:' + i, source_path: '/下载/作品' + (26 - i), reason: '内容变化', fingerprint: '指纹' + i,
+  }))
+  const view = mount(SourceCandidates, { props: { candidates, disabled: false } })
+  expect(view.findAll('li')).toHaveLength(25)
+  await view.get('[aria-label="候选原件排序字段"]').setValue('source_path')
+  expect(view.get('li').text()).toContain('ehv:25 · /下载/作品1')
+  await view.get('[aria-label="候选原件页码"]').setValue('2')
+  await click(view, '跳转')
+  expect(view.findAll('li')).toHaveLength(1)
+  await click(view, '核对原件')
+  expect(view.get('dialog[open]').text()).toContain(candidates[0].source_path)
+  await click(view, '确认接回')
+  expect(invoke).toHaveBeenCalledExactlyOnceWith(service + '.ConfirmSource', candidates[0])
+  expect(view.get('li').text()).toContain('已接回')
+  await view.get('[aria-label="候选原件排序字段"]').setValue('connected')
+  await view.get('[aria-label="候选原件切换排序方向"]').trigger('click')
+  expect(view.get('li').text()).toContain('已接回')
+  expect(view.get('li').text()).toContain(candidates[0].gid)
+  view.unmount()
 })
 
 it('复扫期间可继续输入草稿，提交失败后仍能修改，不显示成功汇总', async () => {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onUnmounted, ref, watch } from 'vue'
 import type { PackProgress } from './taskApi'
+import { duration, remainingTime } from './taskTime'
 
 const props = defineProps<{ pack: PackProgress; total: number }>()
 const stages = {
@@ -17,10 +18,11 @@ const percent = computed(() => Math.min(99.9, props.pack.fraction * 100))
 // Keep the elapsed clock running during a long disk flush without polling Go.
 let received = performance.now()
 const silent = ref(0)
-watch(() => props.pack.elapsed_ms, () => {
-  received = performance.now()
-  silent.value = 0
-})
+watch(() => props.pack, pack => {
+  // A snapshot may predate a window reload by several seconds.
+  silent.value = pack.reported_at_ms ? Math.max(0, Date.now() - pack.reported_at_ms) : 0
+  received = performance.now() - silent.value
+}, { immediate: true })
 const clock = setInterval(() => { silent.value = performance.now() - received }, 1000)
 onUnmounted(() => clearInterval(clock))
 const seconds = computed(() => Math.floor((props.pack.elapsed_ms + silent.value) / 1000))
@@ -31,21 +33,15 @@ const speed = computed(() => {
 })
 const remaining = computed(() => {
   const { fraction, elapsed_ms } = props.pack
-  if (fraction <= 0 || elapsed_ms < 3000 || processed.value === 0) return '估算中'
+  if (fraction <= 0 || elapsed_ms < 3000) return '估算中'
   const estimate = elapsed_ms * (1 - fraction) / fraction
-  return duration(Math.max(1, Math.ceil((estimate - silent.value) / 1000)))
+  return remainingTime(estimate - silent.value)
 })
-
-function duration(seconds: number) {
-  const parts = [Math.floor(seconds / 60) % 60, seconds % 60]
-  if (seconds >= 3600) parts.unshift(Math.floor(seconds / 3600))
-  return parts.map(x => String(x).padStart(2, '0')).join(':')
-}
 </script>
 
 <template>
   <div class="space-y-2 py-0.5 tabular-nums">
-    <div class="flex items-center gap-3">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1 whitespace-nowrap">
       <span class="font-semibold text-slate-800">{{ pack.all ? '全库打包' : '批量打包' }}</span>
       <span class="font-semibold text-teal-700">{{ percent.toFixed(1) }}%</span>
       <span class="flex items-center gap-1.5 border-l border-slate-200 pl-3 text-sm text-teal-800">
@@ -55,6 +51,9 @@ function duration(seconds: number) {
         </svg>
         <span role="status">{{ stages[pack.stage] }}</span>
         <span v-if="pack.group_size > 1" class="text-xs">本组 {{ pack.group_done }} / {{ pack.group_size }}</span>
+      </span>
+      <span v-if="pack.stage === 'publishing' && (pack.next_group_size ?? 0) > 0" class="text-xs text-teal-800">
+        下一组写入 {{ pack.next_group_done ?? 0 }} / {{ pack.next_group_size }}
       </span>
       <span class="ml-auto text-slate-600">已处理 {{ numbers.format(processed) }} / {{ numbers.format(total) }} 本</span>
     </div>
@@ -72,7 +71,7 @@ function duration(seconds: number) {
       <div class="flex gap-4">
         <span>写入 {{ speed }}</span>
         <span>已用 {{ duration(seconds) }}</span>
-        <span>预计剩余 {{ remaining }}</span>
+        <span role="timer" aria-live="off" title="按整批打包进度和已用时间估算">预计剩余 {{ remaining }}</span>
         <span class="hidden border-l border-slate-200 pl-4 min-[1040px]:inline">退出前会等待任务完成</span>
       </div>
     </div>

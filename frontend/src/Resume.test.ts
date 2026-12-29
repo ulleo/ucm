@@ -26,7 +26,7 @@ it('初始化打开上次的工作库，仍可切换到只读浏览', async () =
   await flushPromises()
   expect(app.get('header').text()).toContain('旧版.db')
   expect(app.get('header').text()).toContain('只读模式')
-  expect(app.get('header').text()).not.toMatch(/漫画来源|扫描 EhViewer|深度校验|从 CBZ 恢复|更多工具/)
+  expect(app.get('header').text()).not.toMatch(/漫画来源|快速扫描|深度扫描|从 CBZ 恢复|更多工具/)
   expect(app.find('#library-tools').exists()).toBe(false)
   app.unmount()
 })

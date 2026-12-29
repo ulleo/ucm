@@ -5,6 +5,9 @@ import {
   type LocalPreviewRef, type LocalRemoval, type LocalSource,
 } from './local'
 import { configure, currentPaths, reveal, selectPath, type Paths } from './settings'
+import ListPager from './ListPager.vue'
+import ListSort from './ListSort.vue'
+import { listPageSize, orderedItems, useListPage, type ListOrder } from './listView'
 import LocalSourceForm from './LocalSourceForm.vue'
 import { scanCleanup } from './status'
 import UiIcon from './UiIcon.vue'
@@ -17,6 +20,18 @@ const emit = defineEmits<{
 }>()
 const dialog = ref<HTMLDialogElement>()
 const sources = ref<LocalSource[]>([])
+const fields = [
+  { key: 'name', label: '来源名称' }, { key: 'root', label: '根目录' }, { key: 'disabled', label: '停用状态' },
+  { key: 'rules', label: '目录规则数' }, { key: 'ignored', label: '已忽略单本数' },
+]
+const order = ref<ListOrder>({ key: '', descending: false })
+const ordered = computed(() => orderedItems(sources.value, order.value, (source, key) => {
+  switch (key) {
+    case 'name': case 'root': case 'disabled': return source[key]
+    case 'rules': case 'ignored': return source[key]?.length ?? 0
+  }
+}))
+const { page, pages, visible, list } = useListPage(ordered, order)
 const loaded = ref(false)
 const local = ref<{ source?: LocalSource }>()
 const eh = ref<Paths>()
@@ -47,12 +62,21 @@ async function run(label: string, action: () => Promise<void>) {
   finally { busy.value = '' }
 }
 
+function showSourcePage(id: string) {
+  const index = ordered.value.findIndex(s => s.id === id)
+  if (index >= 0) page.value = Math.floor(index / listPageSize) + 1
+}
+
 function load() {
   run('正在读取来源…', async () => {
     sources.value = await localSources()
-    if (!props.readySource) {
+    if (props.readySource) showSourcePage(props.readySource)
+    else {
       const ready = await pendingLocalPreview().catch(() => null)
-      if (ready && sources.value.some(s => !s.disabled && s.id === ready.source)) emit('ready', ready)
+      if (ready && sources.value.some(s => !s.disabled && s.id === ready.source)) {
+        showSourcePage(ready.source)
+        emit('ready', ready)
+      }
     }
     loaded.value = true
   })
@@ -86,7 +110,7 @@ function saveEh(draft: Paths) {
     const saved = await currentPaths().catch(() => draft)
     emit('configured', saved)
     eh.value = undefined
-    message.value = saved.ehviewer_download ? '已保存。点击「扫描 EhViewer」同步下载记录。' : '已保存。未设置下载目录，无法扫描 EhViewer。'
+    message.value = saved.ehviewer_download ? '已保存。点击「快速扫描」同步下载记录。' : '已保存。未设置下载目录，无法扫描 EhViewer。'
   })
 }
 
@@ -96,9 +120,10 @@ function save(source: LocalSource, scan = false) {
     const index = sources.value.findIndex(s => s.id === saved.id)
     if (index === -1) sources.value.unshift(saved)
     else sources.value[index] = saved
+    showSourcePage(saved.id)
     local.value = undefined
     emit('changed', sources.value, saved.id)
-    message.value = saved.disabled ? '已停用，保留原有记录。' : '已保存「' + saved.name + '」。点击「扫描预览」检查漫画。'
+    message.value = saved.disabled ? '已停用，保留原有记录。' : '已保存「' + saved.name + '」。点击「快速扫描并预览」检查漫画。'
     if (scan) emit('preview', saved.id)
   })
 }
@@ -129,7 +154,7 @@ function remove() {
         <UiIcon name="folder" class="size-5 text-teal-700" />
         <h2 id="sources-heading" tabindex="-1" class="text-lg font-semibold outline-none!">{{ heading }}</h2>
       </header>
-      <fieldset :key="heading" :disabled="!!busy" class="min-h-0 min-w-0 overflow-auto px-6 py-5">
+      <fieldset ref="list" :key="heading" :disabled="!!busy" class="min-h-0 min-w-0 overflow-auto px-6 py-5">
         <LocalSourceForm v-if="local" :source="local.source" @save="save" @choose="run('正在选择…', $event)" />
         <form v-else-if="eh" id="eh-form" class="space-y-5" @submit.prevent="saveEh(eh)">
           <div>
@@ -151,7 +176,7 @@ function remove() {
             <p class="hint">有导出库时会同步标题、标签等资料。留空时，新书按文件夹名称建档。</p>
           </div>
           <p v-if="paths.ehviewer_download && !eh.ehviewer_download" class="text-amber-800">保存后会解除下载目录关联，保留漫画记录和原件。</p>
-          <p class="rounded-lg bg-slate-50 p-3 text-slate-600">保存只更新路径。返回「漫画来源」后，点击「扫描 EhViewer」开始同步。</p>
+          <p class="rounded-lg bg-slate-50 p-3 text-slate-600">保存只更新路径。返回「漫画来源」后，点击「快速扫描」开始同步。</p>
         </form>
         <div v-else-if="removal" class="space-y-3 leading-6 wrap-anywhere">
           <h3 class="font-semibold">{{ removal.source.name }} · {{ removal.source.root }}</h3>
@@ -168,24 +193,31 @@ function remove() {
                 <p v-else class="hint">用于 EhViewer 下载的「编号-标题」文件夹。可选配导出库。</p>
                 <p v-if="paths.ehviewer_database" class="hint select-text">导出库 · {{ paths.ehviewer_database }}</p>
               </div>
-              <button v-if="paths.ehviewer_download" class="primary" @click="emit('scan')"><UiIcon name="scan" />扫描 EhViewer</button>
+              <button v-if="paths.ehviewer_download" class="primary shrink-0" @click="emit('scan')"><UiIcon name="scan" />快速扫描</button>
               <button class="secondary" @click="eh = { ...paths }">{{ paths.ehviewer_download ? '编辑 EhViewer' : '设置 EhViewer' }}</button>
             </div>
-            <p v-if="paths.ehviewer_download" class="hint">扫描会直接同步工作库。{{ scanCleanup }}</p>
+            <p v-if="paths.ehviewer_download" class="hint">
+              快速扫描会直接同步工作库<template v-if="paths.kavita_library">，并核验 EhViewer 已登记的 CBZ</template>。{{ scanCleanup }}
+            </p>
           </section>
           <section aria-label="本地目录" class="border-t border-slate-200 pt-4">
             <div class="flex items-center justify-between gap-4">
               <div>
                 <h3 class="font-semibold">本地目录</h3>
                 <p class="hint">存放图片或 ZIP 的文件夹。支持多个目录，后台扫描完成后查看预览，确认才导入。</p>
+                <p v-if="paths.kavita_library && sources.length" class="hint">快速扫描会核验本来源已登记的 CBZ，直接更新入库状态。</p>
                 <p v-if="readySource" class="hint">仅保留最近完成的一次预览，切换工作库或退出后需重新扫描。</p>
               </div>
               <button :class="sources.length ? 'secondary' : 'primary'" @click="local = {}">
                 <UiIcon name="plus" />添加本地目录
               </button>
             </div>
+            <div v-if="sources.length" class="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <ListSort v-model="order" :fields="fields" />
+              <ListPager v-if="pages > 1" label="本地目录" :page="page" :pages="pages" :disabled="!!busy" @change="page = $event" />
+            </div>
             <div v-if="sources.length" class="mt-3 divide-y divide-slate-200 rounded-xl border border-slate-200">
-              <article v-for="s in sources" :key="s.id" class="flex flex-wrap items-center gap-2 px-3 py-3">
+              <article v-for="s in visible" :key="s.id" class="flex flex-wrap items-center gap-2 px-3 py-3">
                 <div class="min-w-0 flex-1 basis-48 wrap-anywhere">
                   <h4 class="font-medium">{{ s.name }} <span v-if="s.disabled" class="text-xs text-amber-800">已停用</span></h4>
                   <p class="hint select-text">{{ s.root }}</p>
@@ -193,7 +225,7 @@ function remove() {
                 </div>
                 <button v-if="readySource === s.id" class="primary" @click="emit('review')">查看预览</button>
                 <button :class="readySource === s.id ? 'secondary' : 'primary'" :disabled="s.disabled" @click="emit('preview', s.id)">
-                  <UiIcon name="scan" />{{ readySource === s.id ? '重新扫描' : '扫描预览' }}
+                  <UiIcon name="scan" />{{ readySource === s.id ? '重新快速扫描' : '快速扫描并预览' }}
                 </button>
                 <button class="secondary" @click="local = { source: s }">编辑</button>
                 <button class="text-slate-600 hover:bg-slate-100" @click="save({ ...s, disabled: !s.disabled })">{{ s.disabled ? '启用' : '停用' }}</button>

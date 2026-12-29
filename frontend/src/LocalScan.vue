@@ -3,11 +3,15 @@ import { computed, reactive, ref, shallowReactive, watch } from 'vue'
 import BatchTags from './BatchTags.vue'
 import type { BatchTagEdit } from './library'
 import { batchTagHeading } from './editor'
+import ListPager from './ListPager.vue'
+import ListSort from './ListSort.vue'
+import { orderedItems, useListPage, type ListOrder } from './listView'
 import LocalMetadata from './LocalMetadata.vue'
+import TaskMessage from './TaskMessage.vue'
 import { kinds, type LocalCandidate, type LocalChoice, type LocalPreview, type Metadata } from './local'
 
 const props = defineProps<{ preview: LocalPreview; busy: string; error: string }>()
-const emit = defineEmits<{ cancel: []; apply: [choices: LocalChoice[]] }>()
+const emit = defineEmits<{ cancel: []; apply: [choices: LocalChoice[]]; detail: [gid: string] }>()
 type Action = LocalChoice['action']
 const actions: Record<Action, string> = {
   import: '作为新书导入', ignore: '持续忽略', replace: '接受替换', reapply: '重用资料规则',
@@ -45,13 +49,39 @@ const results = computed(() => {
 })
 const changed = computed(() => results.value.filter(r => r.state === 'changed'))
 const ordinary = computed(() => results.value.filter(r => r.state === 'new' && !r.item.mixed && r.choice.action === 'import'))
-const page = ref(1)
-const pageSize = 25
-const pages = computed(() => Math.ceil(results.value.length / pageSize))
-const visible = computed(() => results.value.slice((page.value - 1) * pageSize, page.value * pageSize))
-const list = ref<HTMLElement>()
-watch(results, () => { page.value = 1 })
-watch([results, page], () => { if (list.value) list.value.scrollTop = 0 })
+const fields = [
+  { key: 'title', label: '标题' }, { key: 'state', label: '候选状态' }, { key: 'kind', label: '原件类型' },
+  { key: 'pages', label: '页数' }, { key: 'mixed', label: '混放状态' }, { key: 'path', label: '原件路径' },
+  { key: 'gid', label: 'GID' }, { key: 'matches', label: '匹配编号' }, { key: 'warnings', label: '警告' },
+  { key: 'category', label: '分类' }, { key: 'language', label: '语言' }, { key: 'folder', label: '建议分组' },
+  { key: 'series', label: '原始系列' }, { key: 'volume', label: '卷号' }, { key: 'number', label: '章节号' },
+  { key: 'url', label: '网址' }, { key: 'notes', label: '备注' }, { key: 'tags', label: '标签' },
+  { key: 'tagCount', label: '标签数' }, { key: 'action', label: '处理方式' },
+  { key: 'batch', label: '批量设置' }, { key: 'selected', label: '勾选状态' },
+]
+const order = ref<ListOrder>({ key: '', descending: false })
+const ordered = computed(() => orderedItems(results.value, order.value, (row, key) => {
+  const { item, choice } = row
+  switch (key) {
+    case 'state': return states[row.state]
+    case 'kind': return kinds[item.kind]
+    case 'pages': return item.pages || undefined
+    case 'mixed': case 'path': return item[key]
+    case 'gid': return choice.gid
+    case 'matches': return row.matches?.join('、')
+    case 'warnings': return item.warnings?.join('、')
+    case 'tags': return item.metadata.tags?.map(tag => tag.namespace + ':' + tag.name).join('、')
+    case 'tagCount': return item.metadata.tags?.length ?? 0
+    case 'action': return actions[choice.action]
+    case 'batch': return editable(choice.action) ? choice.batch?.map(describeBatch).join('、') : undefined
+    case 'selected': return row.selected
+    case 'volume': return row.volume_rank
+    case 'number': return row.number_rank
+    case 'title': case 'category': case 'language': case 'folder': case 'series':
+    case 'url': case 'notes': return item.metadata[key]
+  }
+}))
+const { page, pages, visible, list } = useListPage(ordered, order, results)
 
 function replace() {
   for (const row of changed.value) {
@@ -163,6 +193,7 @@ function submit() {
           <option value="">全部 {{ rows.length }}</option>
           <option v-for="[key, count] in counts" :key="key" :value="key">{{ states[key] }} {{ count }}</option>
         </select>
+        <ListSort v-model="order" :fields="fields" />
         <span>筛选出 {{ results.length }} 本</span>
         <button v-if="ordinary.length" class="secondary" title="勾选筛选范围内未混放、未设为忽略的新书"
                 @click="ordinary.forEach(row => row.selected = true)">勾选普通新书</button>
@@ -173,7 +204,9 @@ function submit() {
     </header>
     <fieldset ref="list" :disabled="!!busy" class="min-h-0 min-w-0 overflow-auto px-6">
       <ul v-if="preview.warnings?.length" class="my-3 max-h-28 overflow-auto rounded-lg bg-amber-50 p-3 text-xs leading-5 text-amber-900 wrap-anywhere">
-        <li v-for="(warning, i) in preview.warnings" :key="i">{{ warning }}</li>
+        <li v-for="(warning, i) in preview.warnings" :key="i">
+          <TaskMessage :message="warning" @detail="emit('detail', $event)" />
+        </li>
       </ul>
       <p v-if="!results.length" class="py-8 text-center text-slate-600">{{ rows.length ? '没有匹配的候选。' : '没有可处理的原件。' }}</p>
       <article v-for="row in visible" :key="row.item.path" class="flex items-start gap-3 border-b border-slate-200 py-3 last:border-b-0">
@@ -226,13 +259,9 @@ function submit() {
       <p v-for="book in cleanup" :key="book.gid" class="text-xs">{{ book.path }} · {{ book.gid }}</p>
     </div>
     <p v-if="conflict || error" role="alert" class="max-h-24 shrink-0 overflow-auto px-6 py-2 text-rose-800 wrap-anywhere">{{ conflict || error }}</p>
-    <footer class="flex shrink-0 items-center gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3">
+    <footer class="flex shrink-0 flex-wrap items-center justify-end gap-3 border-t border-slate-200 bg-slate-50 px-6 py-3">
       <span class="mr-auto text-xs text-slate-600" role="status">{{ busy || summary || '尚未勾选' }}</span>
-      <nav v-if="pages > 1" class="flex shrink-0 items-center gap-1 text-xs" aria-label="预览翻页">
-        <button :disabled="!!busy || page === 1" @click="page--">上一页</button>
-        {{ page }} / {{ pages }}
-        <button :disabled="!!busy || page === pages" @click="page++">下一页</button>
-      </nav>
+      <ListPager v-if="pages > 1" label="预览" :page="page" :pages="pages" :disabled="!!busy" @change="page = $event" />
       <button class="secondary shrink-0" :disabled="!!busy" @click="cancel">{{ confirming ? '返回选择' : '取消' }}</button>
       <button class="shrink-0" :class="confirming ? 'bg-rose-700 text-white' : 'primary'"
               :disabled="!!busy || !!conflict || !selected.length" @click="submit">

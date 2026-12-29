@@ -5,6 +5,7 @@ import { localPreviewResult, startLocalApply, type LocalChoice, type LocalPrevie
 import { useTasks } from './tasks'
 
 const props = defineProps<{ task: string }>()
+const emit = defineEmits<{ detail: [gid: string] }>()
 const { start, progress, running } = useTasks()!
 const dialog = ref<HTMLDialogElement>()
 const scan = ref<InstanceType<typeof LocalScan>>()
@@ -30,6 +31,13 @@ function open() {
   if (running.value || busy.value) return
   dialog.value?.showModal()
   if (!preview.value) void load()
+}
+
+function showDetail(gid: string) {
+  if (busy.value) return
+  // Keep the preview mounted so returning restores the pending choices.
+  dialog.value?.close()
+  emit('detail', gid)
 }
 
 function cancel() {
@@ -70,7 +78,7 @@ onBeforeUnmount(() => dialog.value?.close())
 <template>
   <dialog ref="dialog" role="dialog" aria-labelledby="local-heading" @cancel.prevent="scan ? scan.cancel() : cancel()"
           class="m-auto w-[calc(100vw-2rem)] max-w-5xl rounded-2xl bg-white text-sm text-slate-800 shadow-xl backdrop:bg-slate-950/30">
-    <LocalScan v-if="preview" ref="scan" :preview="preview" :busy="busy" :error="error" @cancel="cancel" @apply="apply" />
+    <LocalScan v-if="preview" ref="scan" :preview="preview" :busy="busy" :error="error" @cancel="cancel" @apply="apply" @detail="showDetail" />
     <div v-else class="space-y-3 p-6">
       <h2 id="local-heading" class="text-lg font-semibold">扫描预览</h2>
       <p v-if="busy" role="status">{{ busy }}</p>

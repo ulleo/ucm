@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
+import ListPager from './ListPager.vue'
+import ListSort from './ListSort.vue'
+import { orderedItems, useListPage, type ListOrder } from './listView'
 import { confirmSource, type SourceCandidate } from './taskApi'
 
 const props = defineProps<{ candidates: SourceCandidate[]; disabled: boolean }>()
@@ -9,6 +12,17 @@ const selected = ref<SourceCandidate>()
 const connected = ref(new Set<string>())
 const busy = ref(false)
 const error = ref('')
+const fields = [
+  { key: 'gid', label: 'GID' }, { key: 'source_path', label: '原件路径' },
+  { key: 'reason', label: '原因' }, { key: 'connected', label: '接回状态' },
+]
+const order = ref<ListOrder>({ key: '', descending: false })
+const ordered = computed(() => orderedItems(props.candidates, order.value, (source, key) => {
+  if (key === 'connected') return connected.value.has(source.gid)
+  if (key === 'source_path') return source.source_path
+  return key === 'reason' ? source.reason : source.gid
+}))
+const { page, pages, visible } = useListPage(ordered, order)
 
 function review(candidate: SourceCandidate) {
   selected.value = candidate
@@ -37,8 +51,12 @@ async function connect() {
 <template>
   <details open class="mt-1 text-amber-900">
     <summary class="cursor-pointer">发现 {{ candidates.length }} 本候选原件 · 已接回 {{ connected.size }} 本</summary>
+    <div class="flex flex-wrap items-center gap-2 py-1 text-slate-700">
+      <ListSort v-model="order" :fields="fields" label="候选原件" />
+      <ListPager v-if="pages > 1" :page="page" :pages="pages" label="候选原件" @change="page = $event" />
+    </div>
     <ul class="divide-y divide-amber-100 text-xs leading-5">
-      <li v-for="source in candidates" :key="source.gid" class="flex items-center gap-3 py-1">
+      <li v-for="source in visible" :key="source.gid" class="flex items-center gap-3 py-1">
         <div class="min-w-0 flex-1 wrap-anywhere">
           <p class="select-text text-slate-800">{{ source.gid }} · {{ source.source_path }}</p>
           <p>{{ source.reason }}</p>
