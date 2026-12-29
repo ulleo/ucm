@@ -10,11 +10,15 @@ import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ulleo.ucm.viewer.*
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
 import org.junit.After
@@ -35,6 +39,7 @@ class ShelfScreenTest {
         @Volatile var title = "细雨"
         @Volatile var partial = false
         @Volatile var offline = false
+        @Volatile var unavailable = false
         val requests = CopyOnWriteArrayList<String>()
         private fun book(id: String, chapter: String = "") =
             Member(id, "path-$id", chapter = chapter, status = "packed", readable = true)
@@ -44,6 +49,7 @@ class ShelfScreenTest {
         ) + List(extraBooks) { Card("book:t$it", "卷$it", listOf(book("t$it"))) }
         override suspend fun post(path: String, body: String): String {
             if (path == "detail") {
+                if (unavailable) throw ViewerFailure("gone", "不可读")
                 val id = JSONObject(body).getString("cardId")
                 requests.add(id)
                 val card = JSONObject(Json.encodeToString(books.single { it.cardId == id }))
@@ -66,7 +72,10 @@ class ShelfScreenTest {
         override suspend fun fetch(path: String, body: String): ViewerBytes = error("不请求图像")
     }
 
-    private fun onShelf(tv: Boolean, extraBooks: Int = 0, verify: (Desktop) -> Unit) {
+    private fun onShelf(
+        tv: Boolean, extraBooks: Int = 0, updateNotice: State<String?>? = null,
+        onSettings: () -> Unit = {}, verify: (Desktop) -> Unit,
+    ) {
         val context = test.targetContext
         val desktop = Desktop(kotlin.io.path.createTempDirectory(context.cacheDir.toPath()).toFile(), extraBooks)
         val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -78,7 +87,7 @@ class ShelfScreenTest {
             test.runOnMainSync {
                 activity.setContent {
                     CompositionLocalProvider(LocalContext provides sandbox) {
-                        ShelfScreen(desktop, tv, {}, null)
+                        ViewerTheme(tv) { ShelfScreen(desktop, tv, onSettings, updateNotice?.value) }
                     }
                 }
             }
@@ -92,7 +101,7 @@ class ShelfScreenTest {
     }
 
     private fun find(name: String, root: AccessibilityNodeInfo? = ui.rootInActiveWindow): AccessibilityNodeInfo? {
-        if (root == null) return null
+        if (root == null || !root.refresh()) return null
         if (root.text?.toString() == name || root.contentDescription?.toString() == name ||
             root.hintText?.toString() == name) return root
         return (0 until root.childCount).firstNotNullOfOrNull { find(name, root.getChild(it)) }
@@ -105,6 +114,12 @@ class ShelfScreenTest {
             SystemClock.sleep(50)
         }
         error("未显示 $name")
+    }
+
+    private fun awaitHidden(name: String) {
+        val deadline = SystemClock.uptimeMillis() + 5000
+        while (find(name) != null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
+        assertNull("仍显示 $name", find(name))
     }
 
     private fun input(command: String) {
@@ -206,11 +221,107 @@ class ShelfScreenTest {
             ui.waitForIdle(450, 3000)
             await("最近阅读")
             swipe(.69f, .42f, .12f, .41f)
-            val deadline = SystemClock.uptimeMillis() + 5000
-            while (find("最近阅读") != null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
-            assertNull(find("最近阅读"))
+            awaitHidden("最近阅读")
             await("打开分类")
         }
+    }
+
+    @Test fun phoneToolbarKeepsFullTouchTargetsAndCanClearAnEmptyGroup() = onShelf(false) {
+        fun target(name: String): Rect {
+            val node = generateSequence(await(name)) { it.parent }.first { it.isClickable }
+            val rect = Rect().also(node::getBoundsInScreen)
+            val minimum = (48 * test.targetContext.resources.displayMetrics.density).toInt()
+            assertTrue("$name $rect", rect.width() >= minimum && rect.height() >= minimum)
+            return rect
+        }
+        target("打开分类")
+        target("刷新")
+        target("三列漫画墙")
+        tap("打开分类")
+        ui.waitForIdle(450, 3000)
+        target("收藏A组")
+        target("设置")
+        val editor = generateSequence(await("搜索分组")) { it.parent }.first { it.isEditable }
+        val query = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "a") }
+        assertTrue(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, query))
+        await("清空搜索")
+        click("A组")
+        // Empty state appears behind the scrim before the close animation ends.
+        awaitHidden("设置")
+        await("这个分组还没有漫画")
+        ui.waitForIdle(450, 3000)
+        val clear = target("清除筛选")
+        input("tap ${clear.centerX()} ${clear.centerY()}")
+        await("最近更新")
+        await("未入库")
+        assertNull(find("清除筛选"))
+        assertNull(find("搜索分组"))
+        tap("打开分类")
+        ui.waitForIdle(450, 3000)
+        await("搜索分组")
+        assertNull(find("清空搜索"))
+        await("青山")
+    }
+
+    @Test fun phoneUpdateMarksSettingsWithoutMovingBooks() {
+        val notice = mutableStateOf<String?>(null)
+        val opened = AtomicBoolean()
+        val available = "可更新至预览版 1.2.3\n合成更新说明"
+        fun update(value: String?) {
+            test.runOnMainSync { notice.value = value }
+            ui.waitForIdle(350, 3000)
+        }
+        fun settingsState(): String? {
+            val row = generateSequence(await("设置")) { it.parent }.first { it.isClickable }
+            assertTrue(row.refresh())
+            return AccessibilityNodeInfoCompat.wrap(row).stateDescription?.toString()
+        }
+        onShelf(false, updateNotice = notice, onSettings = { opened.set(true) }) {
+            for (layout in listOf("三列漫画墙", "双列大图", "列表")) {
+                await(layout)
+                val before = Rect().also(await("细雨")::getBoundsInScreen)
+                update(available)
+                assertNull(find(available))
+                assertEquals(layout, before, Rect().also(await("细雨")::getBoundsInScreen))
+                if (layout != "列表") {
+                    update(null)
+                    tap(layout)
+                }
+            }
+            tap("打开分类")
+            ui.waitForIdle(450, 3000)
+            assertEquals("有新版本", settingsState())
+            assertNull(find(available))
+            click("设置")
+            awaitHidden("设置")
+            assertTrue(opened.get())
+            tap("打开分类")
+            ui.waitForIdle(450, 3000)
+            assertEquals("有新版本", settingsState())
+            update(null)
+            assertNull(settingsState())
+        }
+    }
+
+    @Test fun phoneDetailsRetryWithoutChangingShelfLayout() = onShelf(false) { desktop ->
+        tap("三列漫画墙")
+        tap("双列大图")
+        await("25 页")
+        desktop.unavailable = true
+        tap("春夏秋冬")
+        await("这张卡片已失效，请返回书架刷新")
+        desktop.unavailable = false
+        tap("刷新")
+        await("系列详情")
+        await("共 2 章")
+        await("开始阅读")
+        tap("返回")
+        await("列表")
+        tap("新雪")
+        await("单本详情")
+        await("作品资料")
+        tap("返回")
+        await("列表")
     }
 
     @Test fun onlyVisibleListRowsNeedDetailsAndAnOfflineRefreshUsesTheCache() {
