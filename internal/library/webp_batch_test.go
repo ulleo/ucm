@@ -261,7 +261,7 @@ func TestWebPRestoreRejectsConflictsAndRecoversExactBytes(t *testing.T) {
 }
 
 func TestWebPBatchFailuresPreserveCopiesAndStopOnSystemErrors(t *testing.T) {
-	failures := []string{"backup", "full", "commit", "receipt", "offline", "lostReceipt", "path", "payload"}
+	failures := []string{"backup", "full", "commit", "receipt", "offline", "lostReceipt", "path", "payload", "comicInfo"}
 	for name := range webPVolumeFailures {
 		failures = append(failures, name)
 	}
@@ -288,6 +288,7 @@ func TestWebPBatchFailuresPreserveCopiesAndStopOnSystemErrors(t *testing.T) {
 				"lostReceipt": "DELETE FROM config WHERE key=NEW.key",
 				"path":        "UPDATE manga SET packed_path='wrong.cbz' WHERE gid='ehv:2'",
 				"payload":     "UPDATE config SET value='wrong' WHERE key='desktop.archive_payload:ehv:2'",
+				"comicInfo":   "UPDATE manga SET notes='提交时改变了备注' WHERE gid='ehv:2'",
 			}[failure]; change != "" {
 				editPack(t, s, `CREATE TRIGGER redirect AFTER INSERT ON config WHEN NEW.key LIKE 'desktop.webp_backup:ehv:2:%'
  BEGIN `+change+`; END;`)

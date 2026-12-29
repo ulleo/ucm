@@ -1,6 +1,7 @@
 package library
 
 import (
+	"bytes"
 	"crypto/rand"
 	"database/sql"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/ulleo/ucm/internal/cbz"
 	"github.com/ulleo/ucm/internal/safepath"
 	"github.com/ulleo/ucm/internal/tasks"
 )
@@ -253,14 +255,20 @@ func (j *packJob) recordWebP(tx *sql.Tx, root string, expected int64) (int64, er
 
 func (j *packJob) checkWebPRegistration(tx *sql.Tx, root, localHash string) error {
 	gid := j.book.GID
-	var ok bool
-	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM manga JOIN config ON config.key=?2
-       WHERE manga.gid=?3 AND status='packed' AND packed_path=?4 AND `+rootQuery+`=?5 AND config.value=?6)`,
-		initialArchiveRoot, payloadKey+gid, gid, j.target.rel, root, j.digest).Scan(&ok)
+	book, err := cbz.Load(tx, gid)
 	if err != nil {
 		return err
 	}
-	if !ok {
+	currentRoot, err := archiveRoot(tx, gid)
+	if err != nil {
+		return err
+	}
+	digest, err := archivePayload(tx, gid)
+	if err != nil {
+		return err
+	}
+	if book.Status != "packed" || book.PackedPath != j.target.rel || !book.MatchesPath(j.target.rel) ||
+		!bytes.Equal(book.ComicInfo, j.book.ComicInfo) || currentRoot != root || digest != j.digest {
 		return errors.New("提交时 CBZ 的入库登记已变化")
 	}
 	if localHash != "" {
