@@ -117,6 +117,21 @@ func (v *Viewer) Restart() {
 	v.layouts = nil
 }
 
+// ResumeForLogin is called only for an authenticated, compatible session.
+// A failed restore can be retried after an external drive has mounted.
+func (v *Viewer) ResumeForLogin() {
+	s := v.books
+	s.resumeMu.Lock()
+	defer s.resumeMu.Unlock()
+	s.mu.RLock()
+	opened := s.path != "" || s.stopping
+	s.mu.RUnlock()
+	if !opened {
+		page, err := s.resume()
+		s.resumedForViewer = err == nil && page != nil
+	}
+}
+
 func (v *Viewer) Library() ViewerLibrary {
 	return v.scope().ViewerLibrary
 }

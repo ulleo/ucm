@@ -58,6 +58,9 @@ type Service struct {
 	stopWebP     atomic.Pointer[string]
 	settingsFile string
 	current      Paths
+	// The first desktop window and a remote session can race at login.
+	resumeMu         sync.Mutex
+	resumedForViewer bool // protected by resumeMu
 	// writer pins the working copy, including rollback and post-commit
 	// cleanup. When both locks are needed, always acquire writer first.
 	writer          sync.Mutex

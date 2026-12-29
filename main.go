@@ -53,12 +53,14 @@ func main() {
 		return application.Get().Browser.OpenURL(address)
 	}}
 	login := loginLaunch(os.Args)
-	tray := &desktopTray{}
+	tray := &desktopTray{pendingWindow: login}
 	// AppKit also treats hiding the last visible window as a reason to
 	// terminate. Decide whether to quit in the close hook instead.
 	mac := application.MacOptions{}
+	windowURL := "/"
 	if login {
 		mac.ActivationPolicy = application.ActivationPolicyAccessory
+		windowURL = "/?background"
 	}
 	ready := make(chan struct{})
 	app := application.New(application.Options{
@@ -110,7 +112,7 @@ func main() {
 		Title: "ucm",
 		Width: 1120, Height: 760,
 		MinWidth: 820, MinHeight: 520,
-		URL: "/", Hidden: login,
+		URL: windowURL, Hidden: login,
 	})
 	tray.app, tray.window, tray.viewer = app, mainWindow, viewer
 	tray.update()
