@@ -1,0 +1,314 @@
+package library
+
+import (
+	"cmp"
+	"crypto/rand"
+	"encoding/json"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type viewerMember struct {
+	BookID   string `json:"bookId"`
+	PathID   string `json:"pathId"`
+	Title    string `json:"title"`
+	Chapter  string `json:"chapter"`
+	Special  bool   `json:"special"`
+	Status   string `json:"status"`
+	Readable bool   `json:"readable"`
+	Reason   string `json:"reason"`
+	*viewerMetadata
+}
+
+type viewerCard struct {
+	CardID   string         `json:"cardId"`
+	SeriesID string         `json:"seriesId"`
+	Title    string         `json:"title"`
+	Cover    string         `json:"cover"`
+	GroupIDs []string       `json:"groupIds"`
+	Members  []viewerMember `json:"members"`
+}
+
+type viewerGroup struct {
+	ID   string `json:"groupId"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+}
+
+type viewerCatalog struct {
+	Scan       int64           `json:"scan"`
+	Removed    []viewerRemoval `json:"removed"`
+	Library    ViewerLibrary   `json:"library"`
+	Version    string          `json:"version"`
+	SnapshotID string          `json:"snapshotId"`
+	Cursor     string          `json:"cursor"`
+	Unchanged  bool            `json:"unchanged"`
+	Groups     []viewerGroup   `json:"groups"`
+	Cards      []viewerCard    `json:"cards"`
+}
+
+type shelfBook struct {
+	viewerMember
+	row                         int64
+	folder, subtitle, recovered string
+	membership                  []seriesEntry
+	rel                         string
+}
+
+type shelfData struct {
+	hasTags  bool
+	books    []shelfBook
+	fallback map[int]seriesEntry
+	claims   map[string]int
+}
+
+// Read all rows in one committed transaction. Folding, sorting and encoding
+// happen only after the transaction and the desktop's read lock are released.
+func (scope viewerScope) readShelf(db sqliteReader) (shelfData, error) {
+	shelf := shelfData{claims: map[string]int{}}
+	var created, series, folder, subtitle bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('manga') WHERE lower(name)='created_at'),
+  (SELECT count(*) FROM sqlite_schema WHERE lower(name) IN ('series','manga_series'))=2,
+  (SELECT count(*) FROM sqlite_schema WHERE lower(name) IN ('tags','tag_definitions'))=2,
+  EXISTS(SELECT 1 FROM pragma_table_info('manga') WHERE lower(name)='target_folder'),
+  EXISTS(SELECT 1 FROM pragma_table_info('manga') WHERE lower(name)='sub_title')`).Scan(&created, &series, &shelf.hasTags, &folder, &subtitle); err != nil {
+		return shelf, err
+	}
+	var links map[string][]seriesEntry
+	var authors map[string]treeTags
+	var err error
+	if series {
+		links, shelf.fallback, err = readTreeSeries(db)
+		if err != nil {
+			return shelf, err
+		}
+	}
+	if shelf.hasTags {
+		authors, err = readTreeTags(db)
+		if err != nil {
+			return shelf, err
+		}
+	}
+	registration := "''"
+	var args []any
+	if scope.root != "" {
+		registration = "CASE WHEN coalesce(packed_path,'')<>'' AND " + strings.ReplaceAll(rootQuery, "manga.gid", "m.gid") + "=?2 THEN packed_path ELSE '' END"
+		args = []any{initialArchiveRoot, scope.root}
+	}
+	placement, sub, chapter := "''", "''", specialColumn(db)+",''"
+	if folder {
+		placement = "coalesce(target_folder,'')"
+	}
+	if subtitle {
+		sub = "coalesce(sub_title,'')"
+		chapter = chapterColumns(db)
+	}
+	order, _ := ListOrder{}.orderBy(created)
+	rows, err := db.Query(`SELECT rowid,gid,coalesce(nullif(final_title,''),nullif(title,''),gid),
+  status,`+placement+","+sub+","+chapter+","+registration+`
+  FROM manga m ORDER BY `+order, args...)
+	if err != nil {
+		return shelf, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var book shelfBook
+		if err := rows.Scan(&book.row, &book.BookID, &book.Title, &book.Status, &book.folder, &book.subtitle, &book.Special, &book.recovered, &book.rel); err != nil {
+			return shelf, err
+		}
+		if book.rel != "" {
+			shelf.claims[targetKey(book.rel)]++
+		}
+		book.membership = links[book.BookID]
+		if book.Status == "pending" {
+			book.folder = "_unknown"
+		} else if book.folder == "" {
+			book.folder = authorFolder(authors[book.BookID].authors)
+		}
+		shelf.books = append(shelf.books, book)
+	}
+	return shelf, rows.Err()
+}
+
+func groupFor(folder string, pending bool) viewerGroup {
+	switch {
+	case pending:
+		return viewerGroup{"pending", "待整理", "pending"}
+	case folder == "_unknown":
+		return viewerGroup{"unknown", "未分组", "unknown"}
+	case folder == "多作者":
+		return viewerGroup{"multiple", folder, "multiple"}
+	default:
+		return viewerGroup{"folder:" + viewerDigest([]byte(folder)), folder, "folder"}
+	}
+}
+
+func (s shelfData) fold(scope viewerScope) *viewerCatalog {
+	result := &viewerCatalog{Library: scope.ViewerLibrary, Cards: []viewerCard{}, Groups: []viewerGroup{groupFor("", true)}}
+	groups := map[string]bool{}
+	series := map[int]int{}
+	type link struct {
+		book  *shelfBook
+		entry seriesEntry
+	}
+	byCard := map[int][]link{}
+	for i := range s.books {
+		b := &s.books[i]
+		b.setReadingStatus(scope)
+		if b.rel != "" && s.claims[targetKey(b.rel)] > 1 {
+			b.Readable = false
+			b.Reason = "入库登记冲突，请在电脑检查书库。"
+			b.PathID = ""
+		}
+		if b.Status != "pending" {
+			groups[b.folder] = true
+		}
+		if len(b.membership) == 0 {
+			result.Cards = append(result.Cards, viewerCard{CardID: "book:" + b.BookID, Title: b.Title, GroupIDs: []string{groupFor(b.folder, b.Status == "pending").ID}, Members: []viewerMember{b.viewerMember}, Cover: b.BookID})
+			continue
+		}
+		slices.SortFunc(b.membership, func(a, b seriesEntry) int { return cmp.Or(strings.Compare(a.name, b.name), cmp.Compare(a.id, b.id)) })
+		for _, entry := range b.membership {
+			if b.folder != "_unknown" {
+				delete(s.fallback, entry.id)
+			}
+			index, ok := series[entry.id]
+			if !ok {
+				index = len(result.Cards)
+				series[entry.id] = index
+				id := strconv.Itoa(entry.id)
+				result.Cards = append(result.Cards, viewerCard{CardID: "series:" + id, SeriesID: id, Title: entry.name})
+			}
+			byCard[index] = append(byCard[index], link{b, entry})
+		}
+	}
+	for _, entry := range s.fallback {
+		groups[entry.folder] = true
+	}
+	for _, name := range []string{"_unknown", "多作者"} {
+		if groups[name] {
+			result.Groups = append(result.Groups, groupFor(name, false))
+			delete(groups, name)
+		}
+	}
+	start := len(result.Groups)
+	for name := range groups {
+		result.Groups = append(result.Groups, groupFor(name, false))
+	}
+	slices.SortFunc(result.Groups[start:], func(a, b viewerGroup) int { return strings.Compare(a.Name, b.Name) })
+	for i, links := range byCard {
+		card := &result.Cards[i]
+		slices.SortFunc(links, func(a, b link) int { return cmp.Compare(a.entry.rank, b.entry.rank) })
+		var keys []chapterKey
+		var books []readingChapter
+		members := map[string]viewerMember{}
+		for _, l := range links {
+			b := l.book
+			m := b.viewerMember
+			if l.entry.chapter != nil {
+				m.Chapter = *l.entry.chapter
+			}
+			members[b.BookID] = m
+			gid := groupFor(b.folder, b.Status == "pending").ID
+			if !slices.Contains(card.GroupIDs, gid) {
+				card.GroupIDs = append(card.GroupIDs, gid)
+			}
+			keys = append(keys, memberChapterKey(card.Title, m.Chapter, m.Special, m.Title, b.subtitle, b.recovered))
+			books = append(books, readingChapter{ReadingMember: ReadingMember{b.BookID, b.Title}, row: b.row, folder: b.folder})
+		}
+		for j, rank := range chapterRanks(keys) {
+			books[j].rank = rank
+		}
+		for _, m := range orderChapters(books) {
+			card.Members = append(card.Members, members[m.GID])
+		}
+		card.Cover = card.Members[0].BookID
+	}
+	return result
+}
+
+type viewerSnapshot struct {
+	catalog *viewerCatalog
+	device  string
+	expires time.Time
+	bytes   int
+}
+
+const catalogBatch = 256
+
+func (s viewerSnapshot) batch(start int) *viewerCatalog {
+	result := *s.catalog
+	end := min(start+catalogBatch, len(result.Cards))
+	if start > 0 {
+		result.Removed = []viewerRemoval{}
+		result.Groups = []viewerGroup{}
+	}
+	if end < len(result.Cards) {
+		result.Cursor = result.SnapshotID + "." + strconv.Itoa(end)
+	}
+	result.Cards = result.Cards[start:end]
+	return &result
+}
+
+func (v *Viewer) catalog(scope viewerScope, req viewerRequest) (*viewerCatalog, *viewerError) {
+	if req.Cursor != "" {
+		id, offset, _ := strings.Cut(req.Cursor, ".")
+		start, err := strconv.Atoi(offset)
+		if err != nil || start <= 0 || start%catalogBatch != 0 {
+			return nil, expiredViewer
+		}
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		for _, s := range v.snapshots {
+			c := s.catalog
+			if c.SnapshotID == id && s.device == req.device && c.Library == scope.ViewerLibrary && time.Now().Before(s.expires) && start < len(c.Cards) {
+				return s.batch(start), nil
+			}
+		}
+		return nil, expiredViewer
+	}
+	shelf, err := readSnapshot(v.books, scope.readShelf)
+	if err != nil {
+		return nil, retryViewer
+	}
+	if err := v.rememberPaths(scope, shelf); err != nil {
+		return nil, retryViewer
+	}
+	result := shelf.fold(scope)
+	v.mu.Lock()
+	result.Scan, result.Removed = v.cleanups(scope, req.Scan)
+	v.mu.Unlock()
+	encoded, _ := json.Marshal([]any{result.Groups, result.Cards})
+	result.Version = viewerDigest(encoded)
+	if result.Version == req.Version {
+		result.Unchanged = true
+		result.Groups = []viewerGroup{}
+		result.Cards = []viewerCard{}
+		return result, nil
+	}
+	result.SnapshotID = rand.Text()
+	snap := viewerSnapshot{result, req.device, time.Now().Add(2 * time.Minute), len(encoded)}
+	if len(result.Cards) > catalogBatch {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		if scope != v.current {
+			return nil, changedLibrary
+		}
+		const capacity = 64 << 20
+		if snap.bytes > capacity {
+			return nil, retryViewer
+		}
+		keep := []viewerSnapshot{snap}
+		used := snap.bytes
+		for _, old := range v.snapshots {
+			if len(keep) < 8 && used+old.bytes <= capacity && time.Now().Before(old.expires) {
+				keep = append(keep, old)
+				used += old.bytes
+			}
+		}
+		v.snapshots = keep
+	}
+	return snap.batch(0), nil
+}

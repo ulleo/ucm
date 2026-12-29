@@ -115,6 +115,9 @@ func (s *Service) saveProfile(path string, p Paths) error {
 	}
 	s.savedSources = len(s.sources)
 	s.savedDownloads = len(s.downloads)
+	if v := s.viewer.Load(); v != nil {
+		v.protect(p)
+	}
 	return nil
 }
 

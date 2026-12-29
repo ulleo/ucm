@@ -393,6 +393,13 @@ func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err erro
 			return nil, err
 		}
 	}
+	// Keep the old edition unavailable from the first rename through
+	// commit, final checks and any rollback. Other books can still be read.
+	if p.viewer != nil {
+		replacing := &p.viewer.replacing
+		replacing.Store(&gid)
+		defer replacing.Store(nil)
+	}
 	err = pub.publish()
 	if err == nil {
 		err = db.commitArchive(tx, j, lib.Root())

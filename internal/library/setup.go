@@ -10,6 +10,7 @@ import (
 type Paths struct {
 	// Set only on the writer's copy. Profiles and Settings expose the selected paths.
 	protected    *sourceSnapshot
+	viewer       *Viewer
 	Translations string  `json:"translations" yaml:"translations"`
 	CookieFile   string  `json:"-" yaml:"cookie"`
 	Network      Network `json:"-" yaml:"exhentai"`
@@ -145,7 +146,11 @@ func (s *Service) activate(p Paths, previous *Paths, expected os.FileInfo) (*Pag
 	}
 	// Only saving the active working copy supplies an expected identity.
 	if expected != nil && p.Kavita != "" && p.Kavita != s.current.Kavita {
-		return s.saveLibrarySwitch(p)
+		page, err := s.saveLibrarySwitch(p)
+		if err == nil {
+			s.viewerGeneration++
+		}
+		return page, err
 	}
 	page, err := readPage(p.Database, 1)
 	if err != nil {
@@ -172,6 +177,12 @@ func (s *Service) activate(p Paths, previous *Paths, expected os.FileInfo) (*Pag
 		if s.onLibrarySwitch != nil {
 			s.onLibrarySwitch()
 		}
+	}
+	if expected == nil || s.current.Kavita != p.Kavita {
+		s.viewerGeneration++
+	}
+	if v := s.viewer.Load(); v != nil {
+		v.protect(p)
 	}
 	s.identity = file
 	page.Writable = true

@@ -170,7 +170,11 @@ func (snapshot sourceSnapshot) check(outputs ...string) ([]string, error) {
 }
 
 func (s *Service) outputs(p Paths) []string {
-	return []string{p.Database, p.Database + ".backup", s.settingsFile, p.Kavita}
+	outputs := []string{p.Database, p.Database + ".backup", s.settingsFile, p.Kavita}
+	if v := s.viewer.Load(); v != nil {
+		outputs = append(outputs, v.dir)
+	}
+	return outputs
 }
 
 func (s *Service) checkKnownSources(p Paths) error {

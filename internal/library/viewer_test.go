@@ -1,0 +1,632 @@
+package library_test
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"image"
+	"image/color"
+	"image/gif"
+	"image/jpeg"
+	"image/png"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ulleo/ucm/internal/library"
+	"github.com/ulleo/ucm/internal/pagecodec"
+)
+
+func viewerAt(t *testing.T, s *library.Service, dir string) *library.Viewer {
+	t.Helper()
+	v, err := library.NewViewer(s, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestViewerLibraryFollowsSuccessfulSwitchOnly(t *testing.T) {
+	s, p := packSetup(t)
+	if err := os.MkdirAll(p.Kavita, 0700); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	v := viewerAt(t, s, dir)
+	first := v.Library()
+	if first.Epoch == "" || first.WorkspaceID == "" || first.TargetID == "" || first.ReadOnly {
+		t.Fatal(first)
+	}
+	if _, err := s.Configure(library.Setup{Mode: "save"}); err == nil || v.Library() != first {
+		t.Fatal("切换失败不应丢失原库")
+	}
+	other := p
+	other.Kavita = t.TempDir()
+	for _, paths := range []library.Paths{other, p} {
+		if _, err := s.Configure(library.Setup{Mode: "save", Paths: paths}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	last := v.Library()
+	if first.Epoch == last.Epoch || first.WorkspaceID != last.WorkspaceID || first.TargetID != last.TargetID {
+		t.Fatal("切回时仅访问代次更新", last)
+	}
+	restarted := viewerAt(t, s, dir).Library()
+	if restarted.Epoch == last.Epoch || restarted.WorkspaceID != last.WorkspaceID || restarted.TargetID != last.TargetID {
+		t.Fatal("重启后库身份应稳定", restarted)
+	}
+}
+
+func TestViewerExportProtectsSources(t *testing.T) {
+	s, p := packSetup(t)
+	if _, err := library.NewViewer(s, filepath.Join(p.Download, "state")); err == nil {
+		t.Fatal("设置写入来源")
+	}
+	v := viewerAt(t, s, t.TempDir())
+	dir := t.TempDir()
+	path := filepath.Join(dir, "reader.apk")
+	if err := v.ExportAPK(path, []byte("apk")); err != nil {
+		t.Fatal(err)
+	}
+	if err := v.ExportAPK(path, []byte("changed")); err == nil || string(readBytes(t, path)) != "apk" {
+		t.Fatal("不能覆盖已有文件")
+	}
+	link := filepath.Join(dir, "source")
+	if err := os.Symlink(p.Download, link); err != nil {
+		t.Skip(err)
+	}
+	if err := v.ExportAPK(filepath.Join(link, "viewer.apk"), []byte("apk")); err == nil {
+		t.Fatal("越界导出")
+	}
+}
+
+type viewerMember struct {
+	BookID, PathID, Title, Chapter, Status, Reason, Group, Cover string
+	Readable, Special                                            bool
+	Tags, Authors, Series                                        []string
+}
+type viewerCard struct {
+	CardID, SeriesID, Title, Cover string
+	GroupIDs                       []string
+	Members                        []viewerMember
+}
+
+type viewerReply struct {
+	Scan    int64
+	Removed []struct {
+		PathID string
+		Scan   int64
+	}
+	Session, PackageVersion, Operation string
+	Total, Page, Part                  int
+	Strip                              bool
+	Members                            []viewerMember
+	Pages                              []struct{ Width, Height, Parts int }
+	Library                            library.ViewerLibrary
+	Code, Version, Cursor, SnapshotID  string
+	Unchanged                          bool
+	Groups                             []struct{ GroupID, Name, Kind string }
+	Cards                              []viewerCard
+	Card                               viewerCard
+}
+
+type body map[string]any
+
+func viewerCall(t testing.TB, v *library.Viewer, device, route string, fields body) *httptest.ResponseRecorder {
+	t.Helper()
+	data, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequestWithContext(library.WithViewerDevice(t.Context(), device), "POST", "/v1/"+route, bytes.NewReader(data))
+	w := httptest.NewRecorder()
+	v.ServeHTTP(w, req)
+	return w
+}
+
+func ask(t *testing.T, v *library.Viewer, route string, fields body, want string) viewerReply {
+	t.Helper()
+	w := viewerCall(t, v, "phone", route, fields)
+	var got viewerReply
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got.Code != want || want == "" && w.Code != 200 || want != "" && w.Code < 400 || strings.Contains(w.Body.String(), "private-marker") {
+		t.Fatalf("%s 应返回 %q，实际 %d %.300s %v", route, want, w.Code, w.Body.String(), err)
+	}
+	return got
+}
+
+func TestViewerReadOnlyCatalogUsesCompleteSeries(t *testing.T) {
+	s := openBrowsingSample(t, `
+ ALTER TABLE manga ADD COLUMN created_at DATETIME;
+ INSERT INTO manga(gid,title,target_folder,status,created_at,updated_at,notes,token,packed_path) VALUES
+ ('ehv:1','春','A','packed','2026-01-01',CURRENT_TIMESTAMP,'private-marker','private-marker','A/private-marker.cbz'),
+ ('ehv:2','雨','A','organized','2026-02-01',CURRENT_TIMESTAMP,NULL,NULL,NULL),
+ ('ehv:3','夏','B','error','2026-03-01',CURRENT_TIMESTAMP,NULL,NULL,NULL),
+ ('ehv:4','前言','A','pending','2026-03-01',CURRENT_TIMESTAMP,NULL,NULL,NULL);
+ INSERT INTO series VALUES (42,'四季','A'),(43,'四季','B');
+ INSERT INTO manga_series VALUES ('ehv:1',42,'1',1),('ehv:3',42,'2-3',2),('ehv:3',43,'1',1),('ehv:4',42,NULL,3);`)
+	v := viewerAt(t, s, t.TempDir())
+	got := ask(t, v, "catalog", body{}, "")
+	if !got.Library.ReadOnly || got.Library.TargetID != "" || len(got.Groups) != 3 || got.Groups[0].Name != "待整理" || got.Groups[1].Name != "A" || len(got.Cards) != 3 || got.Cards[2].Title != "雨" {
+		t.Fatal(got)
+	}
+	seasons := got.Cards[0]
+	if seasons.SeriesID != "42" || got.Cards[1].SeriesID != "43" || len(seasons.Members) != 3 || len(seasons.GroupIDs) != 3 || seasons.Members[0].Title != "前言" || seasons.Members[2].Chapter != "2-3" || seasons.Cover == "" {
+		t.Fatal(seasons)
+	}
+	for _, m := range seasons.Members {
+		if m.Readable || m.Reason == "" || m.PathID != "" {
+			t.Fatalf("只读时不提供登记或正文 %+v", m)
+		}
+	}
+}
+
+func TestViewerPaginationPinsCommittedIndex(t *testing.T) {
+	s, _ := packSetup(t)
+	editPack(t, s, `WITH RECURSIVE seq(n) AS(VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<300)
+ INSERT INTO manga(gid,title,source_path,status,created_at,updated_at)
+ SELECT 'local:'||n,'雨'||n,'','pending','2020-01-01',CURRENT_TIMESTAMP FROM seq`)
+	v := viewerAt(t, s, t.TempDir())
+	first := ask(t, v, "catalog", body{}, "")
+	if first.Cursor == "" || first.SnapshotID == "" || first.Version == "" {
+		t.Fatal("应先给首批与游标")
+	}
+	same := ask(t, v, "catalog", body{"version": first.Version}, "")
+	if !same.Unchanged || len(same.Cards) != 0 {
+		t.Fatal("已缓存的完整书目可复用")
+	}
+	editPack(t, s, "UPDATE manga SET title='改名' WHERE gid='local:300'")
+	next := body{"epoch": first.Library.Epoch, "cursor": first.Cursor}
+	if w := viewerCall(t, v, "tv", "catalog", next); w.Code != 410 {
+		t.Fatal("其他设备复用了游标", w.Code)
+	}
+	cards := first.Cards
+	for cursor := first.Cursor; cursor != ""; {
+		next["cursor"] = cursor
+		page := ask(t, v, "catalog", next, "")
+		if page.SnapshotID != first.SnapshotID || page.Version != first.Version || len(page.Cards) == 0 {
+			t.Fatal("混用目录")
+		}
+		cards = append(cards, page.Cards...)
+		cursor = page.Cursor
+	}
+	if len(cards) != 301 || cards[300].Title != "雨300" {
+		t.Fatal("旧快照漏卡或混入新数据")
+	}
+	changed := ask(t, v, "catalog", body{"version": first.Version}, "")
+	if changed.Version == first.Version || changed.Unchanged {
+		t.Fatal("应生成新书目版本")
+	}
+	v.Restart()
+	ask(t, v, "catalog", next, "changed")
+}
+
+func viewerBooks(t *testing.T, pages ...string) (*library.Service, string) {
+	t.Helper()
+	s, p := packSetup(t)
+	legacyPacking(t, s)
+	dir := t.TempDir()
+	for i, data := range append(pages, "attachment") {
+		name := strconv.Itoa(i+1) + ".png"
+		if i == len(pages) {
+			name = "notes.txt"
+		}
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	editPack(t, s, "UPDATE manga SET source_path=?,notes='private-marker',token='private-marker'", dir)
+	pack, err := s.Pack("ehv:42")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s, filepath.Join(p.Kavita, pack.Path)
+}
+
+func TestViewerDetailRevalidatesPackAndProgressPath(t *testing.T) {
+	s, path := viewerBooks(t, coverPNG(t, 11, 12))
+	v := viewerAt(t, s, t.TempDir())
+	got := ask(t, v, "catalog", body{}, "")
+	card := got.Cards[0]
+	m := card.Members[0]
+	if !m.Readable || m.PathID == "" {
+		t.Fatal("缺少登记标识", m)
+	}
+	req := body{"epoch": got.Library.Epoch, "cardId": card.CardID}
+	d := ask(t, v, "detail", req, "")
+	if !d.Card.Members[0].Readable || d.Card.Members[0].Group != "Artist" || d.Card.Members[0].PathID != m.PathID {
+		t.Fatal("详情应验证当前包", d)
+	}
+	req["version"] = d.Version
+	if !ask(t, v, "detail", req, "").Unchanged {
+		t.Fatal("详情版本不稳定")
+	}
+	if err := os.Rename(path, path+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	missing := ask(t, v, "detail", req, "").Card.Members[0]
+	if missing.Readable || missing.Reason == "" || missing.PathID != m.PathID {
+		t.Fatal("缺包不能清掉历史", missing)
+	}
+	if err := os.Rename(path+".bak", path); err != nil {
+		t.Fatal(err)
+	}
+	editPack(t, s, "UPDATE manga SET final_title='新标题',status='organized'")
+	stale := ask(t, v, "detail", req, "").Card.Members[0]
+	if stale.Title != "新标题" || stale.Readable || stale.Status != "organized" || stale.PathID != m.PathID {
+		t.Fatal("详情仍是旧版", stale)
+	}
+	editPack(t, s, "DELETE FROM manga")
+	ask(t, v, "detail", req, "gone")
+}
+
+func TestViewerCoverIsStaticAndVersionedWithoutOpeningBook(t *testing.T) {
+	s, _ := viewerBooks(t, coverPNG(t, 19, 21))
+	editPack(t, s, "UPDATE manga SET status='organized'")
+	v := viewerAt(t, s, t.TempDir())
+	got := ask(t, v, "catalog", body{}, "")
+	request := body{"epoch": got.Library.Epoch, "cover": got.Cards[0].Cover}
+	first := viewerCall(t, v, "phone", "cover", request)
+	image, err := jpeg.DecodeConfig(first.Body)
+	if err != nil || image.Width != 19 || image.Height != 21 || first.Header().Get("X-Version") == "" {
+		t.Fatal("待重打仍可看静态缩略图", first.Code, err)
+	}
+	request["version"] = first.Header().Get("X-Version")
+	if w := viewerCall(t, v, "phone", "cover", request); w.Code != 304 || w.Body.Len() != 0 {
+		t.Fatal(w.Code)
+	}
+	request["cover"] = "../private-marker"
+	ask(t, v, "cover", request, "gone")
+}
+
+func openViewer(t *testing.T, v *library.Viewer) (viewerReply, body) {
+	t.Helper()
+	got := ask(t, v, "catalog", body{}, "")
+	card := got.Cards[0]
+	m := card.Members[0]
+	req := body{"epoch": got.Library.Epoch, "bookId": m.BookID, "seriesId": card.SeriesID, "pathId": m.PathID}
+	return ask(t, v, "open", req, ""), req
+}
+
+func TestViewerSessionBindsDeviceOperationAndCurrentPack(t *testing.T) {
+	valid := coverPNG(t, 20, 29)
+	s, path := viewerBooks(t, "坏图", valid)
+	v := viewerAt(t, s, t.TempDir())
+	open, req := openViewer(t, v)
+	if open.Total != 2 || open.Session == "" || open.PackageVersion == "" || len(open.Pages) != 2 || open.Pages[0].Height != 0 || open.Pages[1].Height != 29 {
+		t.Fatal("坏页保留编号，排除附件", open)
+	}
+	page := body{"epoch": req["epoch"], "session": open.Session, "packageVersion": open.PackageVersion, "operation": "1", "page": 1}
+	ask(t, v, "page", page, "bad_page")
+	page["page"] = 2
+	if got := viewerCall(t, v, "tv", "page", page); got.Code != 410 {
+		t.Fatal("设备越权", got.Code)
+	}
+	w := viewerCall(t, v, "phone", "page", page)
+	if w.Code != 200 || w.Body.String() != valid || w.Header().Get("X-Operation") != "1" || w.Header().Get("X-Version") != open.PackageVersion || w.Header().Get("X-Image-Id") == "" {
+		t.Fatal(w.Code, w.Header())
+	}
+	page["operation"] = "2"
+	if got := ask(t, v, "check", page, ""); got.Operation != "2" || got.Page != 2 || got.PackageVersion != open.PackageVersion {
+		t.Fatal(got)
+	}
+	if err := os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, readBytes(t, path+".old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []string{"check", "page"} {
+		ask(t, v, route, page, "updated")
+	}
+	req["packageVersion"] = open.PackageVersion
+	next := ask(t, v, "open", req, "")
+	if next.PackageVersion == open.PackageVersion {
+		t.Fatal("替换实体仍沿用原包版本")
+	}
+	page["session"] = next.Session
+	page["packageVersion"] = next.PackageVersion
+	editPack(t, s, "UPDATE manga SET status='organized'")
+	ask(t, v, "check", page, "unavailable")
+	page["prefetch"] = true
+	ask(t, v, "page", page, "unavailable")
+	ask(t, v, "open", req, "unavailable")
+	ask(t, v, "close", body{"epoch": req["epoch"], "session": next.Session}, "")
+	ask(t, v, "check", page, "expired")
+}
+
+func TestViewerLayoutImagesAndSegments(t *testing.T) {
+	palette := color.Palette{color.Black, color.White}
+	frame := image.NewPaletted(image.Rect(0, 0, 8, 20), palette)
+	other := image.NewPaletted(frame.Rect, palette)
+	other.SetColorIndex(0, 0, 1)
+	var anim bytes.Buffer
+	if err := gif.EncodeAll(&anim, &gif.GIF{Image: []*image.Paletted{frame, other}, Delay: []int{8, 11}, LoopCount: 2}); err != nil {
+		t.Fatal(err)
+	}
+	webp, err := pagecodec.Convert(anim.Bytes())
+	if err != nil || webp.Extension != ".webp" {
+		t.Fatal("合成动态 WebP", err)
+	}
+	long := image.NewGray(image.Rect(0, 0, 41, 9001))
+	for y := range 9001 {
+		long.SetGray(y%41, y, color.Gray{255})
+	}
+	var strip bytes.Buffer
+	if err := png.Encode(&strip, long); err != nil {
+		t.Fatal(err)
+	}
+	regular := coverPNG(t, 8, 19)
+	pages := []string{anim.String(), string(webp.Data), strip.String(), coverPNG(t, 8, 20), coverPNG(t, 8, 20), regular, regular, regular, regular, "无法确认"}
+	for _, want := range []bool{false, true} {
+		if want {
+			pages[5] = coverPNG(t, 8, 20)
+		}
+		s, _ := viewerBooks(t, pages...)
+		v := viewerAt(t, s, t.TempDir())
+		open, req := openViewer(t, v)
+		if open.Strip != want || open.Total != 10 || open.Pages[0].Height != 20 || open.Pages[1].Height != 20 {
+			t.Fatal("条漫判定应严格过半，动图按画布", open)
+		}
+		page := body{"epoch": req["epoch"], "session": open.Session, "packageVersion": open.PackageVersion, "operation": "turn"}
+		for i, mime := range []string{"image/gif", "image/webp"} {
+			page["page"] = i + 1
+			w := viewerCall(t, v, "phone", "page", page)
+			if w.Body.String() != pages[i] || w.Header().Get("Content-Type") != mime {
+				t.Fatal("未保留动画原图", i, w.Code, w.Header())
+			}
+		}
+		page["page"] = 3
+		parts := open.Pages[2].Parts
+		if parts < 2 {
+			t.Fatal("未分段", open.Pages[2])
+		}
+		imageID := ""
+		for part := range parts {
+			page["part"] = part
+			w := viewerCall(t, v, "phone", "page", page)
+			piece, err := png.Decode(w.Body)
+			first, last := 9001*part/parts, 9001*(part+1)/parts
+			if err != nil || piece.Bounds().Dy() != last-first || piece.Bounds().Dx() != 41 {
+				t.Fatal("分段错位", part, err)
+			}
+			if id := w.Header().Get("X-Image-Id"); id == "" || part > 0 && id != imageID {
+				t.Fatal("各段应共用图像版本")
+			} else {
+				imageID = id
+			}
+			for y := first; y < last; y++ {
+				if r, _, _, _ := piece.At(y%41, y-first).RGBA(); r != 65535 {
+					t.Fatal("跨段斜线缺行", y)
+				}
+			}
+		}
+		page["part"] = parts
+		ask(t, v, "check", page, "invalid")
+	}
+}
+
+func TestViewerReuseRequiresVerifiedRegistration(t *testing.T) {
+	s, path := viewerBooks(t, coverPNG(t, 20, 30))
+	v := viewerAt(t, s, t.TempDir())
+	_, req := openViewer(t, v)
+	original := v.Library()
+	next := s.Settings()
+	next.Kavita = t.TempDir()
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: next}); err != nil {
+		t.Fatal(err)
+	}
+	if v.Library().TargetID == original.TargetID {
+		t.Fatal("新书库用了旧身份")
+	}
+	bindings := v.Bindings()
+	if len(bindings) != 1 || v.Reuse(bindings[0].ID) == nil {
+		t.Fatal("未验证搬迁", bindings)
+	}
+	newPath := filepath.Join(next.Kavita, "Artist", "Book.cbz")
+	if err := os.MkdirAll(filepath.Dir(newPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newPath, readBytes(t, path), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := targetScan(t, s); got.RestoredPacked != 1 {
+		t.Fatal(got)
+	}
+	_, other := openViewer(t, v)
+	if other["pathId"] == req["pathId"] {
+		t.Fatal("副本默认不应沿用记录")
+	}
+	if err := v.Reuse(bindings[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	_, moved := openViewer(t, v)
+	if v.Library().TargetID != original.TargetID || moved["pathId"] != req["pathId"] || moved["epoch"] == req["epoch"] {
+		t.Fatal("搬迁后未沿用路径标识")
+	}
+	next.Kavita = filepath.Dir(filepath.Dir(path))
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: next}); err != nil {
+		t.Fatal(err)
+	}
+	if v.Library().TargetID == original.TargetID {
+		t.Fatal("两个位置仍同时沿用记录")
+	}
+}
+
+func TestViewerHistoryCleanupRequiresCompleteCommittedTargetScan(t *testing.T) {
+	s, path := viewerBooks(t, coverPNG(t, 10, 11))
+	dir := t.TempDir()
+	v := viewerAt(t, s, dir)
+	first, req := openViewer(t, v)
+	if err := os.Rename(path, path+".outside"); err != nil {
+		t.Fatal(err)
+	}
+	gap := filepath.Join(s.Settings().Kavita, "unverified")
+	if err := os.Symlink(t.TempDir(), gap); err != nil {
+		t.Skip(err)
+	}
+	if result := targetScan(t, s); result.Unverified == 0 {
+		t.Fatal("应存在未核验分支")
+	}
+	partial := ask(t, v, "catalog", body{"scan": first.Scan}, "")
+	if len(partial.Removed) != 0 {
+		t.Fatal("扫描有缺口不能清理历史")
+	}
+	if err := os.Remove(gap); err != nil {
+		t.Fatal(err)
+	}
+	if result := targetScan(t, s); result.Missing != 1 {
+		t.Fatal(result)
+	}
+	later := viewerAt(t, s, dir)
+	complete := ask(t, later, "catalog", body{"scan": first.Scan}, "")
+	if len(complete.Removed) != 1 || complete.Removed[0].PathID != req["pathId"] || complete.Removed[0].Scan <= first.Scan || complete.Scan < complete.Removed[0].Scan {
+		t.Fatal("重连应能补取已提交的路径清理信息", complete)
+	}
+	if next := ask(t, later, "catalog", body{"scan": complete.Scan, "version": complete.Version}, ""); !next.Unchanged || len(next.Removed) != 0 {
+		t.Fatal(next)
+	}
+}
+
+func TestViewerPackingRejectsSpeculativeWork(t *testing.T) {
+	s, _ := viewerBooks(t, coverPNG(t, 10, 11))
+	v := viewerAt(t, s, t.TempDir())
+	open, req := openViewer(t, v)
+	id, err := s.StartPackAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := body{"epoch": req["epoch"], "session": open.Session, "packageVersion": open.PackageVersion, "operation": "prefetch", "page": 1, "prefetch": true}
+	w := viewerCall(t, v, "phone", "page", page)
+	result := awaitPack(t, s, id)
+	if w.Code != 503 || !strings.Contains(w.Body.String(), `"code":"busy"`) || result.Failed != 0 {
+		t.Fatal(w.Code, result)
+	}
+	page["prefetch"] = false
+	ask(t, v, "check", page, "")
+}
+
+func TestViewerRollbackPausesReplacementAndRechecks(t *testing.T) {
+	s, _ := viewerBooks(t, coverPNG(t, 15, 16))
+	v := viewerAt(t, s, t.TempDir())
+	open, req := openViewer(t, v)
+	page := body{"epoch": req["epoch"], "session": open.Session, "packageVersion": open.PackageVersion, "operation": "turn", "page": 1}
+	checked := make(chan bool, 1)
+	_, err := packWith(t, s, library.PackStorage{Commit: func(*sql.Tx) error {
+		go func() {
+			_, _, available := v.DesktopState()
+			response := viewerCall(t, v, "phone", "check", page)
+			checked <- !available && response.Code == 503 && strings.Contains(response.Body.String(), "busy")
+		}()
+		select {
+		case ok := <-checked:
+			if !ok {
+				t.Error("替换期间未暂停该书")
+			}
+		case <-time.After(time.Second):
+			t.Error("读取或设置状态阻塞在写事务")
+		}
+		return errors.New("模拟提交失败")
+	}})
+	if err == nil {
+		t.Fatal("未触发回滚")
+	}
+	ask(t, v, "check", page, "")
+}
+
+func TestViewerRejectsConflictingRegistrationAliasesAndWrongXML(t *testing.T) {
+	s, path := viewerBooks(t, coverPNG(t, 10, 11))
+	v := viewerAt(t, s, t.TempDir())
+	open, req := openViewer(t, v)
+	page := body{"epoch": req["epoch"], "session": open.Session, "packageVersion": open.PackageVersion, "operation": "turn", "page": 1}
+	editPack(t, s, `INSERT INTO manga(gid,title,source_path,packed_path,status,created_at,updated_at)
+ VALUES('ehv:2','其他','','artist\BOOK.CBZ','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`)
+	ask(t, v, "check", page, "unavailable")
+	ask(t, v, "open", req, "unavailable")
+	editPack(t, s, `DELETE FROM manga WHERE gid='ehv:2'`)
+	if err := os.Rename(path, path+".bak"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".bak", path); err == nil {
+		ask(t, v, "open", req, "unavailable")
+		ask(t, v, "page", page, "unavailable")
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeLegacy(t, path, oldEntry{"ComicInfo.xml", priorXML, 0}, oldEntry{"1.png", coverPNG(t, 9, 10), 0})
+	ask(t, v, "open", req, "unavailable")
+}
+
+// Benchmark the public content handler separately from TLS, network and
+// Android rendering. No real database, images or user configuration involved.
+func BenchmarkViewerCatalog(b *testing.B) {
+	for _, size := range []int{2048, 10000} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			root := b.TempDir()
+			s := library.NewDesktop(nil, filepath.Join(root, "desktop.yaml"))
+			p := library.Paths{Database: filepath.Join(root, "work.db"), Kavita: b.TempDir()}
+			if _, err := s.Configure(library.Setup{Mode: "create", Paths: p}); err != nil {
+				b.Fatal(err)
+			}
+			if err := library.Write(s, func(tx *sql.Tx, _ library.Paths) error {
+				_, err := tx.Exec(`WITH RECURSIVE seq(n) AS(VALUES(1) UNION ALL SELECT n+1 FROM seq WHERE n<?)
+     INSERT INTO manga(gid,title,source_path,target_folder,packed_path,status,created_at,updated_at)
+     SELECT 'ehv:'||n,'漫画'||n,'','作者'||(n%128),'作者'||(n%128)||'/漫画'||n||'.cbz','packed',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM seq;`, size)
+				if err != nil {
+					return err
+				}
+				_, err = tx.Exec(`INSERT INTO series(id,name,created_at)
+      SELECT rowid,'系列'||rowid,CURRENT_TIMESTAMP FROM manga WHERE rowid%10=0;
+      INSERT INTO manga_series(manga_gid,series_id,chapter,sort_order)
+      SELECT gid,rowid-rowid%10,(rowid%10)+1,rowid%10 FROM manga WHERE rowid>=10 AND rowid%10<4`)
+				return err
+			}); err != nil {
+				b.Fatal(err)
+			}
+			v, err := library.NewViewer(s, b.TempDir())
+			if err != nil {
+				b.Fatal(err)
+			}
+			first := viewerCall(b, v, "phone", "catalog", body{})
+			var catalog viewerReply
+			if err := json.Unmarshal(first.Body.Bytes(), &catalog); err != nil || first.Code != 200 || catalog.Version == "" || catalog.Cursor == "" {
+				b.Fatal(err, first.Code)
+			}
+			for _, test := range []struct{ name, version string }{{"first", ""}, {"cached", catalog.Version}} {
+				b.Run(test.name, func(b *testing.B) {
+					b.ReportAllocs()
+					for b.Loop() {
+						w := viewerCall(b, v, "phone", "catalog", body{"version": test.version})
+						if w.Code != 200 {
+							b.Fatal(w.Code)
+						}
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestViewerBasicReadOnlyCopy(t *testing.T) {
+	path := database(t, schema+`; INSERT INTO manga(gid,title,status,updated_at) VALUES ('ehv:9','雨','packed',CURRENT_TIMESTAMP)`)
+	s := library.New(func() (string, error) { return path, nil })
+	v := viewerAt(t, s, t.TempDir())
+	ask(t, v, "catalog", body{}, "no_library")
+	if _, err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	got := ask(t, v, "catalog", body{}, "")
+	if len(got.Cards) != 1 || got.Cards[0].Title != "雨" || !got.Library.ReadOnly {
+		t.Fatal(got)
+	}
+	detail := ask(t, v, "detail", body{"epoch": got.Library.Epoch, "cardId": got.Cards[0].CardID}, "")
+	if len(detail.Card.Members) != 1 || detail.Card.Members[0].Readable {
+		t.Fatal(detail)
+	}
+	ask(t, v, "open", body{"epoch": got.Library.Epoch, "pathId": "fake", "bookId": "ehv:9"}, "unavailable")
+}
