@@ -33,6 +33,7 @@ interface SeriesMember {
   is_special: boolean
   sp: string
   sort_order: number
+  chapter_order: number
 }
 
 export interface Series extends SeriesSummary {
@@ -64,6 +65,7 @@ interface DetectedMember {
   title: string
   chapter: string
   is_special?: boolean
+  chapter_order?: number
 }
 
 export interface SeriesPreview {

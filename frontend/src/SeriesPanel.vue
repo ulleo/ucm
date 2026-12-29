@@ -3,6 +3,9 @@ import { computed, ref, watch } from 'vue'
 import { useLibraryViews } from './editor'
 import type { TreeNode } from './library'
 import { getSeries, type Series } from './series'
+import ListPager from './ListPager.vue'
+import ListSort from './ListSort.vue'
+import { orderedItems, useListPage, type ListOrder } from './listView'
 import MangaCover from './MangaCover.vue'
 import SeriesDialog, { type SeriesAction } from './SeriesDialog.vue'
 import { states } from './status'
@@ -35,23 +38,18 @@ if (writable) watch(() => props.node, load, { immediate: true })
 
 type Member = Series['members'][number]
 
-function chapterStart(book: Member) {
-  if (book.is_special) return book.sp ? Number(book.sp.slice(2)) : Infinity
-  return book.chapter ? Number(book.chapter.split('-', 1)[0]) || 0 : -1
-}
-
 function memberRow(book: Member, status?: TreeNode['status']) {
   return {
-    gid: book.gid, title: book.title, special: book.is_special, status,
+    gid: book.gid, title: book.title, special: book.is_special, status, chapter: book.chapter_order,
     label: book.is_special ? (book.sp || '特典') : book.chapter ? 'Ch.' + book.chapter : '未编号',
   }
 }
 
-const members = computed(() => {
+const members = computed<ReturnType<typeof memberRow>[]>(() => {
   const children = props.node.children ?? []
   if (!series.value) {
     return children.flatMap(book => book.gid ? [{
-      gid: book.gid, title: book.name, label: '', special: book.is_special, status: book.status,
+      gid: book.gid, title: book.name, label: '', special: !!book.is_special, status: book.status, chapter: book.chapter_order ?? 0,
     }] : [])
   }
   const byGid = new Map(series.value.members.map(book => [book.gid, book]))
@@ -71,14 +69,28 @@ const members = computed(() => {
     for (const book of branch?.children ?? []) if (book.gid) rank.set(book.gid, rank.size)
   }
   return series.value.members.map(book => ({
-    ...memberRow(book, statuses.get(book.gid)), start: chapterStart(book), rank: rank.get(book.gid) ?? rank.size,
-  })).sort((a, b) => Number(a.special) - Number(b.special) || a.start - b.start || a.rank - b.rank)
+    ...memberRow(book, statuses.get(book.gid)), rank: rank.get(book.gid) ?? rank.size,
+  })).sort((a, b) => a.chapter - b.chapter || a.rank - b.rank)
 })
 const packed = computed(() => members.value.filter(book => book.status === 'packed').length)
 const cover = computed(() => {
   if (writable) return series.value && members.value[0]
   return props.node.cover_gid ? { gid: props.node.cover_gid } : members.value[0]
 })
+
+const fields = [
+  { key: 'chapter', label: '章节' },
+  { key: 'title', label: writable ? '漫画标题' : '系列成员' },
+  { key: 'status', label: '状态' }, { key: 'gid', label: 'GID' },
+]
+const order = ref<ListOrder>({ key: '', descending: false })
+const statusOrder = Object.keys(states)
+const ordered = computed(() => orderedItems(members.value, order.value, (book, key) => {
+  if (key === 'chapter') return book.chapter
+  if (key === 'status') return book.status ? statusOrder.indexOf(book.status) : undefined
+  return key === 'gid' ? book.gid : book.title
+}))
+const { page, pages, visible, list } = useListPage(ordered, order)
 </script>
 
 <template>
@@ -117,17 +129,22 @@ const cover = computed(() => {
         <p v-if="readerError" role="alert" class="mt-1 text-xs text-rose-800">{{ readerError }}</p>
       </div>
     </header>
+    <div v-if="members.length && (series || !writable)"
+         class="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-slate-200 px-3 py-1.5">
+      <ListSort v-model="order" :fields="fields" label="系列成员" />
+      <ListPager v-if="pages > 1" :page="page" :pages="pages" label="系列成员" @change="page = $event" />
+    </div>
     <p v-if="error" role="alert" class="p-4 text-rose-800">{{ error }} <button class="secondary" @click="load">重试</button></p>
     <p v-else-if="writable && !series" role="status" class="p-4 text-slate-600">正在读取系列…</p>
     <p v-else-if="!members.length" class="m-auto p-4 text-slate-500">{{ cover ? '本目录下没有系列成员' : '暂无成员' }}</p>
-    <div v-else class="min-h-0 overflow-auto scroll-pt-9" :class="{ managing, readonly: !writable }">
+    <div v-else ref="list" class="min-h-0 overflow-auto scroll-pt-9" :class="{ managing, readonly: !writable }">
       <div class="columns sticky top-0 z-10 border-b border-slate-200 bg-slate-50 py-2 text-xs font-medium text-slate-600">
         <span v-if="writable">章节</span><span>{{ writable ? '漫画标题' : '系列成员' }}</span>
         <span class="text-center">状态</span>
         <span v-if="managing" class="text-center">操作</span>
       </div>
       <ul>
-        <li v-for="item in members" :key="item.gid" class="flex items-center border-b border-slate-100 last:border-0">
+        <li v-for="item in visible" :key="item.gid" class="flex items-center border-b border-slate-100 last:border-0">
           <button class="columns group min-w-0 flex-1 text-left hover:bg-teal-50 focus-visible:-outline-offset-2"
                   :aria-description="[item.label, item.status && states[item.status]?.label, item.gid].filter(Boolean).join(' · ')"
                   :title="item.title + ' · ' + item.gid" :aria-label="'查看 ' + item.title" @click="emit('select', item.gid)">

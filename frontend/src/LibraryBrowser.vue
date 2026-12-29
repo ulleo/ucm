@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, shallowRef, watch } from 'vue'
 import { recordView } from './bridge'
-import { searchByTag, searchManga, searchSource, type Page, type Tag, type TagKey } from './library'
+import { searchByTag, searchManga, searchSorted, searchSource, type Page, type Tag, type TagKey } from './library'
+import type { ListOrder } from './listView'
 import { localSources, type LocalSource } from './local'
 import { provideLibraryViews, tagHeading, tagLabel } from './editor'
 import { states } from './status'
@@ -12,7 +13,7 @@ import MangaList from './MangaList.vue'
 import UiIcon from './UiIcon.vue'
 
 defineEmits<{ sources: [] }>()
-const props = defineProps<{ initial: Page; noTarget?: boolean; canAddSource?: boolean }>()
+const props = defineProps<{ initial: Page; noTarget?: boolean; disableWebp?: boolean; canAddSource?: boolean }>()
 const page = ref(props.initial)
 const status = ref<keyof typeof states | ''>('')
 const appliedStatus = ref(status.value)
@@ -28,7 +29,8 @@ const source = ref('')
 const appliedSource = ref('')
 const title = ref('')
 const appliedTitle = ref('')
-const listKey = computed(() => JSON.stringify([page.value.page, appliedSource.value, appliedStatus.value, appliedTitle.value]))
+const appliedOrder = shallowRef<ListOrder>({ key: '', descending: false })
+const listKey = computed(() => JSON.stringify([page.value.page, appliedSource.value, appliedStatus.value, appliedTitle.value, appliedOrder.value]))
 const list = ref<InstanceType<typeof MangaList>>()
 let listPosition = 0
 const tagFilter = ref<{ key: TagKey; label: string }>()
@@ -46,10 +48,11 @@ const counters = {
 const searchHint = '完整 GID、原标题、日文标题、整理后标题，或作者、社团、Cosplayer 等标签的原名或译名'
 let request = 0
 
-let query = { number: page.value.page, keyword: '', keepDetail: true }
-const views = provideLibraryViews(!!props.initial.writable, () => search(query.number, query.keyword, query.keepDetail), () => !props.noTarget)
+let query = { number: page.value.page, keyword: '', keepDetail: true, order: appliedOrder.value }
+const views = provideLibraryViews(!!props.initial.writable, () => search(query.number, query.keyword, query.keepDetail),
+  () => !props.noTarget, () => !props.disableWebp)
 
-defineExpose({ refresh: views.refresh, refreshSources, draftCount: views.draftCount })
+defineExpose({ refresh: views.refresh, refreshSources, draftCount: views.draftCount, showDetail })
 
 onMounted(async () => {
   if (!props.initial.writable && !props.initial.total) return
@@ -83,23 +86,28 @@ watch(treeFilters, (_, __, onCleanup) => {
   onCleanup(() => window.clearTimeout(timer))
 }, { deep: true })
 
-async function search(requestedPage = 1, keyword = title.value, keepDetail = false) {
+function loadPage(number: number, keyword: string, order: ListOrder) {
+  const tag = tagFilter.value?.key
+  if (order.key) return searchSorted(number, keyword, status.value, source.value, tag, order)
+  if (source.value) return searchSource(number, keyword, status.value, source.value, tag)
+  if (tag) return searchByTag(number, tag, status.value)
+  return searchManga(number, keyword, status.value)
+}
+
+async function search(requestedPage = 1, keyword = title.value, keepDetail = false, order = query.order) {
   // A removed source can leave the previous page visible until a refresh succeeds.
   const number = source.value === appliedSource.value ? requestedPage : 1
-  query = { number, keyword, keepDetail }
+  query = { number, keyword, keepDetail, order }
   const current = ++request
   busy.value = true
   error.value = ''
   try {
-    const result = source.value
-      ? await searchSource(number, keyword, status.value, source.value, tagFilter.value?.key)
-      : tagFilter.value
-        ? await searchByTag(number, tagFilter.value.key, status.value)
-        : await searchManga(number, keyword, status.value)
+    const result = await loadPage(number, keyword, order)
     if (current !== request) return
-    if (!keepDetail) selected.value = ''
-    query = { number: result.page, keyword, keepDetail: true }
+    if (!query.keepDetail) selected.value = ''
+    query = { number: result.page, keyword, keepDetail: true, order }
     page.value = result
+    appliedOrder.value = order
     appliedStatus.value = status.value
     appliedSource.value = source.value
     appliedTitle.value = keyword
@@ -110,7 +118,7 @@ async function search(requestedPage = 1, keyword = title.value, keepDetail = fal
       status.value = appliedStatus.value
       source.value = availableSource(appliedSource.value)
       if (!keyword && !title.value) title.value = appliedTitle.value
-      query = { number: page.value.page, keyword: appliedTitle.value, keepDetail: true }
+      query = { number: page.value.page, keyword: appliedTitle.value, keepDetail: true, order: appliedOrder.value }
     }
     error.value = cause instanceof Error ? cause.message : '无法搜索，请重试。'
   } finally {
@@ -141,6 +149,13 @@ function clearFilters() {
   if (tagFilter.value) return filterByTag()
   title.value = source.value = ''
   filter('total')
+}
+
+function showDetail(gid: string) {
+  tree.value = false
+  selected.value = gid
+  // A list search started before this jump should not close the new detail.
+  query.keepDetail = true
 }
 
 function showTree(gid = '') {
@@ -206,9 +221,10 @@ function showTree(gid = '') {
       <span class="max-h-16 flex-1 overflow-auto wrap-anywhere">{{ error }}</span>
       <button v-if="changingTag" class="secondary shrink-0" @click="search()">重试</button>
     </div>
-    <p v-if="!tree && changingTag && busy" class="m-auto text-sm text-slate-600" role="status">正在搜索…</p>
-    <div v-if="!tree && !changingTag" class="flex min-h-0 flex-1 gap-3">
-      <MangaList ref="list" :key="listKey" :data="page" :busy="busy" :selected="selected"
+    <div v-if="!tree" class="flex min-h-0 flex-1 gap-3">
+      <p v-if="changingTag && busy" class="m-auto text-sm text-slate-600" role="status">正在搜索…</p>
+      <MangaList v-if="!changingTag" ref="list" :key="listKey" :data="page" :busy="busy" :selected="selected"
+                 :order="appliedOrder" @sort="search(1, appliedTitle, true, $event)"
                  :filtered="!!(tagFilter || appliedStatus || appliedTitle || appliedSource)"
                  :can-add="views.canWrite.value && canAddSource" @sources="$emit('sources')" @change-page="search($event, appliedTitle)" @select="selected = $event" />
       <MangaDetail v-if="selected" :key="selected" :gid="selected" class="w-[clamp(350px,42%,640px)]" locate

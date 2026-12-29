@@ -7,7 +7,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/text/collate"
+	"golang.org/x/text/language"
+	"modernc.org/sqlite"
 )
 
 var (
@@ -26,6 +31,57 @@ type Stats struct {
 type listFilter struct {
 	keyword, status, source string
 	tag                     *TagKey
+	order                   ListOrder
+}
+
+type ListOrder struct {
+	Key        string `json:"key"`
+	Descending bool   `json:"descending"`
+}
+
+// Like the in-memory lists, compare Chinese text and embedded numbers before
+// paginating. Collators keep scratch space, so concurrent reads need their own.
+func init() {
+	pool := sync.Pool{New: func() any {
+		return collate.New(language.SimplifiedChinese, collate.Numeric, collate.Loose)
+	}}
+	sqlite.MustRegisterCollationUtf8("ucm_list", func(a, b string) int {
+		c := pool.Get().(*collate.Collator)
+		result := c.CompareString(a, b)
+		pool.Put(c)
+		return result
+	})
+}
+
+func (o ListOrder) orderBy(hasCreatedAt bool) (string, error) {
+	var field string
+	switch o.Key {
+	case "", "created_at":
+		field = "updated_at"
+		if hasCreatedAt {
+			field = "created_at"
+		}
+		if o.Key == "" {
+			return field + " DESC, rowid", nil
+		}
+		field = "nullif(" + field + ",'')"
+	case "title":
+		field = "coalesce(nullif(final_title,''),nullif(title,''),gid) COLLATE ucm_list"
+	case "status":
+		field = "CASE status WHEN 'pending' THEN 1 WHEN 'organized' THEN 2 WHEN 'packed' THEN 3 WHEN 'error' THEN 4 END"
+	case "category":
+		field = "nullif(category,'') COLLATE ucm_list"
+	case "language":
+		field = "nullif(language,'') COLLATE ucm_list"
+	case "gid":
+		field = "gid COLLATE ucm_list"
+	default:
+		return "", errors.New("不支持的漫画排序字段。")
+	}
+	if o.Descending {
+		field += " DESC"
+	}
+	return field + " NULLS LAST, rowid", nil
 }
 
 func (s *Service) Search(number int, keyword, status string) (*Page, error) {
@@ -40,6 +96,10 @@ func (s *Service) SearchByTag(number int, key TagKey, status string) (*Page, err
 // named source. Renaming a source need not rewrite any books.
 func (s *Service) SearchSource(number int, keyword, status, source string, tag *TagKey) (*Page, error) {
 	return s.search(number, listFilter{keyword: keyword, status: status, source: source, tag: tag})
+}
+
+func (s *Service) SearchSorted(number int, keyword, status, source string, tag *TagKey, order ListOrder) (*Page, error) {
+	return s.search(number, listFilter{keyword: keyword, status: status, source: source, tag: tag, order: order})
 }
 
 func (s *Service) search(number int, filter listFilter) (*Page, error) {
@@ -167,6 +227,10 @@ func queryPage(db sqliteReader, path string, number int, filter listFilter) (*Pa
 	if err != nil {
 		return nil, unsupported
 	}
+	order, err := filter.order.orderBy(hasCreatedAt)
+	if err != nil {
+		return nil, err
+	}
 	where, args, err := filter.where(db, japanese, tags)
 	if err != nil {
 		return nil, err
@@ -189,9 +253,9 @@ func queryPage(db sqliteReader, path string, number int, filter listFilter) (*Pa
 		return nil, unsupported
 	}
 	page.Page = min(number, max(1, (page.Total+page.PageSize-1)/page.PageSize))
-	createdAt, order := "''", "updated_at DESC, rowid"
+	createdAt := "''"
 	if hasCreatedAt {
-		createdAt, order = "coalesce(created_at,'')", "created_at DESC, rowid"
+		createdAt = "coalesce(created_at,'')"
 	}
 	if filter.tag == nil {
 		// Put the exact GID first only for a text query.
