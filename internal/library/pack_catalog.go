@@ -51,6 +51,16 @@ func (db *packSession) commitArchive(tx *sql.Tx, job *packJob, root string) erro
 		return err
 	}
 	job.originalPayload = previous
+	expected := int64(2)
+	var localHash string
+	if job.replacementCheck != nil {
+		var writes int64
+		localHash, writes, err = job.preserveWebPOrigin(tx)
+		if err != nil {
+			return err
+		}
+		expected += writes
+	}
 	update, err := tx.Exec("UPDATE manga SET packed_path=?,status='packed',updated_at=strftime('%Y-%m-%d %H:%M:%f000','now') WHERE gid=?", rel, book.GID)
 	if err != nil {
 		return err
@@ -61,7 +71,6 @@ func (db *packSession) commitArchive(tx *sql.Tx, job *packJob, root string) erro
 	if err := savePayload(tx, book.GID, job.digest); err != nil {
 		return err
 	}
-	expected := int64(2)
 	if job.target.info == nil {
 		// Exclusive publication proved this path was vacant before the new file.
 		cleared, err := clearReview(tx, job.target.dest)
@@ -77,7 +86,7 @@ func (db *packSession) commitArchive(tx *sql.Tx, job *packJob, root string) erro
 		expected++
 	}
 	if job.replacementCheck != nil {
-		writes, err := job.recordWebP(tx, root, db.changes+expected)
+		writes, err := job.recordWebP(tx, root, localHash, db.changes+expected)
 		if err != nil {
 			return err
 		}

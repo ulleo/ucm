@@ -261,7 +261,7 @@ func TestWebPRestoreRejectsConflictsAndRecoversExactBytes(t *testing.T) {
 }
 
 func TestWebPBatchFailuresPreserveCopiesAndStopOnSystemErrors(t *testing.T) {
-	failures := []string{"backup", "full", "commit", "receipt", "offline", "lostReceipt", "path", "payload", "comicInfo"}
+	failures := []string{"backup", "full", "commit", "receipt", "offline", "lostReceipt", "path", "payload", "comicInfo", "sourcePath"}
 	for name := range webPVolumeFailures {
 		failures = append(failures, name)
 	}
@@ -288,6 +288,7 @@ func TestWebPBatchFailuresPreserveCopiesAndStopOnSystemErrors(t *testing.T) {
 				"lostReceipt": "DELETE FROM config WHERE key=NEW.key",
 				"path":        "UPDATE manga SET packed_path='wrong.cbz' WHERE gid='ehv:2'",
 				"payload":     "UPDATE config SET value='wrong' WHERE key='desktop.archive_payload:ehv:2'",
+				"sourcePath":  "UPDATE manga SET source_path='' WHERE gid='ehv:2'",
 				"comicInfo":   "UPDATE manga SET notes='提交时改变了备注' WHERE gid='ehv:2'",
 			}[failure]; change != "" {
 				editPack(t, s, `CREATE TRIGGER redirect AFTER INSERT ON config WHEN NEW.key LIKE 'desktop.webp_backup:ehv:2:%'
@@ -737,10 +738,27 @@ func TestWebPConversionKeepsArchiveOnlyLocalBookReconnectable(t *testing.T) {
 		return scan
 	}
 	check()
-	id, _ := webPInventory(t, s)
-	out := runScan(t, s, "webp_convert", func() (string, error) {
-		return s.StartWebPConversion(id, []string{gid}, t.TempDir())
-	})
+	// A legacy trigger can replace the missing fingerprint write with an
+	// unrelated one, leaving SQLite's total number of changes unchanged.
+	path := filepath.Join(s.Settings().Kavita, packed.Path)
+	before := readBytes(t, path)
+	editPack(t, s, `CREATE TRIGGER ignore_origin BEFORE INSERT ON config WHEN NEW.key LIKE 'desktop.local_book:%'
+ BEGIN INSERT INTO config(key,value,updated_at) VALUES('sample','v',CURRENT_TIMESTAMP);
+ SELECT RAISE(IGNORE); END;`)
+	convert := func() tasks.Progress {
+		t.Helper()
+		id, _ := webPInventory(t, s)
+		return runScan(t, s, "webp_convert", func() (string, error) {
+			return s.StartWebPConversion(id, []string{gid}, t.TempDir())
+		})
+	}
+	out := convert()
+	if r := out.Result; r == nil || r.Failed != 1 || !r.WebP.Stopped || !bytes.Equal(readBytes(t, path), before) {
+		t.Fatal(out, r)
+	}
+	check()
+	editPack(t, s, "DROP TRIGGER ignore_origin")
+	out = convert()
 	if out.Result == nil || out.Result.Success != 1 {
 		t.Fatal(out, out.Result)
 	}
@@ -754,4 +772,64 @@ func TestWebPConversionKeepsArchiveOnlyLocalBookReconnectable(t *testing.T) {
 	if book, err := s.Detail(gid); err != nil || book.Status != "packed" || book.SourcePath != filepath.Join(src.Root, "春") {
 		t.Fatal(book, err)
 	}
+}
+
+func TestWebPReplacementRollsBackChangedLocalFingerprint(t *testing.T) {
+	s, src := newLocalSource(t)
+	legacyPacking(t, s)
+	localPage(t, src.Root, "春", coverPNG(t, 8, 9))
+	gid := groupedLocalBook(t, s, src, "春")
+	packed, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.Settings().Kavita, packed.Path)
+	original := readBytes(t, path)
+	const change = `CREATE TRIGGER change_hash AFTER UPDATE OF packed_path ON manga
+ BEGIN UPDATE config SET value=json_set(value,'$.hash','wrong') WHERE key='desktop.local_book:'||NEW.gid; END;`
+	check := func(want []byte) {
+		t.Helper()
+		if !bytes.Equal(readBytes(t, path), want) {
+			t.Fatal("提交失败后正式包已变化")
+		}
+		if got := targetScan(t, s); got.Verified != 1 || got.Review != 0 || got.RestoredPacked != 0 {
+			t.Fatal(got)
+		}
+		if scan := localPreview(t, s, src); len(scan.Items) != 1 || scan.Items[0].GID != gid || scan.Items[0].State != "same" {
+			t.Fatal("原件被误判为换版", scan.Items)
+		}
+	}
+	id, _ := webPInventory(t, s)
+	editPack(t, s, change)
+	out := runScan(t, s, "webp_convert", func() (string, error) {
+		return s.StartWebPConversion(id, []string{gid}, "")
+	})
+	if r := out.Result; r == nil || r.Failed != 1 || !r.WebP.Stopped || len(r.Errors) != 1 || !strings.Contains(r.Errors[0], "原件指纹") {
+		t.Fatal(out, r)
+	}
+	check(original)
+
+	editPack(t, s, "DROP TRIGGER change_hash")
+	dir := filepath.Join(src.Root, "春")
+	if err := os.Rename(dir, dir+"离线"); err != nil {
+		t.Fatal(err)
+	}
+	id, _ = webPInventory(t, s)
+	out = runScan(t, s, "webp_convert", func() (string, error) {
+		return s.StartWebPConversion(id, []string{gid}, t.TempDir())
+	})
+	if out.Result == nil || out.Result.Success != 1 {
+		t.Fatal(out, out.Result)
+	}
+	backup := filepath.Join(out.Result.WebP.BackupDir, packed.Path+".bak")
+	converted := readBytes(t, path)
+	if err := os.Rename(dir+"离线", dir); err != nil {
+		t.Fatal(err)
+	}
+	editPack(t, s, change)
+	out = runScan(t, s, "webp_restore", func() (string, error) { return s.StartWebPRestore(backup) })
+	if out.Status != "failed" || !strings.Contains(out.Message, "原件指纹") || !bytes.Equal(readBytes(t, backup), original) {
+		t.Fatal(out)
+	}
+	check(converted)
 }

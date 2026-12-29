@@ -96,7 +96,7 @@ func (l *webPLibrary) restore(path string, r *tasks.Result) (err error) {
 	if staged != sum {
 		return errors.New("还原期间备份已变化。")
 	}
-	j.digest = contents.Payload
+	j.digest, j.source = contents.Payload, contents.Source
 	r.WebP.BeforeBytes, r.WebP.AfterBytes = old.file.info.Size(), file.Size()
 	return l.publishWebP(j, old, staged, check, r)
 }
