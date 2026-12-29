@@ -773,3 +773,75 @@ func TestViewerSeriesRenameAndReusedNumber(t *testing.T) {
 		t.Fatal("同名同册同路径的重建系列须使用新身份")
 	}
 }
+
+func TestViewerSettingsCannotBeUsedAsDatabase(t *testing.T) {
+	for _, name := range []string{"libraries.json", "remote.json"} {
+		for _, alias := range []bool{false, true} {
+			t.Run(name+"/alias="+strconv.FormatBool(alias), func(t *testing.T) {
+				dir := t.TempDir()
+				selected := dir
+				if alias {
+					selected = filepath.Join(t.TempDir(), "viewer")
+					if err := os.Symlink(dir, selected); err != nil {
+						t.Skip(err)
+					}
+				}
+				path := filepath.Join(selected, name)
+				s := library.NewDesktop(func() (string, error) { return path, nil }, filepath.Join(t.TempDir(), "desktop.yaml"))
+				viewerAt(t, s, dir)
+				p := library.Paths{Database: path}
+				if _, err := s.Configure(library.Setup{Mode: "create", Paths: p}); err == nil {
+					t.Error("允许把 Viewer 设置文件作为新工作库")
+				}
+				if _, err := os.Lstat(path); !os.IsNotExist(err) {
+					t.Fatal("创建工作库有残留", err)
+				}
+				before := readBytes(t, database(t, schema))
+				if err := os.WriteFile(path, before, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.Open(); err == nil {
+					t.Error("允许从 Viewer 设置路径只读打开工作库")
+				}
+				if !bytes.Equal(readBytes(t, path), before) {
+					t.Fatal("只读工作库被覆盖")
+				}
+			})
+		}
+	}
+}
+
+func TestViewerSettingsNeverReplaceUnrecognizedFiles(t *testing.T) {
+	for _, name := range []string{"libraries.json", "remote.json"} {
+		for _, existing := range []bool{false, true} {
+			t.Run(name+"/existing="+strconv.FormatBool(existing), func(t *testing.T) {
+				dir := t.TempDir()
+				path := filepath.Join(dir, name)
+				s, p := packSetup(t)
+				v := viewerAt(t, s, dir)
+				save := func() bool {
+					if name == "remote.json" {
+						return v.SaveRemote(body{"Enabled": false}) == nil
+					}
+					return v.Library().WorkspaceID != ""
+				}
+				if existing {
+					if !save() {
+						t.Fatal("初次保存失败")
+					}
+					p.Kavita = t.TempDir()
+					if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before := readBytes(t, database(t, schema))
+				if err := os.WriteFile(path, before, 0600); err != nil {
+					t.Fatal(err)
+				}
+				if save() || !bytes.Equal(readBytes(t, path), before) {
+					t.Fatal("覆盖了同名 SQLite 文件")
+				}
+			})
+		}
+	}
+}

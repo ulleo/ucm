@@ -2,8 +2,10 @@ package library
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,6 +23,12 @@ type ViewerSettings struct {
 	writeMu   sync.Mutex
 	base      string
 	identity  os.FileInfo
+	files     map[string]viewerFile
+}
+
+type viewerFile struct {
+	info os.FileInfo
+	sum  [sha256.Size]byte
 }
 
 var errViewerDirectory = errors.New("远程阅读设置目录已更换。")
@@ -30,7 +38,7 @@ func NewViewerSettings(path string) (*ViewerSettings, error) {
 	if err != nil {
 		return nil, err
 	}
-	d := &ViewerSettings{dir: dir, base: dir}
+	d := &ViewerSettings{dir: dir, base: dir, files: make(map[string]viewerFile)}
 	for {
 		d.identity, err = os.Lstat(d.base)
 		if !os.IsNotExist(err) || filepath.Dir(d.base) == d.base {
@@ -42,6 +50,20 @@ func NewViewerSettings(path string) (*ViewerSettings, error) {
 		return nil, errViewerDirectory
 	}
 	return d, nil
+}
+
+func (d *ViewerSettings) checkDatabase(path string) error {
+	if path == "" {
+		return nil
+	}
+	physical, err := safepath.Physical(path)
+	if err != nil {
+		return err
+	}
+	if safepath.Overlaps(physical, filepath.Join(d.dir, "libraries.json")) || safepath.Overlaps(physical, filepath.Join(d.dir, "remote.json")) {
+		return errors.New("工作库不能与远程阅读设置共用文件。")
+	}
+	return nil
 }
 
 func (d *ViewerSettings) CheckDirectory() error {
@@ -101,6 +123,68 @@ func (d *ViewerSettings) open() (*os.Root, error) {
 	return root, nil
 }
 
+var errViewerFile = errors.New("远程阅读设置文件已更换或损坏，请检查后重试。")
+
+func (d *ViewerSettings) LoadRemote() ([]byte, error) {
+	return d.load("remote.json")
+}
+
+func (d *ViewerSettings) load(name string) ([]byte, error) {
+	d.writeMu.Lock()
+	defer d.writeMu.Unlock()
+	delete(d.files, name)
+	if d.base != d.dir {
+		return nil, nil
+	}
+	root, err := d.open()
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	info, err := root.Lstat(name)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil || !info.Mode().IsRegular() || !singleLink(filepath.Join(d.dir, name), info) {
+		return nil, errViewerFile
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(info, opened) {
+		return nil, errViewerFile
+	}
+	data, err := io.ReadAll(f)
+	if err != nil || !json.Valid(data) {
+		return nil, errViewerFile
+	}
+	d.files[name] = viewerFile{opened, sha256.Sum256(data)}
+	return data, nil
+}
+
+// Only a previously loaded or published file may be replaced. Check its
+// contents too, since writing another file in place preserves the file ID.
+func (d *ViewerSettings) checkFile(root *os.Root, name string, known viewerFile) error {
+	info, err := root.Lstat(name)
+	if err != nil || !info.Mode().IsRegular() || !singleLink(filepath.Join(d.dir, name), info) || !os.SameFile(known.info, info) {
+		return errViewerFile
+	}
+	f, err := root.Open(name)
+	if err != nil {
+		return err
+	}
+	hash := sha256.New()
+	_, err = io.Copy(hash, f)
+	f.Close()
+	if err != nil || known.sum != [sha256.Size]byte(hash.Sum(nil)) {
+		return errViewerFile
+	}
+	return nil
+}
+
 func (d *ViewerSettings) SaveRemote(config any) error {
 	return d.saveJSON("remote.json", config)
 }
@@ -128,8 +212,9 @@ func (d *ViewerSettings) saveJSON(name string, value any) error {
 			_ = root.Remove(tmp)
 		}
 	}()
+	hash := sha256.New()
 	if err == nil {
-		err = json.NewEncoder(f).Encode(value)
+		err = json.NewEncoder(io.MultiWriter(f, hash)).Encode(value)
 	}
 	if err == nil {
 		err = f.Sync()
@@ -140,8 +225,27 @@ func (d *ViewerSettings) saveJSON(name string, value any) error {
 	if err != nil {
 		return err
 	}
+	known, exists := d.files[name]
+	if exists {
+		if err := d.checkFile(root, name, known); err != nil {
+			return err
+		}
+	}
 	if !d.verified(root) || !ownsTemp() {
 		return errViewerDirectory
 	}
-	return root.Rename(tmp, name)
+	if exists {
+		info, err := root.Lstat(name)
+		if err != nil || !os.SameFile(info, known.info) {
+			return errViewerFile
+		}
+		err = root.Rename(tmp, name)
+		if err != nil {
+			return err
+		}
+	} else if err := root.Link(tmp, name); err != nil {
+		return err
+	}
+	d.files[name] = viewerFile{created, [sha256.Size]byte(hash.Sum(nil))}
+	return nil
 }

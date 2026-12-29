@@ -6,8 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -113,19 +111,19 @@ func (s *Service) load() error {
 			return err
 		}
 	}
-	path := filepath.Join(s.options.StateDir, "remote.json")
-	file, err := os.Lstat(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	data, err := s.settings.LoadRemote()
+	if err != nil || data == nil {
+		return err
 	}
-	if err != nil || !file.Mode().IsRegular() {
-		return errors.New("远程阅读设置不可用，请检查后重试")
+	var loaded struct {
+		config
+		Enabled *bool
 	}
-	data, err := os.ReadFile(path)
-	var cfg config
-	if err != nil || json.Unmarshal(data, &cfg) != nil {
+	if json.Unmarshal(data, &loaded) != nil || loaded.Enabled == nil {
 		return errors.New("无法读取远程阅读设置，请检查设置文件后重试")
 	}
+	cfg := loaded.config
+	cfg.Enabled = *loaded.Enabled
 	// The user may have picked networks while the service was still off.
 	empty := !cfg.Enabled && len(cfg.Salt) == 0 && len(cfg.Verifier) == 0 && len(cfg.Grants) == 0
 	if !empty && (len(cfg.Salt) != 16 || len(cfg.Verifier) != 32) ||
