@@ -141,6 +141,68 @@ class WindowTest {
         }
     }
 
+    @Test fun reopeningAnUpdatedVisibleChapterRestoresTheTopStripImage() = runBlocking {
+        for (changed in listOf(0, 1)) {
+            for (changeImage in listOf(false, true)) {
+                checkReopen(changed, changeImage, tv = true)
+                checkReopen(changed, changeImage, tv = false)
+            }
+        }
+    }
+
+    private suspend fun CoroutineScope.checkReopen(changed: Int, replaceImage: Boolean, tv: Boolean) {
+        val desktop = StripDesktop(listOf(1000, 1000), pages = 2)
+        val start = ReadingStart("seasons", desktop.members[0], 2, "image-0", .9f)
+        val history = History()
+        val card = Card("series", "四季", desktop.members, "seasons")
+        val state = ReaderState(this, desktop, prefs, start, tv, history::displayed)
+        try {
+            state.resume()
+            state.resize(IntSize(100, 400))
+            withTimeout(3000) {
+                while (state.scene == null && state.problem == null) delay(10)
+                assertNull(state.problem)
+                val before = state.scene!!
+                assertEquals(desktop.members, before.tiles.map { it.slice.pos.book.member })
+                state.shown(before)
+                // Let the display finish before the next input event.
+                yield()
+                desktop.replaced = changed
+                desktop.replaceImage = replaceImage
+                if (tv) state.step(1) else {
+                    state.beginGesture()
+                    state.scroll(-20f)
+                }
+                while (state.problem == null && state.scene === before) delay(10)
+                assertEquals("updated", state.problem?.code)
+                assertEquals(start, history.plan(card).resume)
+                state.retry()
+                while (state.scene === before && state.problem == null) delay(10)
+                assertNull(state.problem)
+                val restored = state.scene!!
+                assertEquals(start.member, restored.pos.book.member)
+                assertEquals(2, restored.pos.page)
+                val topChanged = changed == 0 && replaceImage
+                assertEquals(if (topChanged) 0 else 900, restored.offset)
+                if (!topChanged) assertEquals(desktop.members, restored.tiles.map { it.slice.pos.book.member })
+                state.shown(restored)
+                state.flush()
+                assertEquals(if (topChanged) start.copy(imageId = "new-0", offset = 0f) else start,
+                    history.plan(card).resume)
+                if (!tv) {
+                    yield()
+                    state.beginGesture()
+                    state.scroll(40f)
+                    while (state.scene === restored && state.problem == null) delay(10)
+                    assertNull(state.problem)
+                    assertEquals(restored.offset + 40, state.scene!!.offset)
+                }
+            }
+        } finally {
+            state.close()
+        }
+    }
+
     @Test fun continuousStripsMeetWithoutAGapAndOfferTheNormalChapterAtTheEnd() = runBlocking {
         val first = window.load(reader.start())
         val across = window.scroll(first, 900, tv = false)
@@ -321,6 +383,9 @@ class WindowTest {
 
     private class StripDesktop(private val heights: List<Int>, private val pages: Int = 1) : ViewerRemote {
         var failure: String? = null
+        var replaced = -1
+        var replaceImage = false
+        private fun version(index: Int) = if (index == replaced) "new" else "v"
         val members = heights.indices.map { Member("chapter-$it", "id-$it", readable = true) }
         val sessions = mutableMapOf<String, Int>()
         val prefetched = CompletableDeferred<Unit>()
@@ -329,8 +394,11 @@ class WindowTest {
         override val library = ViewerLibrary("work", "target", "current", false)
         override val cacheDir: File get() = error("正文不可写入磁盘")
 
-        private fun chapter(request: JSONObject) = sessions[request.getString("session")]
-            ?: throw ViewerFailure("expired", "会话已关闭")
+        private fun chapter(request: JSONObject): Int {
+            val index = sessions[request.getString("session")] ?: throw ViewerFailure("expired", "会话已关闭")
+            if (request.getString("packageVersion") != version(index)) throw ViewerFailure("updated", "漫画已更新")
+            return index
+        }
 
         override suspend fun post(path: String, body: String): String {
             val request = JSONObject(body)
@@ -339,7 +407,7 @@ class WindowTest {
                     val index = members.indexOfFirst { it.bookId == request.getString("bookId") }
                     val id = "session-${++sequence}"
                     sessions[id] = index
-                    return Json.encodeToString(Session(id, "v", 1, members, pages, true, List(pages) { PageSize(100, heights[index], 1) }))
+                    return Json.encodeToString(Session(id, version(index), 1, members, pages, true, List(pages) { PageSize(100, heights[index], 1) }))
                 }
                 "check" -> chapter(request)
                 "close" -> sessions.remove(request.getString("session"))
@@ -356,7 +424,8 @@ class WindowTest {
             val bitmap = Bitmap.createBitmap(100, heights[index], Bitmap.Config.ARGB_8888)
             val buffer = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, buffer)
-            return ViewerBytes(buffer.toByteArray(), "v", "image-$index", request.getString("operation"), "image/png")
+            val image = if (replaceImage && index == replaced) "new-$index" else "image-$index"
+            return ViewerBytes(buffer.toByteArray(), version(index), image, request.getString("operation"), "image/png")
         }
     }
 

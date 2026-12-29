@@ -320,7 +320,11 @@ internal class ReaderState(
         val error = problem ?: return
         val current = scene
         if (error.code == "updated" || error.code == "expired") {
-            val target = current?.pos?.takeIf { it.book == failed?.book } ?: failed ?: current?.pos
+            // Reopening drops every session. Rebuild a visible strip from
+            // its top image even when a chapter lower on screen expired.
+            pendingScroll = 0f
+            val visible = current?.tiles?.any { it.slice.pos.book == failed?.book } == true
+            val target = if (visible) current?.pos else failed ?: current?.pos
             if (target == null) startReading()
             else submit {
                 val reopened = reader.reopen(target)
