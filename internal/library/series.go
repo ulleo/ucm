@@ -37,12 +37,13 @@ type Series struct {
 }
 
 type SeriesMember struct {
-	Title     string `json:"title"`
-	IsSpecial bool   `json:"is_special"`
-	SP        string `json:"sp"`
-	Chapter   string `json:"chapter"`
-	SortOrder int    `json:"sort_order"`
-	GID       string `json:"gid"`
+	Title        string `json:"title"`
+	IsSpecial    bool   `json:"is_special"`
+	SP           string `json:"sp"`
+	Chapter      string `json:"chapter"`
+	SortOrder    int    `json:"sort_order"`
+	ChapterOrder int    `json:"chapter_order"`
+	GID          string `json:"gid"`
 }
 
 var missingSeries = errors.New("系列不存在，请刷新目录。")
@@ -88,7 +89,7 @@ func readSeries(db sqliteReader, id int) (*Series, error) {
 		return nil, err
 	}
 	rows, err := db.Query(`SELECT m.gid,coalesce(ms.sort_order,0),coalesce(ms.chapter,''),
- coalesce(nullif(m.final_title,''),m.title),`+specialColumn(db)+`
+ coalesce(nullif(m.final_title,''),m.title),coalesce(m.sub_title,''),`+chapterColumns(db)+`
  FROM manga_series ms JOIN manga m ON m.gid=ms.manga_gid
  WHERE series_id=? ORDER BY ms.sort_order,ms.rowid`, id)
 	if err != nil {
@@ -96,35 +97,33 @@ func readSeries(db sqliteReader, id int) (*Series, error) {
 	}
 	defer rows.Close()
 
+	var keys []chapterKey
 	for rows.Next() {
+		var subtitle, recovered string
 		var member SeriesMember
-		if err := rows.Scan(&member.GID, &member.SortOrder, &member.Chapter, &member.Title, &member.IsSpecial); err != nil {
+		if err := rows.Scan(&member.GID, &member.SortOrder, &member.Chapter, &member.Title, &subtitle, &member.IsSpecial, &recovered); err != nil {
 			return nil, err
 		}
 		if member.IsSpecial {
 			member.SP = cbz.ChapterLabel(member.Chapter, true)
 		}
+		keys = append(keys, memberChapterKey(result.Name, member.Chapter, member.IsSpecial, cmp.Or(member.Title, member.GID), subtitle, recovered))
 		result.Members = append(result.Members, member)
 	}
-	// Preserve the stored order within each group. SP labels are zero-padded
-	// to two digits, so compare length first for SP100 and above.
-	slices.SortStableFunc(result.Members, func(a, b SeriesMember) int {
-		if a.IsSpecial != b.IsSpecial {
-			if a.IsSpecial {
-				return 1
-			}
-			return -1
+	firstSpecial := len(keys)
+	for i, rank := range chapterRanks(keys) {
+		result.Members[i].ChapterOrder = rank
+		if keys[i].group == specialVolume {
+			firstSpecial = min(firstSpecial, rank)
 		}
-		if a.SP == b.SP {
+	}
+	// Keep regular members in stored order for the editor. A marker in a
+	// filename and an explicit special can share the same volume and rank.
+	slices.SortStableFunc(result.Members, func(a, b SeriesMember) int {
+		if a.ChapterOrder < firstSpecial && b.ChapterOrder < firstSpecial {
 			return 0
 		}
-		if a.SP == "" {
-			return 1
-		}
-		if b.SP == "" {
-			return -1
-		}
-		return cmp.Or(cmp.Compare(len(a.SP), len(b.SP)), cmp.Compare(a.SP, b.SP))
+		return cmp.Compare(a.ChapterOrder, b.ChapterOrder)
 	})
 	return result, rows.Err()
 }

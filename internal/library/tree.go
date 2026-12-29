@@ -11,9 +11,9 @@ type TreeNode struct {
 	SeriesID     int    `json:"series_id,omitempty"`
 	CoverGID     string `json:"cover_gid,omitempty"`
 	IsSpecial    bool   `json:"is_special,omitempty"`
-	chapterOrder float64
-	numbered     bool
-	specialOrder float64
+	chapter      chapterKey
+	membership   int
+	ChapterOrder int         `json:"chapter_order,omitempty"`
 	Name         string      `json:"name"`
 	SearchTitles []string    `json:"search_titles,omitempty"`
 	SearchTags   []string    `json:"search_tags,omitempty"`
@@ -125,7 +125,7 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 		return nil, err
 	}
 	rows, err := db.Query(`SELECT gid,title,coalesce(title_japanese,''),coalesce(final_title,''),coalesce(sub_title,''),
-        status,coalesce(target_folder,''), ` + specialColumn(db) + ` FROM manga ORDER BY rowid`)
+        status,coalesce(target_folder,''), ` + chapterColumns(db) + ` FROM manga m ORDER BY rowid`)
 	if err != nil {
 		return nil, unsupported
 	}
@@ -144,12 +144,12 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 		id     int
 	}
 	series := map[seriesKey]*TreeNode{}
-	hidden := make(map[int]seriesCover)
+	hidden := make(map[int][]*TreeNode)
 	for rows.Next() {
 		var node TreeNode
-		var title, japanese, final, subtitle, folder string
+		var title, japanese, final, subtitle, folder, recovered string
 		var special bool
-		if err := rows.Scan(&node.GID, &title, &japanese, &final, &subtitle, &node.Status, &folder, &special); err != nil {
+		if err := rows.Scan(&node.GID, &title, &japanese, &final, &subtitle, &node.Status, &folder, &special, &recovered); err != nil {
 			return nil, unsupported
 		}
 		node.Name = cmp.Or(final, title)
@@ -160,8 +160,8 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 			// but can still be the first book in a read-only series preview.
 			if parent.SeriesID == 0 {
 				for _, member := range memberships[node.GID] {
-					book := member.leaf(node, subtitle, special)
-					hidden[member.id] = hidden[member.id].consider(book, member.rank)
+					book := member.leaf(node, subtitle, recovered, special)
+					hidden[member.id] = append(hidden[member.id], book)
 				}
 			}
 			for _, value := range []string{title, japanese, final, subtitle} {
@@ -190,7 +190,7 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 			if series[key] == nil {
 				series[key] = &TreeNode{Name: member.name, SeriesID: member.id}
 			}
-			addLeaf(series[key], member.leaf(node, subtitle, special))
+			addLeaf(series[key], member.leaf(node, subtitle, recovered, special))
 		}
 	}
 	if rows.Err() != nil {
@@ -198,7 +198,6 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 	}
 	for key, dir := range series {
 		delete(fallback, key.id)
-		slices.SortStableFunc(dir.Children, compareChapter)
 		folders[key.folder].add(dir)
 	}
 	// Keep an entry for empty series and those with only pending or ungrouped members.
@@ -234,24 +233,9 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 	return result, nil
 }
 
-type seriesCover struct {
-	book *TreeNode
-	rank int
-}
-
-// Match the full member list in SeriesPanel. Visible books have rank zero
-// and are visited in tree order. Other ties use the stored membership order.
-func (c seriesCover) consider(book *TreeNode, rank int) seriesCover {
-	if c.book != nil {
-		order := compareSeriesChapter(book, c.book)
-		if order > 0 || order == 0 && rank >= c.rank {
-			return c
-		}
-	}
-	return seriesCover{book, rank}
-}
-
-func setSeriesCovers(folders []*TreeNode, hidden map[int]seriesCover) {
+// Include members outside the visible branches when assigning Kavita issue
+// numbers. Ties follow the visible tree, then stored membership order.
+func setSeriesCovers(folders []*TreeNode, hidden map[int][]*TreeNode) {
 	branches := make(map[int][]*TreeNode)
 	for _, folder := range folders {
 		for _, branch := range folder.Children {
@@ -260,22 +244,28 @@ func setSeriesCovers(folders []*TreeNode, hidden map[int]seriesCover) {
 			}
 		}
 	}
+	compare := func(a, b *TreeNode) int { return cmp.Compare(a.ChapterOrder, b.ChapterOrder) }
 	for id, group := range branches {
-		first := hidden[id]
-		if len(group) == 1 && first.book == nil {
-			// A complete branch already has the exact display order.
-			if books := group[0].Children; len(books) > 0 {
-				group[0].CoverGID = books[0].GID
-			}
+		var books []*TreeNode
+		for _, branch := range group {
+			books = append(books, branch.Children...)
+		}
+		slices.SortFunc(hidden[id], func(a, b *TreeNode) int { return cmp.Compare(a.membership, b.membership) })
+		books = append(books, hidden[id]...)
+		if len(books) == 0 {
 			continue
 		}
-		for _, branch := range group {
-			for _, book := range branch.Children {
-				first = first.consider(book, 0)
-			}
+		keys := make([]chapterKey, len(books))
+		for i, book := range books {
+			keys[i] = book.chapter
 		}
+		for i, rank := range chapterRanks(keys) {
+			books[i].ChapterOrder = rank
+		}
+		first := slices.MinFunc(books, compare)
 		for _, branch := range group {
-			branch.CoverGID = first.book.GID
+			slices.SortStableFunc(branch.Children, compare)
+			branch.CoverGID = first.GID
 		}
 	}
 }

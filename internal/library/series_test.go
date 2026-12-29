@@ -130,8 +130,8 @@ func TestSeriesSpecialNumberAndMembership(t *testing.T) {
 	}
 	checkSeriesPack(t, s, "organized")
 	series, err := s.Series(42)
-	if err != nil || len(series.Members) != 3 || series.Members[0].SP != "SP02" || series.Members[1].SP != "SP04" || series.Members[2].SP != "" || !series.Members[2].IsSpecial {
-		t.Fatalf("特典应按编号排序，无编号排在最后: %+v %v", series, err)
+	if err != nil || len(series.Members) != 3 || series.Members[0].SP != "" || series.Members[1].SP != "SP02" || series.Members[2].SP != "SP04" || !series.Members[0].IsSpecial {
+		t.Fatalf("特典有编号时，无编号按 0 排在前面: %+v %v", series, err)
 	}
 	if _, err := s.SaveManga("ehv:1", library.MangaEdit{IsSpecial: new(false)}); err != nil {
 		t.Fatal(err)
@@ -246,5 +246,21 @@ func TestSeriesOnlyActualChapterEditInvalidatesOldPackage(t *testing.T) {
 	series, err := s.Series(42)
 	if err != nil || series.Members[0].SortOrder != 7 || series.Members[0].Chapter != "1" {
 		t.Fatalf("单章编辑影响排序: %+v %v", series, err)
+	}
+}
+
+func TestSeriesStoredOrderForHiddenInferredSpecial(t *testing.T) {
+	s, _ := editSample(t, moreMembers+`
+        UPDATE manga SET is_special=1,status='pending' WHERE gid='ehv:2';
+        UPDATE manga SET title='SP０２ 花絮',status='pending' WHERE gid='ehv:3';
+        UPDATE manga_series SET chapter='SP03' WHERE manga_gid='ehv:1';
+        INSERT INTO manga_series VALUES('ehv:2',42,'2',8),('ehv:3',42,NULL,9);`)
+	series, err := s.Series(42)
+	if err != nil || len(series.Members) != 3 || series.Members[0].GID != "ehv:2" || series.Members[1].GID != "ehv:3" || series.Members[1].IsSpecial || series.Members[1].ChapterOrder != series.Members[0].ChapterOrder {
+		t.Fatal(series, err)
+	}
+	read, err := library.ReadingOrder(s, "ehv:1", 42)
+	if err != nil || len(read) != 3 || read[0].GID != series.Members[0].GID {
+		t.Fatal(read, err)
 	}
 }

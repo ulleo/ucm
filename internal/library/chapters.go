@@ -56,26 +56,49 @@ func readTreeSeries(db sqliteReader) (map[string][]seriesEntry, map[int]seriesEn
 	return members, fallback, nil
 }
 
-func (e seriesEntry) leaf(node TreeNode, subtitle string, special bool) *TreeNode {
+// Minimal read-only libraries can lack config. Fetch recovery hints only
+// for specials whose subtitle was cleared, in the same query as the books.
+func chapterColumns(db sqliteReader) string {
+	special := specialColumn(db)
+	const hasConfig = "SELECT count(*)=2 FROM pragma_table_info('config') WHERE lower(name) IN ('key','value')"
+	var config bool
+	if special == "0" || db.QueryRow(hasConfig).Scan(&config) != nil || !config {
+		return special + ",''"
+	}
+	return special + `,CASE WHEN is_special AND coalesce(m.sub_title,'')='' THEN
+        coalesce((SELECT value FROM config WHERE key='` + cbz.RecoveredSubtitleKey("") + `'||m.gid),'')
+        ELSE '' END`
+}
+
+func memberChapterKey(series, chapter string, special bool, title, subtitle, recovered string) chapterKey {
+	if !special {
+		return newChapterKey(chapter, false, title)
+	}
+	if subtitle == "" && recovered != "" {
+		title = cbz.SpecialTitle(series, cbz.ChapterLabel(chapter, true), title, recovered)
+	}
+	return newChapterKey(chapter, true, cmp.Or(subtitle, title))
+}
+
+func (e seriesEntry) leaf(node TreeNode, subtitle, recovered string, special bool) *TreeNode {
 	node.IsSpecial = special
-	node.chapterOrder = -1
+	node.membership = e.rank
+	chapter := ""
+	if e.chapter != nil {
+		chapter = *e.chapter
+	}
+	node.chapter = memberChapterKey(e.name, chapter, special, cmp.Or(node.Name, node.GID), subtitle, recovered)
 	if special {
-		node.specialOrder = math.Inf(1)
 		node.Name = cmp.Or(subtitle, node.Name)
 	}
 	// Legacy libraries use both NULL and an empty string for unnumbered chapters.
-	if e.chapter == nil || *e.chapter == "" {
+	if chapter == "" {
 		return &node
 	}
-	chapter := *e.chapter
-	start, _, _ := strings.Cut(chapter, "-")
-	node.chapterOrder, _ = strconv.ParseFloat(strings.TrimSpace(start), 64)
 	num, err := strconv.ParseFloat(strings.TrimSpace(chapter), 64)
 	integer := err == nil && !math.IsInf(num, 0) && math.Trunc(num) == num
 	if special {
 		if label := cbz.ChapterLabel(chapter, true); label != "" {
-			node.numbered = true
-			node.specialOrder, _ = strconv.ParseFloat(label[2:], 64)
 			node.Name = strings.TrimSpace(label + " " + node.Name)
 		}
 	} else {
@@ -88,28 +111,4 @@ func (e seriesEntry) leaf(node TreeNode, subtitle string, special bool) *TreeNod
 		}
 	}
 	return &node
-}
-
-func compareChapter(a, b *TreeNode) int {
-	if a.IsSpecial != b.IsSpecial {
-		if a.IsSpecial {
-			return 1
-		}
-		return -1
-	}
-	if a.numbered != b.numbered {
-		if a.numbered {
-			return -1
-		}
-		return 1
-	}
-	return cmp.Compare(a.chapterOrder, b.chapterOrder)
-}
-
-// Match the complete series panel when members span several branches.
-func compareSeriesChapter(a, b *TreeNode) int {
-	if a.IsSpecial && b.IsSpecial {
-		return cmp.Compare(a.specialOrder, b.specialOrder)
-	}
-	return compareChapter(a, b)
 }
