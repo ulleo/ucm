@@ -149,6 +149,11 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
 		code := a.compatibility
 		s.mu.Unlock()
+		if code == "" {
+			// Credentials survive a process restart. Protocol negotiation does not.
+			fail(w, http.StatusConflict, "changed", "电脑已重启，请重新连接")
+			return
+		}
 		if code != "ok" {
 			incompatible(w, code)
 			return
