@@ -37,6 +37,7 @@ internal class ReaderState(
     private val reader = Reader(remote, start)
     private val window = ReadingWindow(reader, ::viewport)
     private var bounds = IntSize.Zero
+    private var targetSize = IntSize.Zero
     private var work: Job? = null
     private var ahead: Job? = null
     private var message: Job? = null
@@ -88,11 +89,32 @@ internal class ReaderState(
     }
 
     fun resize(size: IntSize) {
-        if (size == bounds || size.width == 0 || size.height == 0) return
-        bounds = size
+        if (size == targetSize || size.width == 0 || size.height == 0) return
+        targetSize = size
+        fitWindow()
+    }
+
+    private fun fitWindow() {
+        if (!foreground || targetSize == IntSize.Zero || problem != null || work?.isActive == true || dragging != 0) return
         val current = scene
-        if (current == null) startReading()
-        else submit { display(window.load(current.pos, resume = current.location())) }
+        if (current == null) {
+            bounds = targetSize
+            startReading()
+        } else if (current.needsResize()) submit()
+    }
+
+    private fun Scene.needsResize() = view.width != targetSize.width || view.height != targetSize.height
+
+    // Hiding the system bars changes the viewport on every animation frame.
+    // Finish any drag in its original coordinates, then fit the latest size
+    // using only the pictures already on screen and any newly requested parts.
+    private suspend fun fitScene() {
+        while (dragging == 0) {
+            val current = scene ?: return
+            if (!current.needsResize()) return
+            bounds = targetSize
+            display(window.load(current.pos, resume = current.location(), previous = current))
+        }
     }
 
     private fun startReading() = submit {
@@ -110,16 +132,17 @@ internal class ReaderState(
         message = scope.launch { delay(1800); notice = "" }
     }
 
-    private fun submit(action: suspend () -> Unit) {
+    private fun submit(action: (suspend () -> Unit)? = null) {
         work?.cancel()
-        ahead?.cancel()
+        if (action != null) ahead?.cancel()
         loading = false
         problem = null
         retryAction = action
         work = scope.launch {
             val timer = launch { delay(500); loading = true }
             try {
-                action()
+                action?.invoke()
+                fitScene()
                 ensureActive()
                 retryAction = null
             } catch (cancel: CancellationException) {
@@ -155,7 +178,8 @@ internal class ReaderState(
     // failed navigation or an animation frame never advances reading history.
     fun shown(drawn: Scene) {
         if (drawn !== scene || !foreground || drawn === lastDrawn || problem != null) return
-        val last = lastDrawn?.progress
+        val previous = lastDrawn
+        val last = previous?.progress
         lastDrawn = drawn
         if (last != drawn.progress) {
             // Persist page changes immediately. Coalesce motion within a strip
@@ -165,6 +189,7 @@ internal class ReaderState(
                 last.finished != drawn.progress.finished) flush()
             else if (savePosition?.isActive != true) savePosition = scope.launch { delay(180); flush() }
         }
+        if (ahead?.isActive == true && drawn.samePictures(previous)) return
         ahead?.cancel()
         ahead = scope.launch {
             if (drawn.strip) delay(110)
@@ -176,7 +201,9 @@ internal class ReaderState(
                 // Busy or offline prefetch must not interrupt a visible page. A
                 // confirmed invalid edition stops animation and blocks reuse.
                 ensureActive()
-                if (drawn === scene && e.code in setOf("updated", "expired", "unavailable")) {
+                if (drawn.samePictures(scene) && e.code in setOf("updated", "expired", "unavailable")) {
+                    work?.cancel()
+                    loading = false
                     failed = drawn.pos
                     problem = e
                 }
@@ -185,6 +212,9 @@ internal class ReaderState(
             }
         }
     }
+
+    private fun Scene.samePictures(other: Scene?) = other != null && tiles.size == other.tiles.size &&
+        tiles.indices.all { tiles[it].picture === other.tiles[it].picture }
 
     fun flush() {
         pendingPosition?.let(onProgress)
@@ -389,7 +419,7 @@ internal class ReaderState(
 
     fun resume() {
         foreground = true
-        if (scene == null && problem == null && bounds != IntSize.Zero) startReading()
+        fitWindow()
     }
 
     suspend fun close() {
