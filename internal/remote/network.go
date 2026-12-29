@@ -1,0 +1,230 @@
+package remote
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/hex"
+	"errors"
+	"io"
+	"log"
+	"maps"
+	"net"
+	"net/http"
+	"strconv"
+	"time"
+)
+
+// Fingerprint must identify the attached network independently from the
+// interface and address. Leave it empty for a temporary grant only.
+type Interface struct {
+	Name, IP, Fingerprint string
+	Index                 int
+	Revision              uint64
+}
+
+type Network struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	IP           string `json:"ip"`
+	Rememberable bool   `json:"rememberable"`
+	Mode         string `json:"mode"`
+	Address      string `json:"address"`
+	Issue        string `json:"issue"`
+}
+
+type link struct {
+	Network
+	key      string
+	server   *http.Server
+	cancel   context.CancelFunc
+	withdraw func()
+	renew    time.Time
+}
+
+func (l *link) stop() {
+	if l.server != nil {
+		l.cancel()
+		l.server.Close()
+		l.server = nil
+	}
+	if l.withdraw != nil {
+		l.withdraw()
+		l.withdraw = nil
+	}
+	l.Address = ""
+	l.Issue = ""
+}
+
+func (s *Service) stop() {
+	for _, l := range s.links {
+		l.stop()
+	}
+}
+
+func (s *Service) monitor() {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.quit:
+			return
+		case <-ticker.C:
+			s.mu.Lock()
+			if s.cfg.Enabled || len(s.links) > 0 {
+				s.refresh()
+			}
+			s.mu.Unlock()
+		}
+	}
+}
+
+func (s *Service) refresh() []Network {
+	out := []Network{}
+	if s.closed || s.options.Interfaces == nil {
+		return out
+	}
+	attached := s.options.Interfaces()
+	// Withdraw old addresses before attempting any new listeners.
+	live := make(map[Interface]*link, len(attached))
+	for _, nic := range attached {
+		if net.ParseIP(nic.IP) == nil {
+			continue
+		}
+		l := s.links[nic]
+		if l == nil {
+			key := sha256.Sum256([]byte(nic.Name + "\x00" + nic.Fingerprint))
+			l = &link{key: hex.EncodeToString(key[:]), Network: Network{ID: rand.Text(), Name: nic.Name, IP: nic.IP, Mode: "deny", Rememberable: nic.Fingerprint != ""}}
+			if l.Rememberable && s.cfg.Networks[l.key] {
+				l.Mode = "remember"
+			}
+		}
+		live[nic] = l
+	}
+	for nic, l := range s.links {
+		if live[nic] == nil {
+			l.stop()
+		}
+	}
+	s.links = live
+	for _, nic := range attached {
+		l := live[nic]
+		if l == nil {
+			continue
+		}
+		if l.server != nil && time.Now().After(l.renew) {
+			l.stop()
+		}
+		if !s.cfg.Enabled || s.identity == nil || s.failure != nil || l.Mode == "deny" {
+			l.stop()
+		} else if l.server == nil {
+			if err := s.listen(l, nic); err != nil {
+				l.Issue = "无法监听，请检查网络和防火墙后重试"
+			}
+		}
+		out = append(out, l.Network)
+	}
+	return out
+}
+
+func (s *Service) listen(l *link, nic Interface) error {
+	cert, err := s.identity.certificate(net.ParseIP(l.IP))
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(l.IP, strconv.Itoa(s.cfg.Port)))
+	if err != nil && s.cfg.Port != 0 {
+		ln, err = net.Listen("tcp", net.JoinHostPort(l.IP, "0"))
+	}
+	if err != nil {
+		return err
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	if port != s.cfg.Port {
+		next := s.cfg
+		next.Port = port
+		if err := s.save(next); err != nil {
+			ln.Close()
+			return err
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	server := &http.Server{
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			// A request after wake-up may beat the next polling tick.
+			s.mu.Lock()
+			s.refresh()
+			s.mu.Unlock()
+			if r.Context().Err() != nil {
+				panic(http.ErrAbortHandler)
+			}
+			s.handle(w, r)
+		}),
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: time.Minute,
+		MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0),
+	}
+	listener := tls.NewListener(ln, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
+	l.cancel, l.server, l.Address, l.Issue = cancel, server, ln.Addr().String(), ""
+	l.renew = time.Now().AddDate(0, 2, 0)
+	if s.options.Publish != nil {
+		l.withdraw, err = s.options.Publish(nic, s.options.ComputerName, port)
+		if err != nil {
+			l.Issue = "无法发布自动发现，请手填地址或重试"
+		}
+	}
+	go func() {
+		if err := server.Serve(listener); err != nil {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			if l.server == server {
+				l.stop()
+				l.Issue = "监听已中断，请重试"
+			}
+		}
+	}()
+	return nil
+}
+
+func (s *Service) AllowNetwork(id, mode string) (State, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refresh()
+	for _, l := range s.links {
+		if l.ID != id {
+			continue
+		}
+		if mode != "deny" && mode != "once" && !(mode == "remember" && l.Rememberable) {
+			return State{}, errors.New("该网络仅支持本次允许")
+		}
+		next := s.cfg
+		next.Networks = maps.Clone(next.Networks)
+		if next.Networks == nil {
+			next.Networks = make(map[string]bool)
+		}
+		delete(next.Networks, l.key)
+		if mode == "remember" {
+			next.Networks[l.key] = true
+		}
+		if mode == "deny" {
+			l.stop()
+		}
+		if err := s.save(next); err != nil {
+			if mode == "deny" {
+				l.Mode = mode
+			}
+			return State{}, err
+		}
+		for _, same := range s.links {
+			if same == l || l.Rememberable && same.key == l.key {
+				same.Mode = mode
+				if mode == "once" && same != l {
+					same.Mode = "deny"
+				}
+			}
+		}
+		return s.state(), nil
+	}
+	return State{}, errors.New("网络已变化，请重试")
+}
