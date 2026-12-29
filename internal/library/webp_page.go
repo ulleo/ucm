@@ -15,7 +15,11 @@ import (
 )
 
 func (j *packJob) writePage(z *zip.Writer, name string, size uint64, src io.Reader) error {
-	if j.webp && cbz.ImageName(name) {
+	return j.writeFile(z, name, size, src, j.webp && cbz.ImageName(name))
+}
+
+func (j *packJob) writeFile(z *zip.Writer, name string, size uint64, src io.Reader, convert bool) error {
+	if convert {
 		j.number++
 		buffered := bufio.NewReaderSize(src, 64)
 		prefix, err := buffered.Peek(int(min(size, 64)))

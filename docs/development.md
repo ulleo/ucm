@@ -230,6 +230,8 @@
 
 [选择与确认](../frontend/src/WebPDialog.vue)通过 [WebP 调用](../frontend/src/webp.ts)传递盘点任务编号和明确勾选的 GID。[任务栏](../frontend/src/TaskBar.vue)从事件和快照显示进度、警告和统计。
 
+旧包盘点和转换按阅读器与封面共用的 [`ArchiveImage`](../internal/local/reader.go) 判定正文页。EhViewer 旧包中的隐藏文件、`__MACOSX` 目录内文件和路径含 `..` 分量的文件即使带图片后缀，也只按附件原名原样复制，不占页码。见[附件与页序测试](../internal/library/webp_attachments_test.go)。
+
 | 阶段 | 读取与提交边界 |
 | --- | --- |
 | [盘点](../internal/library/webp_inventory.go) | 先查目标书库冲突，再逐本核对当前库已入库作品的归属、路径、描述、CRC 和内容。记录整包校验和，连重新压缩也会使确认失效。最近一次成功盘点只留在服务内存，切库或退出后重扫 |
