@@ -141,7 +141,13 @@ internal class ReaderState(
         problem = null
         retryAction = action
         work = scope.launch {
-            val timer = launch { delay(500); loading = true }
+            // A cancelled loading indicator must not keep work active and
+            // swallow the first scroll after the scene has been displayed.
+            val request = coroutineContext.job
+            val timer = scope.launch {
+                delay(500)
+                if (request.isActive) loading = true
+            }
             try {
                 action?.invoke()
                 fitScene()
