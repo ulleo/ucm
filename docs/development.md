@@ -236,7 +236,7 @@
 | --- | --- |
 | [盘点](../internal/library/webp_inventory.go) | 先查目标书库冲突，再逐本核对当前库已入库作品的归属、路径、描述、CRC 和内容。记录整包校验和，连重新压缩也会使确认失效。最近一次成功盘点只留在服务内存，切库或退出后重扫 |
 | [试转与正式转换](../internal/library/webp_batch.go) | 重验所选包，按[原包页序](../internal/library/webp_archive.go)转换。试转在系统临时目录生成并清理结果。正式转换在原包旁准备临时文件，有变化才核验、按需备份并通过 `finish` 逐本提交。发布前再次核对旧包、临时包和备份或免备份条件 |
-| [备份](../internal/library/webp_backup.go) | 核对实际原件和包内内容，证据不足就先独立复制旧包并校验。桌面配置记住根目录，`.ucm-webp-backups` 标记专用目录。以 `.cbz.bak` 隔离副本，在提交登记的同一事务中保存还原依据 |
+| [备份](../internal/library/webp_backup.go) | 核对实际原件和包内内容，证据不足就先独立复制旧包并校验。记住备份根目录前重新解析设置目录，[拒绝写入当前或历史来源](../internal/library/webp_backup_test.go)。`.ucm-webp-backups` 标记专用目录。以 `.cbz.bak` 隔离副本，在提交登记的同一事务中保存还原依据 |
 | [还原](../internal/library/webp_restore.go) | 校验备份、转换后的整包、GID、目标书库、相对路径和工作库记录版本。复核临时副本后按同一发布流程恢复旧包及其指纹，保留备份 |
 
 切换标签的手动保护或调整系列排序时，`manga.updated_at` 和 ComicInfo 可能都不变。备份登记还会按本书 GID 记录标签来源和各系列的排序值，分别按关联 ID 和系列 ID 排列。还原前和发布事务中都要复核这些值。见[还原冲突与复扫测试](../internal/library/webp_restore_test.go)。

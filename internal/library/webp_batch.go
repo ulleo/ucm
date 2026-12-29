@@ -344,11 +344,9 @@ func (l *webPLibrary) available() error {
 	if info, err := os.Lstat(root); err != nil || !os.SameFile(l.rootInfo, info) {
 		return errors.New("目标书库已被替换。")
 	}
-	if _, err := l.paths.protectedSources().check(root); err != nil {
-		return err
-	}
 	if l.backups != nil {
 		return l.backups.check(l.paths)
 	}
-	return nil
+	_, err = l.paths.protectedSources().check(root)
+	return err
 }
