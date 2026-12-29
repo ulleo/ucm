@@ -19,7 +19,7 @@ async function pack() {
   message.value = ''
   try {
     const result = await packManga(props.item.gid)
-    message.value = `已打包 ${result.path}（${result.pages} 页）`
+    message.value = `已打包 ${result.path}（图片和附件共 ${result.pages} 个文件）`
     warnings.value = result.skipped ?? []
   } catch (cause) {
     failed.value = true
