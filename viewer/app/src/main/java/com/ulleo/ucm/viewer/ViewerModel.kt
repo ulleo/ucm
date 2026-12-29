@@ -46,6 +46,10 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
     var installer by mutableStateOf<File?>(null)
         private set
 
+    init {
+        viewModelScope.launch(Dispatchers.IO) { device.removeInstalledUpdates() }
+    }
+
     val code get() = computer?.code.orEmpty()
     val computerAddress get() = computer?.address.toString()
 
