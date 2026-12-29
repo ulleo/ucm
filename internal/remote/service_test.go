@@ -198,6 +198,7 @@ func TestDesktopCanRevokeOneDeviceOrChangePasswordDuringUse(t *testing.T) {
 		t.Fatalf("会话 %v", session)
 	}
 	s.ServiceShutdown()
+	v.client.CloseIdleConnections()
 	reopened := remote.New(opt)
 	defer reopened.ServiceShutdown()
 	again := reopened.State()
