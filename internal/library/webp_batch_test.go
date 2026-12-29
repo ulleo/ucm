@@ -261,7 +261,11 @@ func TestWebPRestoreRejectsConflictsAndRecoversExactBytes(t *testing.T) {
 }
 
 func TestWebPBatchFailuresPreserveCopiesAndStopOnSystemErrors(t *testing.T) {
-	for _, failure := range []string{"backup", "full", "commit", "receipt", "offline", "lostReceipt", "path", "payload"} {
+	failures := []string{"backup", "full", "commit", "receipt", "offline", "lostReceipt", "path", "payload"}
+	for name := range webPVolumeFailures {
+		failures = append(failures, name)
+	}
+	for _, failure := range failures {
 		t.Run(failure, func(t *testing.T) {
 			s, p := webPBooks(t, "春", "夏", "秋")
 			if err := os.Rename(p.Download, p.Download+"离线"); err != nil {
@@ -299,6 +303,9 @@ func TestWebPBatchFailuresPreserveCopiesAndStopOnSystemErrors(t *testing.T) {
 				},
 				Sync: func(file *os.File) error {
 					if commits == 1 {
+						if err := webPVolumeFailures[failure]; err != nil {
+							return err
+						}
 						switch failure {
 						case "full":
 							return syscall.ENOSPC
