@@ -3,7 +3,6 @@ package library
 import (
 	"crypto/rand"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -169,22 +168,30 @@ func (b *webPBackups) verify(old webPArchive, p Paths) error {
 	return checkWebPFile(path, old.checksum)
 }
 
+// Tag protection and series order can change without affecting ComicInfo or
+// manga.updated_at. Include them with the output checksum, root and path.
+const webPBackupValue = `json_array(?,?,?,
+       (SELECT json_group_array(json_array(tag_def_id,origin) ORDER BY id)
+        FROM tags WHERE manga_gid=m.gid),
+       (SELECT json_group_array(json_array(series_id,sort_order) ORDER BY series_id)
+        FROM manga_series WHERE manga_gid=m.gid))`
+
+func webPBackupKey(gid, before string) string {
+	return "desktop.webp_backup:" + gid + ":" + before
+}
+
 // Bind an independently usable copy to this exact published version. Commit
 // the receipt with the registration. Failed retries cannot replace a receipt.
 func recordWebPBackup(tx *sql.Tx, old webPArchive, after, root string) error {
-	key, value := backupReceipt(old.book.GID, old.checksum, after, root, old.file.rel)
+	key := webPBackupKey(old.book.GID, old.checksum)
 	result, err := tx.Exec(`INSERT INTO config(key,value,updated_at)
-       SELECT ?,?,updated_at FROM manga WHERE gid=?
-       ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`, key, value, old.book.GID)
+       SELECT ?,`+webPBackupValue+`,m.updated_at FROM manga m WHERE m.gid=?
+       ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
+		key, after, root, old.file.rel, old.book.GID)
 	if err == nil {
 		if n, err := result.RowsAffected(); err != nil || n != 1 {
 			return errors.New("备份登记失败")
 		}
 	}
 	return err
-}
-
-func backupReceipt(gid, before, after, root, rel string) (string, string) {
-	data, _ := json.Marshal([]string{after, root, rel})
-	return "desktop.webp_backup:" + gid + ":" + before, string(data)
 }
