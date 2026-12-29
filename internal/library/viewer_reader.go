@@ -79,6 +79,7 @@ func (v *Viewer) layout(ctx context.Context, scope viewerScope, z *zip.Reader, v
 }
 
 type viewerSession struct {
+	displayed                               bool // guarded by v.mu, never set by prefetch
 	change                                  atomic.Value
 	id, device, epoch, gid, pathID, version string
 	pages                                   []viewerPage

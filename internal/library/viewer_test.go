@@ -638,3 +638,29 @@ func TestViewerBasicReadOnlyCopy(t *testing.T) {
 	}
 	ask(t, v, "open", body{"epoch": got.Library.Epoch, "pathId": "fake", "bookId": "ehv:9"}, "unavailable")
 }
+
+func TestViewerPrefetchedBookStillRequiresAdmissionOnFirstDisplay(t *testing.T) {
+	s, _ := viewerBooks(t, coverPNG(t, 10, 11))
+	v := viewerAt(t, s, t.TempDir())
+	current, req := openViewer(t, v)
+	check := func(book viewerReply) body {
+		return body{"epoch": req["epoch"], "session": book.Session, "packageVersion": book.PackageVersion, "operation": "show", "page": 1}
+	}
+	ask(t, v, "check", check(current), "")
+	req["prefetch"] = true
+	next := ask(t, v, "open", req, "")
+	page := check(next)
+	page["prefetch"] = true
+	if got := viewerCall(t, v, "phone", "page", page); got.Code != 200 {
+		t.Fatal(got.Code)
+	}
+	req["prefetch"] = false
+	library.WithViewerPackingPressure(t, s, func() {
+		ask(t, v, "open", req, "busy")
+		ask(t, v, "check", check(next), "busy")
+		ask(t, v, "page", check(next), "busy")
+		ask(t, v, "check", check(current), "")
+	})
+	ask(t, v, "check", check(next), "")
+	library.WithViewerPackingPressure(t, s, func() { ask(t, v, "check", check(next), "") })
+}
