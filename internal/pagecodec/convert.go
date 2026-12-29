@@ -36,31 +36,45 @@ var maxPixels = func() int {
 	return int(min(ram/(6*112), 32<<20))
 }()
 
-// Convert returns the complete output, the actual file extension (if known)
-// and a warning when the original bytes must be kept.
-func Convert(data []byte) (out []byte, ext, warning string) {
-	ext = Extension(data)
-	if ext == ".webp" {
-		return data, ext, ""
+type Conversion struct {
+	Data      []byte
+	Extension string
+	Warning   string
+}
+
+// Convert keeps the original bytes with a warning if a complete page cannot
+// be encoded safely. An integrity error leaves no usable output.
+func Convert(data []byte) (out Conversion, err error) {
+	if len(data) == 0 {
+		return Conversion{}, errors.New("图片文件为空")
 	}
-	if len(data) > MaxBytes {
-		return data, ext, "超过安全转码大小"
-	}
-	if ext == "" {
-		return data, ext, "无法识别图片格式"
+	out = Conversion{Data: data, Extension: Extension(data)}
+	switch {
+	case out.Extension == ".webp":
+		return out, nil
+	case len(data) > MaxBytes:
+		out.Warning = "超过安全转码大小"
+		return out, nil
+	case out.Extension == "":
+		out.Warning = "无法识别图片格式"
+		return out, nil
 	}
 	// Some third-party parsers panic on malformed metadata. A codec failure
 	// must never lose the complete entry or interrupt other books.
 	defer func() {
 		if recover() != nil {
-			out, ext, warning = data, Extension(data), "图片解码或编码异常"
+			out.Warning = "图片解码或编码异常"
 		}
 	}()
-	encoded, err := convert(data, ext)
+	encoded, err := convert(data, out.Extension)
 	if err != nil {
-		return data, ext, err.Error()
+		if out.Extension == ".png" && corruptPNG(err) {
+			return Conversion{}, errInvalidPNG
+		}
+		out.Warning = err.Error()
+		return out, nil
 	}
-	return encoded, ".webp", ""
+	return Conversion{Data: encoded, Extension: ".webp"}, nil
 }
 
 var readHeader = map[string]func(io.Reader) (image.Config, error){

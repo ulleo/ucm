@@ -28,9 +28,8 @@ func TestAlreadyWebP(t *testing.T) {
 	if _, err := webp.Decode(bytes.NewReader(src)); err != nil {
 		t.Fatal(err)
 	}
-	got, ext, warning := pagecodec.Convert(src)
-	if !bytes.Equal(src, got) || ext != ".webp" || warning != "" {
-		t.Fatalf("已有 WebP 被改写或警告 %q %q", ext, warning)
+	if !bytes.Equal(src, convertedWebP(t, src)) {
+		t.Fatal("已有 WebP 被改写")
 	}
 }
 
@@ -78,19 +77,24 @@ func TestStaticPage(t *testing.T) {
 	if err := jpeg.Encode(&in, src, nil); err != nil {
 		t.Fatal(err)
 	}
-	converted, _, _ := pagecodec.Convert(in.Bytes())
+	converted := convertedWebP(t, in.Bytes())
 	if !bytes.Contains(converted, []byte("VP8 ")) || convert(t, in.Bytes()).Bounds() != src.Bounds() {
 		t.Fatal("JPEG 应按原尺寸有损转换")
 	}
 }
 
+func convertedWebP(t *testing.T, in []byte) []byte {
+	t.Helper()
+	out, err := pagecodec.Convert(in)
+	if err != nil || out.Extension != ".webp" || out.Warning != "" {
+		t.Fatalf("转换失败 %q %q %v", out.Extension, out.Warning, err)
+	}
+	return out.Data
+}
+
 func convert(t *testing.T, in []byte) image.Image {
 	t.Helper()
-	out, ext, warning := pagecodec.Convert(in)
-	if ext != ".webp" || warning != "" {
-		t.Fatalf("转换失败 %q %q", ext, warning)
-	}
-	img, err := webp.Decode(bytes.NewReader(out))
+	img, err := webp.Decode(bytes.NewReader(convertedWebP(t, in)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +144,7 @@ func TestJPEGOrientationColorAndPrivacy(t *testing.T) {
 	copy(icc[36:], "acsp")
 	app(0xe2, append([]byte("ICC_PROFILE\x00\x02\x02"), icc[64:]...))
 	app(0xe2, append([]byte("ICC_PROFILE\x00\x01\x02"), icc[:64]...))
-	out, _, _ := pagecodec.Convert(in.Bytes())
+	out := convertedWebP(t, in.Bytes())
 	img := convert(t, in.Bytes())
 	if img.Bounds() != image.Rect(0, 0, 16, 32) || color.GrayModel.Convert(img.At(4, 4)).(color.Gray).Y < 230 || color.GrayModel.Convert(img.At(4, 28)).(color.Gray).Y > 25 {
 		t.Fatal("未按 EXIF 方向顺时针旋转")
@@ -165,9 +169,9 @@ func TestFallbackKeepsEveryByte(t *testing.T) {
 
 func keep(t *testing.T, in []byte, ext string) {
 	t.Helper()
-	out, got, warning := pagecodec.Convert(in)
-	if warning == "" || ext != got || !bytes.Equal(in, out) {
-		t.Fatalf("应原样保留 %s，实际返回 %q %q", ext, got, warning)
+	out, err := pagecodec.Convert(in)
+	if err != nil || out.Warning == "" || ext != out.Extension || !bytes.Equal(in, out.Data) {
+		t.Fatalf("应原样保留 %s，实际返回 %q %q %v", ext, out.Extension, out.Warning, err)
 	}
 }
 
@@ -241,10 +245,7 @@ func TestGIFCompositionAndLoop(t *testing.T) {
 
 func checkAnimation(t *testing.T, src []byte, plays int, ms []int, want []string) {
 	t.Helper()
-	out, ext, warning := pagecodec.Convert(src)
-	if ext != ".webp" || warning != "" {
-		t.Fatalf("动图转换失败 %q %q", ext, warning)
-	}
+	out := convertedWebP(t, src)
 	anim, err := libwebp.DecodeAll(bytes.NewReader(out))
 	if err != nil {
 		t.Fatal(err)
@@ -272,7 +273,7 @@ func checkAnimation(t *testing.T, src []byte, plays int, ms []int, want []string
 			t.Fatalf("第 %d 帧得到 %s，预期 %s", i, got, want[i])
 		}
 	}
-	if got, _, warning := pagecodec.Convert(out); warning != "" || !bytes.Equal(got, out) {
+	if !bytes.Equal(convertedWebP(t, out), out) {
 		t.Fatal("动态 WebP 被改写")
 	}
 }

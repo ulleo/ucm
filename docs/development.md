@@ -218,7 +218,7 @@
 
 ### 日常打包与编码
 
-[设置](../frontend/src/Settings.vue)将「转换图片为 WebP」映射到 `!paths.disable_webp`，缺省开启。[`Configure`](../internal/library/setup.go)在保存当前工作库设置时接受变更，换库沿用已有偏好。单本、目录和全库打包共用 [`writePage`](../internal/library/webp_page.go)。按[图片后缀](../internal/cbz/payload.go)确定收录范围，再按[编码特征](../internal/pagecodec/format.go)识别真实格式。只给图片从 1 起补零编号。已有 WebP 和超过 64 MiB 的页流式复制，其他页调用 [`pagecodec.Convert`](../internal/pagecodec/convert.go)。完整读入但无法转码的页保留原字节，警告经 `PackResult.Skipped` 或任务结果返回。读取和 CRC 错误让该本失败。
+[设置](../frontend/src/Settings.vue)将「转换图片为 WebP」映射到 `!paths.disable_webp`，缺省开启。[`Configure`](../internal/library/setup.go)在保存当前工作库设置时接受变更，换库沿用已有偏好。单本、目录和全库打包共用 [`writePage`](../internal/library/webp_page.go)。按[图片后缀](../internal/cbz/payload.go)确定收录范围，再按[编码特征](../internal/pagecodec/format.go)识别真实格式。只给图片从 1 起补零编号。已有 WebP 和超过 64 MiB 的页流式复制，其他页调用 [`pagecodec.Convert`](../internal/pagecodec/convert.go)。完整读入但无法转码的页保留原字节，警告经 `PackResult.Skipped` 或任务结果返回。正文为空、读取不全、ZIP 条目或 PNG/APNG 数据块校验失败会让该本失败。
 
 [桌面构建](../package.mjs)和开发启动都使用 `nodynamic`，编解码器随程序离线交付。[编码](../internal/pagecodec/webp.go)采用质量 90、Method 0。JPEG 和支持的 [AVIF、HEIC/HEIF、JXL 静图](../internal/pagecodec/modern.go)使用有损模式，其余可转码的输入使用无损模式。[元数据处理](../internal/pagecodec/metadata.go)应用方向并保留支持的 RGB ICC 配置。GIF、APNG [逐帧合成](../internal/pagecodec/animation.go)，写入完整画布、毫秒时长和播放次数。无法精确表示的时长、无法可靠保留的多帧或色彩格式会回退。
 

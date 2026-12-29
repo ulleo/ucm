@@ -585,3 +585,55 @@ func TestWebPConversionOnlyRenumbersExistingWebPAndKeepsAttachments(t *testing.T
 		t.Fatal(finished)
 	}
 }
+
+func TestWebPConversionRejectsDamagedPages(t *testing.T) {
+	// Four-frame APNG from the codec composition test. Damage the last frame
+	// inside a ZIP whose own CRC and registered payload will still be valid.
+	apng, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAMAAAABCAYAAAAb4BS0AAAACGFjVEwAAAAEAAAAAQvKVkYAAAAaZmNUTAAAAAAAAAADAAAAAQAAAAAAAAAAAAIAAAAAZPzJJwAAABdJREFUeJxi+M/A8B+EGRgYGAABAAD//yHrA/3J+7jSAAAAGmZjVEwAAAABAAAAAgAAAAEAAAAAAAAAAAADAAACAVA82A8AAAAWZmRBVAAAAAJ4nGIAg/8M/wEBAAD//wQFAf8SUyTeAAAAGmZjVEwAAAADAAAAAQAAAAEAAAAAAAAAAAAEAAABAPD2MgoAAAATZmRBVAAAAAR4nGIAAUAAAAD//wAFAAHK+n7QAAAAGmZjVEwAAAAFAAAAAQAAAAEAAAACAAAAAAAFAAAAARYs0dYAAAAVZmRBVAAAAAZ4nGJg+M/wHxAAAP//BAEB/2vtH2QAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	apng[bytes.LastIndex(apng, []byte("fdAT"))+9] ^= 1
+	png := []byte(coverPNG(t, 4, 3))
+	png[bytes.Index(png, []byte("IDAT"))+4] ^= 1
+	for name, data := range map[string][]byte{"PNG": png, "APNG": apng, "empty": nil} {
+		t.Run(name, func(t *testing.T) {
+			s, p := webPBooks(t, "春", "夏")
+			_, inv := webPInventory(t, s)
+			dest := filepath.Join(p.Kavita, inv.Items[0].Path)
+			before := readBytes(t, dest)
+			page := filepath.Join(p.Download, "1-春", "page.png")
+			if err := os.WriteFile(page, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			p.DisableWebP = false
+			if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Pack("ehv:1"); err == nil || !strings.Contains(err.Error(), "page.png") || !bytes.Equal(readBytes(t, dest), before) {
+				t.Error("日常打包未拦截损坏的正文", err)
+			}
+
+			// Reproduce a legacy package, then take the originals offline.
+			p.DisableWebP = true
+			if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.Pack("ehv:1"); err != nil {
+				t.Fatal(err)
+			}
+			before = readBytes(t, dest)
+			if err := os.Rename(p.Download, p.Download+".offline"); err != nil {
+				t.Fatal(err)
+			}
+			id, _ := webPInventory(t, s)
+			out := runScan(t, s, "webp_convert", func() (string, error) {
+				return s.StartWebPConversion(id, []string{"ehv:1", "ehv:2"}, t.TempDir())
+			})
+			r := out.Result
+			if r == nil || r.Failed != 1 || r.Success != 1 || r.WebP.RetainedPages != 0 || len(r.Errors) != 1 || !strings.Contains(r.Errors[0], "page.png") || !bytes.Equal(readBytes(t, dest), before) {
+				t.Fatal("损坏页应只中止当本，保留唯一旧包", out, r)
+			}
+		})
+	}
+}
