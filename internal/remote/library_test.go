@@ -52,6 +52,7 @@ func TestRemoteContentFollowsLibraryAndRejectsPreviousEpoch(t *testing.T) {
 	if _, err := s.SetEnabled(false); err != nil {
 		t.Fatal(err)
 	}
+	v.client.CloseIdleConnections()
 	if _, err := s.SetEnabled(true); err != nil {
 		t.Fatal(err)
 	}
@@ -59,6 +60,7 @@ func TestRemoteContentFollowsLibraryAndRejectsPreviousEpoch(t *testing.T) {
 		t.Fatal("重启后沿用旧代次")
 	}
 	s.ServiceShutdown()
+	v.client.CloseIdleConnections()
 	restarted := remote.New(opt)
 	defer restarted.ServiceShutdown()
 	if got := v.post(t, "catalog", token, catalog, 409); got["code"] != "changed" {
