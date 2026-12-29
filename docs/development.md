@@ -18,7 +18,9 @@
 
 [`package.mjs`](../package.mjs) 调用 [版本解析](../version.mjs)，将完整版本写入 Go 程序。开发版系统版本为 `0.0.0`，构建号为 `1`。发布版使用标签中的三段数字，构建号取预览序号，正式版为 `9999`。macOS 分开存储版本和构建号，Windows 将它们组成四段数字，并保留完整版本字符串。
 
-[`appBuild`](../internal/library/activity.go) 为设置和启动日志提供同一个版本，直接运行开发代码时从 Go 构建信息读取提交号和修改状态。打包、双平台验收和标签发布见 [版本与发布](../README.md#版本与发布) 和 [Desktop 工作流](../.github/workflows/desktop.yml)。
+[`appBuild`](../internal/library/activity.go) 为设置和启动日志提供同一个版本，直接运行开发代码时从 Go 构建信息读取提交号和修改状态。打包、双平台验收和标签发布见 [版本与发布](../README.md#版本与发布)。
+
+日常 PR 复用[本地验证结果](../README.md#测试与验证)。推送到 `main` 时自动运行 [Checks](../.github/workflows/checks.yml) 和 [Desktop](../.github/workflows/desktop.yml)。如需在合入前验证某个分支，可用 `gh workflow run checks.yml --ref <分支名>` 或 `gh workflow run desktop.yml --ref <分支名>`。手动运行 Desktop 会生成开发版安装包。推送 `v*` 标签时只运行 Desktop，发布任务仅在新建标签且双平台验收都通过后执行。
 
 手动构建和标签构建按架构输出 macOS 镜像。启动与重开测试只运行构建机的原生架构。`package.mjs` 总是写入 `build/ucm.app`，因此先把验收过的应用封装成 DMG，再复用前端产物交叉编译。两份应用分别用 `lipo -archs` 核对唯一架构（`arm64` 对应 Apple 芯片，Go 的 `amd64` 对应 Intel 的 `x86_64` 和文件名中的 `x64`），用 `codesign --verify --strict` 校验签名，再用 `hdiutil verify` 校验各自的镜像。发布前检查两份 DMG 和 Windows ZIP 均非空，按最终文件名生成三条 SHA-256 校验记录。
 

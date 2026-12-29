@@ -393,15 +393,17 @@ go vet ./...
 node package.mjs --test -count=1 ./...
 ```
 
-[双平台工作流](.github/workflows/desktop.yml)在 macOS 和 Windows 上分别构建应用，验证两次启动、恢复工作库和正常退出。常规测试只使用隔离的合成数据，不启动应用。
+日常 PR 使用本地验证结果。推送开发分支、创建或更新 PR 都不会自动运行 GitHub Actions。涉及原生依赖、跨平台兼容或构建脚本时，可在 Actions 中选择对应分支，手动运行需要的工作流。
+
+提交进入 `main` 后，[Checks](.github/workflows/checks.yml) 在 Linux 上运行前端测试与构建、Go 测试和静态检查，[Desktop](.github/workflows/desktop.yml) 在 macOS 和 Windows 上分别构建应用，验证两次启动、恢复工作库和正常退出。常规测试只使用隔离的合成数据，不启动应用。
 
 ### 版本与发布
 
-在「设置」底部或启动日志的 `app_start.data.version` 查看完整版本。本地开发、分支和 PR 构建显示 `dev-<7 位提交号>`，有未提交改动时追加 `-dirty`，缺少 Git 信息时显示 `dev`。npm 项目版本固定为 `0.0.0-dev`。
+在「设置」底部或启动日志的 `app_start.data.version` 查看完整版本。本地开发、`main` 和手动构建显示 `dev-<7 位提交号>`，有未提交改动时追加 `-dirty`，缺少 Git 信息时显示 `dev`。npm 项目版本固定为 `0.0.0-dev`。
 
 手动运行 Desktop 工作流后可单独下载对应架构的开发版安装包，产物名称包含构建提交号。macOS 先在构建机上验收本机版，再交叉编译另一架构，分别生成并校验 Apple 芯片和 Intel 两份 DMG，减少单次下载量。Windows 仍生成 x64 ZIP。本地 `npm run package` 只构建当前架构的应用。
 
-发布时，给已合入 `main` 且通过检查的提交打上新标签并推送。使用 `vX.Y.Z-preview.N` 发布预览版，使用 `vX.Y.Z` 发布正式版。应用显示去掉开头 `v` 的版本号。三个版本段均为 0 至 65535 的整数，预览序号为 1 至 9998，各段都不带前导零。
+发布前，确认待发布提交已合入 `main`，且该提交的 Checks 和 Desktop 均已通过，再为它打上新标签并推送。使用 `vX.Y.Z-preview.N` 发布预览版，使用 `vX.Y.Z` 发布正式版。应用显示去掉开头 `v` 的版本号。三个版本段均为 0 至 65535 的整数，预览序号为 1 至 9998，各段都不带前导零。
 
 只有推送新版本标签才会自动发布。两个平台都通过构建和验收后，Desktop 会核对标签仍指向本次构建的提交，并确认该提交已合入 `main`，再将三个安装包及 `SHA256SUMS.txt` 上传到 GitHub 发布页。
 
