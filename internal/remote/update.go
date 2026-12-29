@@ -40,10 +40,20 @@ func verifyPackage(data, manifest []byte) *Package {
 }
 
 func (s *Service) ExportAPK() (string, error) {
-	if s.apk == nil || s.options.Export == nil {
+	s.mu.Lock()
+	v := s.viewer
+	s.mu.Unlock()
+	if s.apk == nil || s.options.PickAPK == nil || v == nil {
 		return "", errors.New("没有可用的 Viewer 安装包，请检查桌面版本")
 	}
-	return s.options.Export(s.options.APK)
+	path, err := s.options.PickAPK()
+	if err != nil || path == "" {
+		return "", err
+	}
+	if err := v.ExportAPK(path, s.options.APK); err != nil {
+		return "", err
+	}
+	return path, nil
 }
 
 func (s *Service) update(w http.ResponseWriter, r *http.Request) {

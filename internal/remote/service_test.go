@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ulleo/ucm/internal/library"
 	"github.com/ulleo/ucm/internal/remote"
 )
 
@@ -253,7 +254,8 @@ func TestOnlyVerifiedBundledAPKCanBeExportedAndDownloaded(t *testing.T) {
 	opt.APK = []byte("abc")
 	opt.Manifest = []byte(`{"applicationId":"com.ulleo.ucm.viewer","versionName":"0.1.1+20261229.1","versionCode":2,"preview":false,"notes":"手机和电视","size":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","connectionMin":1,"connectionMax":1,"readingMin":1,"readingMax":1}`)
 	path := filepath.Join(t.TempDir(), "viewer.apk")
-	opt.Export = func(data []byte) (string, error) { return path, os.WriteFile(path, data, 0600) }
+	opt.Books = library.NewDesktop(nil, filepath.Join(t.TempDir(), "desktop.yaml"))
+	opt.PickAPK = func() (string, error) { return path, nil }
 	s := remote.New(opt)
 	if got, err := s.ExportAPK(); err != nil || got != path {
 		t.Fatalf("导出 %s %v", got, err)
@@ -291,7 +293,8 @@ func TestOnlyVerifiedBundledAPKCanBeExportedAndDownloaded(t *testing.T) {
 	damaged := options(t)
 	damaged.APK = []byte("abd")
 	damaged.Manifest = opt.Manifest
-	damaged.Export = opt.Export
+	damaged.Books = opt.Books
+	damaged.PickAPK = opt.PickAPK
 	broken := remote.New(damaged)
 	defer broken.ServiceShutdown()
 	if _, err := broken.ExportAPK(); err == nil || broken.State().APK != nil {
@@ -390,5 +393,26 @@ func TestNetworkGrantsFollowNetworkIdentityAndDiscovery(t *testing.T) {
 	}
 	if _, err = s.AllowNetwork(restored.Networks[0].ID, "deny"); err != nil || visible.Load() {
 		t.Fatal("撤下失败", err)
+	}
+}
+
+func TestNetworkChoiceBeforePasswordSurvivesRestart(t *testing.T) {
+	opt := options(t)
+	s := remote.New(opt)
+	defer s.ServiceShutdown()
+	if _, err := s.AllowNetwork(s.State().Networks[0].ID, "remember"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	s.ServiceShutdown()
+	reopened := remote.New(opt)
+	defer reopened.ServiceShutdown()
+	if _, err := reopened.SetPassword("测试"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := reopened.SetEnabled(true); err != nil || !got.Running {
+		t.Fatalf("首次启动失败 %+v, %v", got, err)
 	}
 }

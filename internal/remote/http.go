@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/ulleo/ucm/internal/library"
 )
 
 func reply(w http.ResponseWriter, status int, value any) {
@@ -126,7 +128,10 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		s.mu.Unlock()
 		result["ucmVersion"] = s.options.Version
 		result["computerName"] = s.options.ComputerName
-		result["library"] = Library{}
+		result["library"] = library.ViewerLibrary{}
+		if code == "ok" && s.viewer != nil {
+			result["library"] = s.viewer.Library()
+		}
 		result["updateAvailable"] = s.apk != nil
 		reply(w, 200, result)
 	case "/v1/logout":
@@ -140,7 +145,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, struct{}{})
 	case "/v1/update/info", "/v1/update/apk":
 		s.update(w, r)
-	default:
+	case "/v1/catalog", "/v1/detail", "/v1/cover", "/v1/open", "/v1/page", "/v1/check", "/v1/close":
 		s.mu.Lock()
 		code := a.compatibility
 		s.mu.Unlock()
@@ -148,6 +153,12 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			incompatible(w, code)
 			return
 		}
+		if s.viewer == nil {
+			fail(w, 503, "no_library", "请先在电脑打开工作库")
+			return
+		}
+		s.viewer.ServeHTTP(w, r.WithContext(library.WithViewerDevice(r.Context(), a.id)))
+	default:
 		fail(w, 404, "unavailable", "服务不可用")
 	}
 }
@@ -169,11 +180,4 @@ func (w guardedWriter) Write(data []byte) (int, error) {
 		panic(http.ErrAbortHandler)
 	}
 	return w.ResponseWriter.Write(data)
-}
-
-type Library struct {
-	WorkspaceID string `json:"workspaceId"`
-	TargetID    string `json:"targetId"`
-	Epoch       string `json:"epoch"`
-	ReadOnly    bool   `json:"readOnly"`
 }
