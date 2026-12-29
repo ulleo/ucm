@@ -21,6 +21,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -36,9 +38,10 @@ internal val corners = RoundedCornerShape(11.dp)
 
 @Composable
 internal fun Modifier.press(
-    request: Boolean = false, enabled: Boolean = true,
+    tv: Boolean, request: Boolean = false, enabled: Boolean = true,
     onFocus: () -> Unit = {}, ring: Color = colors.primary, action: () -> Unit,
 ): Modifier {
+    if (!tv) return clip(corners).clickable(enabled = enabled, role = Role.Button, onClick = action)
     val input = LocalInputModeManager.current
     val requester = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
@@ -61,13 +64,14 @@ internal enum class Symbol(val label: String) {
 }
 
 @Composable
-internal fun Tool(icon: Symbol, request: Boolean = false, action: () -> Unit) {
-    val color = colors.primary
-    val layout = icon in listOf(Symbol.Three, Symbol.Two, Symbol.List)
-    Box(Modifier.size(48.dp).padding(3.dp).semantics { contentDescription = icon.label }
-        .press(request, action = action).background(if (layout) colors.surfaceVariant else Color.Transparent),
+internal fun Tool(icon: Symbol, tv: Boolean, request: Boolean = false, action: () -> Unit) {
+    val layout = icon == Symbol.Three || icon == Symbol.Two || icon == Symbol.List
+    val color = if (tv || layout) colors.primary else colors.onSurface
+    Box(Modifier.size(48.dp).padding(if (tv) 3.dp else 0.dp).semantics { contentDescription = icon.label }
+        .press(tv, request, action = action),
         contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(24.dp)) {
+        if (layout) Spacer(Modifier.size(36.dp).background(colors.primaryContainer, corners))
+        Canvas(Modifier.size(if (tv) 24.dp else 22.dp)) {
             val u = size.width / 24f
             fun line(x: Int, y: Int, x2: Int, y2: Int) =
                 drawLine(color, Offset(x*u, y*u), Offset(x2*u, y2*u), 2*u, StrokeCap.Round)
@@ -110,7 +114,7 @@ private fun thumbnail(bytes: ByteArray): ImageBitmap? {
 
 @Composable
 internal fun Cover(
-    shelf: Shelf, id: String, title: String, offline: Boolean, modifier: Modifier,
+    shelf: Shelf, id: String, title: String, offline: Boolean, tv: Boolean, modifier: Modifier,
     badge: String = "", overlay: String = "", revision: Int = 0,
 ) {
     val image by key(shelf, id) {
@@ -132,13 +136,17 @@ internal fun Cover(
             }
         }
     }
-    Box(modifier.aspectRatio(.69f).clip(corners).background(
-        Brush.linearGradient(listOf(colors.surfaceVariant, colors.primary.copy(alpha = .19f)))),
+    Box(modifier.aspectRatio(.69f).clip(corners),
         contentAlignment = Alignment.Center) {
         val art = image
         if (art != null) Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-        else Text(title.take(1), color = colors.primary.copy(alpha = .6f),
-            fontSize = 28.sp, fontWeight = FontWeight.Bold)
+        else {
+            Spacer(Modifier.matchParentSize().background(
+                Brush.linearGradient(listOf(colors.surfaceVariant, colors.primary.copy(alpha = .19f)))))
+            Text(title.take(1), if (tv) Modifier else Modifier.clearAndSetSemantics {},
+                color = colors.primary.copy(alpha = .6f), fontSize = if (tv) 28.sp else 22.sp,
+                fontWeight = FontWeight.Bold)
+        }
         if (badge.isNotEmpty()) {
             Text(badge, Modifier.align(Alignment.TopStart).padding(6.dp)
                 .background(if (badge.contains("未入库")) Color(0xEE60381A) else Color(0xDA0C1E24),
@@ -147,9 +155,10 @@ internal fun Cover(
         }
         if (overlay.isNotEmpty()) {
             Text(overlay, Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE609151B))))
-                .padding(start = 12.dp, top = 36.dp, end = 12.dp, bottom = 12.dp), color = Color.White,
-                fontWeight = FontWeight.Bold, fontSize = 17.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                .background(Brush.verticalGradient(0f to Color.Transparent, .45f to Color(0xAA09151B), 1f to Color(0xEE09151B)))
+                .padding(start = 10.dp, top = 32.dp, end = 10.dp, bottom = 10.dp), color = Color.White,
+                fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 21.sp,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

@@ -8,6 +8,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -80,20 +82,24 @@ internal fun BookDetail(
     val card = detail?.card
     val inset = if (wide) 40.dp else 16.dp
     Column(Modifier.fillMaxSize().padding(horizontal = inset)) {
-        Row(Modifier.height(if (wide) 50.dp else 56.dp), verticalAlignment = Alignment.CenterVertically) {
-            Tool(Symbol.Back, action = back)
-            Hint(if (selected.seriesId.isEmpty()) "单本详情" else "系列详情", Modifier.weight(1f))
+        Row(if (tv) Modifier.height(if (wide) 50.dp else 56.dp) else Modifier.heightIn(min = 56.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Tool(Symbol.Back, tv, action = back)
+            val title = if (selected.seriesId.isEmpty()) "单本详情" else "系列详情"
+            if (tv) Hint(title, Modifier.weight(1f))
+            else Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             if (wide) Hint("确认  阅读       返回  书架")
         }
         if (message.isNotEmpty()) {
             Row(Modifier.fillMaxWidth().background(colors.surfaceVariant, corners).padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Hint(message, Modifier.weight(1f))
-                Tool(Symbol.Refresh, tv) { retry++ }
+                Tool(Symbol.Refresh, tv, request = tv) { retry++ }
             }
         }
         if (card == null) {
-            if (message.isEmpty()) CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally).padding(20.dp))
+            if (message.isEmpty()) CircularProgressIndicator(Modifier.align(Alignment.CenterHorizontally)
+                .padding(20.dp).then(if (tv) Modifier else Modifier.size(24.dp)))
             return@Column
         }
         val plan = shelf.history.plan(card)
@@ -114,17 +120,20 @@ internal fun BookDetail(
         }
 
         val cover: @Composable (Modifier) -> Unit = { modifier ->
-            Cover(shelf, card.cover, card.title, message.isNotEmpty(), modifier
-                .press(pending && target == "cover", plan.start != null, { pending = false }) {
+            val label = if (tv) modifier else modifier.semantics { contentDescription = "从头阅读《${card.title}》" }
+            Cover(shelf, card.cover, card.title, message.isNotEmpty(), tv, label
+                .press(tv, pending && target == "cover", plan.start != null, { pending = false }) {
                     read("cover", plan.start)
                 })
         }
         val summary: @Composable (Modifier) -> Unit = { modifier ->
             Column(modifier, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(if (card.seriesId.isEmpty()) "单本" else "系列", color = colors.primary,
+                if (tv) Text(if (card.seriesId.isEmpty()) "单本" else "系列", color = colors.primary,
                     fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                Text(card.title, fontSize = if (wide) 26.sp else 23.sp, lineHeight = 30.sp,
-                    fontWeight = FontWeight.Bold)
+                else if (card.seriesId.isNotEmpty()) Text("共 ${card.members.size} 章", color = colors.primary,
+                    style = MaterialTheme.typography.bodySmall)
+                Text(card.title, fontSize = if (wide) 26.sp else if (tv) 23.sp else 18.sp,
+                    lineHeight = if (tv) 30.sp else 25.sp, fontWeight = FontWeight.Bold)
                 val authors = card.members.flatMap(Member::authors).distinct().joinToString(" · ")
                 if (authors.isNotEmpty()) Hint(authors)
                 val groups = card.members.map(Member::group).distinct().filter(String::isNotEmpty)
@@ -141,15 +150,18 @@ internal fun BookDetail(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                        if (!wide) cover(Modifier.fillMaxWidth(.38f))
+                    Row(verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(if (tv) 18.dp else 14.dp)) {
+                        if (!wide) cover(if (tv) Modifier.fillMaxWidth(.38f) else Modifier.width(108.dp))
                         summary(Modifier.weight(1f))
                     }
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Row(Modifier.padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    val commands = Modifier.padding(vertical = 6.dp)
+                    Row(if (tv) commands else commands.height(IntrinsicSize.Min),
+                        horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                         val seen = plan.lastRead != null
-                        Command(if (seen) "从头阅读" else "开始阅读", "",
+                        Command(tv, if (seen) "从头阅读" else "开始阅读", "",
                             Modifier.weight(1f), !seen, plan.start != null, pending && target == "start",
                             { pending = false }) { read("start", plan.start) }
                         if (seen) {
@@ -160,7 +172,7 @@ internal fun BookDetail(
                                 card.seriesId.isEmpty() -> "第 ${next.page} 页"
                                 else -> "${next.member.number()} · 第 ${next.page} 页"
                             }
-                            Command("继续阅读", destination, Modifier.weight(1.6f), true,
+                            Command(tv, "继续阅读", destination, Modifier.weight(1.6f), true,
                                 next != null, pending && target == "resume", { pending = false }) {
                                 read("resume", next)
                             }
@@ -169,21 +181,25 @@ internal fun BookDetail(
                 }
                 item(span = { GridItemSpan(maxLineSpan) }) {
                     Text(if (card.seriesId.isEmpty()) "作品资料" else "章节",
-                        fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        fontSize = if (tv) 17.sp else 15.sp, fontWeight = FontWeight.Bold)
                 }
                 items(card.members, key = Member::bookId) { member ->
                     val id = "chapter:" + member.bookId
                     val isLast = member.registration == plan.lastRead?.registration
-                    Row(Modifier.fillMaxWidth().press(pending && target == id, onFocus = { pending = false }) {
+                    Row(Modifier.fillMaxWidth().press(tv, pending && target == id, enabled = tv || member.readable,
+                        onFocus = { pending = false }) {
                         if (member.readable) read(id, ReadingStart(card.seriesId, member, manual = true))
-                    }.background(if (wide || isLast) colors.surfaceVariant else Color.Transparent)
-                        .padding(if (wide) 11.dp else 8.dp),
+                    }.background(when {
+                        !tv -> if (isLast) colors.primaryContainer else colors.surface
+                        wide || isLast -> colors.surfaceVariant
+                        else -> Color.Transparent
+                    }).padding(if (wide) 11.dp else if (tv) 8.dp else 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (!wide && card.seriesId.isNotEmpty()) {
-                            Cover(shelf, member.cover, member.title, message.isNotEmpty(), Modifier.width(44.dp))
+                            Cover(shelf, member.cover, member.title, message.isNotEmpty(), tv, Modifier.width(44.dp))
                         }
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(member.number(), fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            Text(member.number(), fontWeight = FontWeight.Bold, fontSize = if (tv) 15.sp else 14.sp)
                             if (shelf.history.isRead(member)) {
                                 val mark = if (isLast) "已读 · 上次阅读 · 第 ${plan.lastRead.page} 页" else "已读"
                                 Text(mark, color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -210,16 +226,18 @@ internal fun BookDetail(
 
 @Composable
 private fun Command(
-    title: String, subtitle: String, modifier: Modifier,
+    tv: Boolean, title: String, subtitle: String, modifier: Modifier,
     primary: Boolean, enabled: Boolean, focus: Boolean, onFocus: () -> Unit, action: () -> Unit,
 ) {
     val active = primary && enabled
     val background = if (active) colors.primary else colors.surfaceVariant
     val foreground = if (active) colors.onPrimary else if (enabled) colors.onSurface else colors.onSurfaceVariant
-    Column(modifier.press(focus, enabled, onFocus, if (active) colors.onBackground else colors.primary, action).background(background)
-        .heightIn(min = 59.dp).padding(7.dp), verticalArrangement = Arrangement.Center,
+    val box = if (tv) modifier else modifier.fillMaxHeight()
+    Column(box.press(tv, focus, enabled, onFocus, if (active) colors.onBackground else colors.primary, action)
+        .background(background).heightIn(min = if (tv) 59.dp else 52.dp).padding(7.dp), verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(title, color = foreground, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+        Text(title, color = foreground, fontWeight = FontWeight.Bold, fontSize = if (tv) 15.sp else 14.sp,
+            textAlign = if (tv) TextAlign.Unspecified else TextAlign.Center)
         if (subtitle.isNotEmpty()) {
             Text(subtitle, color = foreground, fontSize = 12.sp, lineHeight = 17.sp, textAlign = TextAlign.Center)
         }
