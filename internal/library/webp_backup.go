@@ -1,7 +1,6 @@
 package library
 
 import (
-	"bytes"
 	"crypto/rand"
 	"database/sql"
 	"errors"
@@ -9,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"time"
 
@@ -212,27 +212,40 @@ type webPBackupReceipt struct {
 	before, after string
 }
 
-func (j *packJob) recordWebP(tx *sql.Tx, root string, expected int64) (int64, error) {
+// Capture the accepted edition before any write can fire a legacy trigger.
+// Archive-only recoveries need the verified original page identity once the
+// old, filename-aware payload is replaced.
+func (j *packJob) preserveWebPOrigin(tx *sql.Tx) (hash string, writes int64, err error) {
+	gid := j.book.GID
+	if j.source == "" || !strings.HasPrefix(gid, "local:") {
+		return "", 0, nil
+	}
+	record, err := loadLocalRecord(tx, gid)
+	if err != nil || record.Hash != "" {
+		return record.Hash, 0, err
+	}
+	record.Hash = j.source
+	if err := saveLocalRecord(tx, gid, record); err != nil {
+		return "", 0, err
+	}
+	// A trigger can skip this insert and make an unrelated write instead.
+	return record.Hash, 1, checkWebPOrigin(tx, gid, record.Hash)
+}
+
+func checkWebPOrigin(tx *sql.Tx, gid, hash string) error {
+	record, err := loadLocalRecord(tx, gid)
+	if err != nil {
+		return err
+	}
+	if record.Hash != hash {
+		return errors.New("提交时本地漫画的原件指纹已变化")
+	}
+	return nil
+}
+
+func (j *packJob) recordWebP(tx *sql.Tx, root, localHash string, expected int64) (int64, error) {
 	gid := j.book.GID
 	var writes int64
-	var localHash string
-	// A legacy recovery may rely solely on the old CBZ's filename-aware
-	// digest for reconnection. Preserve its verified page identity before
-	// replacing that registration. Never overwrite an accepted edition.
-	if j.source != "" && strings.HasPrefix(gid, "local:") {
-		record, err := loadLocalRecord(tx, gid)
-		if err != nil {
-			return 0, err
-		}
-		if record.Hash == "" {
-			record.Hash = j.source
-			if err := saveLocalRecord(tx, gid, record); err != nil {
-				return 0, err
-			}
-			writes++
-		}
-		localHash = record.Hash
-	}
 	if j.receipt != nil {
 		if err := j.receipt.record(tx, gid, root, j.target.rel); err != nil {
 			return 0, err
@@ -267,17 +280,12 @@ func (j *packJob) checkWebPRegistration(tx *sql.Tx, root, localHash string) erro
 	if err != nil {
 		return err
 	}
-	if book.Status != "packed" || book.PackedPath != j.target.rel || !book.MatchesPath(j.target.rel) ||
-		!bytes.Equal(book.ComicInfo, j.book.ComicInfo) || currentRoot != root || digest != j.digest {
+	if !reflect.DeepEqual(book, j.book) || currentRoot != root || digest != j.digest {
 		return errors.New("提交时 CBZ 的入库登记已变化")
 	}
 	if localHash != "" {
-		record, err := loadLocalRecord(tx, gid)
-		if err != nil {
+		if err := checkWebPOrigin(tx, gid, localHash); err != nil {
 			return err
-		}
-		if record.Hash != localHash {
-			return errors.New("提交时本地漫画的原件指纹已变化")
 		}
 	}
 	if j.receipt != nil {
