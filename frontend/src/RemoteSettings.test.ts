@@ -9,6 +9,7 @@ vi.mock('@wailsio/runtime', () => ({ Call: { ByName: invoke }, Events: { On: () 
 
 const remote = 'github.com/ulleo/ucm/internal/remote.Service.'
 const off = {
+  background: false, loginStart: false,
   enabled: false, hasPassword: false, running: false, status: '已关闭', computerName: '书房电脑',
   code: '', networks: [], devices: [], apk: null, bindings: [],
 }
@@ -18,6 +19,12 @@ function button(label: string) {
   const found = panel.findAll('button').find(b => b.text() === label)
   expect(found, label).toBeDefined()
   return found!
+}
+
+function toggle(label: string) {
+  const found = panel.findAll('label').find(item => item.text() === label)
+  expect(found, label).toBeDefined()
+  return found!.get<HTMLInputElement>('input[role=switch]')
 }
 
 async function click(label: string) {
@@ -47,8 +54,7 @@ it('未选工作库也能先设置固定密码、开启服务并核对电脑身�
   await open(off)
   expect(panel.text()).toContain('书房电脑')
   expect(panel.text()).toContain('已关闭')
-  const toggle = () => panel.get<HTMLInputElement>('[role=switch]')
-  expect(toggle().element.matches(':disabled')).toBe(true)
+  expect(toggle('开启服务').element.disabled).toBe(true)
   const password = panel.get<HTMLInputElement>('input[type=password]')
   await password.setValue('  ')
   expect(button('设置密码').element.matches(':disabled')).toBe(true)
@@ -57,9 +63,9 @@ it('未选工作库也能先设置固定密码、开启服务并核对电脑身�
   await click('设置密码')
   expect(invoke).toHaveBeenCalledWith(remote + 'SetPassword', ' 访问密码 ')
   expect(password.element.value).toBe('')
-  expect(toggle().element.matches(':disabled')).toBe(false)
+  expect(toggle('开启服务').element.disabled).toBe(false)
   invoke.mockResolvedValueOnce({ ...off, hasPassword: true, enabled: true, status: '等待允许网络', code: 'ABCD-1234-ABCD-1234-ABCD' })
-  await toggle().setValue(true)
+  await toggle('开启服务').setValue(true)
   await flushPromises()
   expect(invoke).toHaveBeenCalledWith(remote + 'SetEnabled', true)
   expect(panel.text()).toContain('等待允许网络')
@@ -77,6 +83,52 @@ const vpn = { id: 'v', name: 'VPN', ip: '10.0.0.5', rememberable: false, mode: '
 const waiting = { ...off, enabled: true, hasPassword: true, status: '等待允许网络', networks: [wifi, vpn], code: 'ABCD-1234-ABCD-1234-ABCD' }
 const allowed = { ...wifi, mode: 'remember', address: '192.168.1.10:8912' }
 const active = { ...waiting, running: true, status: '运行中', networks: [allowed, vpn] }
+
+it('未开启远程阅读也能常驻后台，登录启动依赖后台运行，关闭后台同时取消登录启动', async () => {
+  await open(off)
+  const background = toggle('关闭主窗口后在后台运行')
+  const login = toggle('登录电脑后在后台启动')
+  expect(background.element.checked).toBe(false)
+  expect(background.element.disabled).toBe(false)
+  expect(login.element.checked).toBe(false)
+  expect(login.element.disabled).toBe(true)
+  invoke.mockResolvedValueOnce({ ...off, background: true })
+  await background.setValue(true)
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(remote + 'SetBackground', true, false)
+  expect(login.element.disabled).toBe(false)
+  invoke.mockResolvedValueOnce({ ...off, background: true, loginStart: true })
+  await login.setValue(true)
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(remote + 'SetBackground', true, true)
+  expect(login.element.checked).toBe(true)
+  invoke.mockResolvedValueOnce(off)
+  await background.setValue(false)
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(remote + 'SetBackground', false, false)
+  expect(login.element.checked).toBe(false)
+  expect(login.element.disabled).toBe(true)
+  expect(toggle('开启服务').element.checked).toBe(false)
+})
+
+it('停服保留两项后台设置，保存失败时按电脑实际状态恢复开关', async () => {
+  await open({ ...active, background: true, loginStart: true })
+  const stopped = { ...off, hasPassword: true, background: true, loginStart: true }
+  invoke.mockResolvedValueOnce(stopped)
+  await toggle('开启服务').setValue(false)
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(remote + 'SetEnabled', false)
+  expect(toggle('关闭主窗口后在后台运行').element.checked).toBe(true)
+  expect(toggle('登录电脑后在后台启动').element.checked).toBe(true)
+  invoke.mockRejectedValueOnce(new Error('无法保存后台设置'))
+    .mockResolvedValueOnce({ ...stopped, loginStart: false })
+  await toggle('关闭主窗口后在后台运行').setValue(false)
+  await flushPromises()
+  expect(panel.get('[role=alert]').text()).toContain('无法保存后台设置')
+  expect(toggle('关闭主窗口后在后台运行').element.checked).toBe(true)
+  expect(toggle('登录电脑后在后台启动').element.checked).toBe(false)
+  expect(toggle('开启服务').element.checked).toBe(false)
+})
 
 it('逐个允许网络，只记住可识别的网络，显示实际监听端口和发现故障，撤销后地址消失', async () => {
   await open(waiting)
@@ -146,7 +198,7 @@ it('全库打包时点设置只进入远程阅读，仍可移除单台、改密�
   expect(invoke).toHaveBeenCalledWith(remote + 'SetPassword', '新密码')
   expect(dialog.text()).not.toContain('客厅电视')
   invoke.mockResolvedValueOnce({ ...off, hasPassword: true })
-  await dialog.get('[role=switch]').setValue(false)
+  await toggle('开启服务').setValue(false)
   await flushPromises()
   expect(invoke).toHaveBeenCalledWith(remote + 'SetEnabled', false)
   expect(dialog.text()).toContain('已关闭')
@@ -166,7 +218,7 @@ it('打开时跟随网络变化和新设备，旧查询迟到不会恢复停服�
   invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
   await vi.advanceTimersByTimeAsync(5000)
   invoke.mockResolvedValueOnce({ ...off, hasPassword: true, devices: [phone] })
-  await panel.get('[role=switch]').setValue(false)
+  await toggle('开启服务').setValue(false)
   await flushPromises()
   finish(active)
   await flushPromises()
@@ -180,10 +232,10 @@ it('停服保存失败立即重读真实状态，无网络时可重试，未打�
   const failure = '无法保存设置'
   invoke.mockRejectedValueOnce(new Error(failure))
     .mockResolvedValueOnce({ ...waiting, networks: [], status: '没有可用网络，请连接网络后重试' })
-  await panel.get('[role=switch]').setValue(false)
+  await toggle('开启服务').setValue(false)
   await flushPromises()
   expect(panel.get('[role=alert]').text()).toContain(failure)
-  expect(panel.get<HTMLInputElement>('[role=switch]').element.checked).toBe(true)
+  expect(toggle('开启服务').element.checked).toBe(true)
   expect(panel.text()).not.toContain('192.168.1.10:8912')
   expect(panel.text()).toContain('没有可用网络')
   invoke.mockResolvedValueOnce({ ...active, status: '等待打开工作库' })

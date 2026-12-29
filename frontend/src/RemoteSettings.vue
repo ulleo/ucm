@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { allowNetwork, exportAPK, remoteState, removeDevice, retry, reuse, setEnabled, setPassword, type RemoteNetwork, type RemoteState } from './remote'
+import { allowNetwork, exportAPK, remoteState, removeDevice, retry, reuse, setBackground, setEnabled, setPassword, type RemoteNetwork, type RemoteState } from './remote'
 import UiIcon from './UiIcon.vue'
 
 defineProps<{ remoteOnly: boolean; running?: boolean; library?: { database: string; target: string } }>()
@@ -58,11 +58,11 @@ function usePrevious() {
   })
 }
 
-function changeEnabled(event: Event) {
+function changeSwitch(event: Event, save: (enabled: boolean) => Promise<RemoteState>) {
   const input = event.target as HTMLInputElement
   const enabled = input.checked
   input.checked = !enabled
-  apply(() => setEnabled(enabled))
+  apply(() => save(enabled))
 }
 
 function savePassword() {
@@ -101,7 +101,7 @@ onBeforeUnmount(() => {
         </div>
         <label class="flex shrink-0 items-center gap-2">
           <input type="checkbox" role="switch" :checked="state.enabled" class="size-4 accent-teal-700"
-                 :disabled="busy || !state.hasPassword" @change="changeEnabled">
+                 :disabled="busy || !state.hasPassword" @change="changeSwitch($event, setEnabled)">
           开启服务
         </label>
       </div>
@@ -139,6 +139,25 @@ onBeforeUnmount(() => {
             <option v-if="network.rememberable" value="remember">允许并记住</option>
           </select>
         </div>
+      </section>
+      <section class="space-y-2 border-t border-slate-200 pt-3">
+        <h3 class="font-semibold">后台运行</h3>
+        <div class="flex flex-wrap gap-x-6 gap-y-2">
+          <label class="flex items-center gap-2">
+            <input type="checkbox" role="switch" :checked="state.background" class="size-4 accent-teal-700"
+                   :disabled="busy" @change="changeSwitch($event, value => setBackground(value, false))">
+            关闭主窗口后在后台运行
+          </label>
+          <label class="flex items-center gap-2" :class="{ 'text-slate-500': !state.background }">
+            <input type="checkbox" role="switch" :checked="state.loginStart" class="size-4 accent-teal-700"
+                   :disabled="busy || !state.background" @change="changeSwitch($event, value => setBackground(true, value))">
+            登录电脑后在后台启动
+          </label>
+        </div>
+        <p class="text-xs leading-5 text-slate-600">
+          后台运行时，可从 macOS 菜单栏或 Windows 系统托盘打开主窗口、启停服务或退出 UCM。<br>
+          登录启动时不显示主窗口。关闭后台运行会同时取消登录启动。
+        </p>
       </section>
       <section class="space-y-2 border-t border-slate-200 pt-3">
         <h3 class="font-semibold">已登录设备 · {{ state.devices.length }}</h3>

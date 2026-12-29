@@ -16,20 +16,25 @@ import (
 )
 
 type Options struct {
-	StateDir      string
-	Books         *library.Service
-	ComputerName  string
-	Version       string
-	APK, Manifest []byte
-	PickAPK       func() (string, error)
-	Interfaces    func() []Interface
-	Publish       func(Interface, string, int) (func(), error)
-	StopMonitor   func()
+	StateDir        string
+	Books           *library.Service
+	ComputerName    string
+	Version         string
+	APK, Manifest   []byte
+	PickAPK         func() (string, error)
+	Interfaces      func() []Interface
+	Publish         func(Interface, string, int) (func(), error)
+	StopMonitor     func()
+	LoginLaunch     bool
+	SetLoginItem    func(bool, func(string) error) error
+	ControlsChanged func()
 	// Seal and Open use the current user's credential store.
 	Seal, Open func([]byte) ([]byte, error)
 }
 
 type State struct {
+	Background   bool                    `json:"background"`
+	LoginStart   bool                    `json:"loginStart"`
 	Enabled      bool                    `json:"enabled"`
 	Running      bool                    `json:"running"`
 	HasPassword  bool                    `json:"hasPassword"`
@@ -43,12 +48,13 @@ type State struct {
 }
 
 type config struct {
-	Enabled        bool
-	Salt, Verifier []byte
-	Root, Sealed   []byte
-	Networks       map[string]bool
-	Port           int
-	Grants         []grant
+	Background, LoginStart bool
+	Enabled                bool
+	Salt, Verifier         []byte
+	Root, Sealed           []byte
+	Networks               map[string]bool
+	Port                   int
+	Grants                 []grant
 }
 
 type Service struct {
@@ -73,6 +79,16 @@ type Service struct {
 func New(options Options) *Service {
 	s := &Service{options: options, links: make(map[Interface]*link), access: make(map[string]*access)}
 	s.failure = s.load()
+	// A login task may outlive a disabled preference. Never restore the
+	// identity, start listeners or open a window for a stale task.
+	if options.LoginLaunch && (!s.cfg.Background || !s.cfg.LoginStart || s.failure != nil) {
+		s.cfg = config{}
+		s.closed = true
+		if options.StopMonitor != nil {
+			options.StopMonitor()
+		}
+		return s
+	}
 	s.apk = verifyPackage(options.APK, options.Manifest)
 	for _, grant := range s.cfg.Grants {
 		s.authorize(grant)
@@ -168,6 +184,7 @@ func (s *Service) Reuse(id string) (State, error) {
 }
 
 func (s *Service) Retry() (State, error) {
+	defer s.controlsChanged()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failure != nil {
@@ -190,6 +207,7 @@ func (s *Service) Retry() (State, error) {
 
 func (s *Service) state() State {
 	out := State{Enabled: s.cfg.Enabled, HasPassword: len(s.cfg.Verifier) != 0, Status: "已关闭", ComputerName: s.options.ComputerName, Code: checksum(s.cfg.Root)}
+	out.Background, out.LoginStart = s.cfg.Background, s.cfg.LoginStart
 	out.Networks = s.refresh()
 	out.APK = s.apk
 	out.Bindings = []library.ViewerBinding{}
@@ -245,6 +263,7 @@ func (s *Service) SetPassword(password string) (State, error) {
 	salt := make([]byte, 16)
 	rand.Read(salt)
 	hash := verify(password, salt)
+	defer s.controlsChanged()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.cfg
@@ -259,6 +278,7 @@ func (s *Service) SetPassword(password string) (State, error) {
 }
 
 func (s *Service) SetEnabled(enable bool) (State, error) {
+	defer s.controlsChanged()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if enable && len(s.cfg.Verifier) == 0 {
