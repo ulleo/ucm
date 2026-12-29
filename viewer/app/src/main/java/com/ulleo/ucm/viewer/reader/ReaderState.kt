@@ -12,6 +12,7 @@ import com.ulleo.ucm.viewer.ViewerRemote
 import com.ulleo.ucm.viewer.shelf.Member
 import com.ulleo.ucm.viewer.shelf.ReadingProgress
 import com.ulleo.ucm.viewer.shelf.ReadingStart
+import com.ulleo.ucm.viewer.shelf.registration
 import kotlinx.coroutines.*
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -70,7 +71,7 @@ internal class ReaderState(
     val index get() = members.indexOfFirst { it.bookId == scene?.pos?.book?.member?.bookId }
 
     private fun key(member: Member) = with(remote.library) {
-        "${remote.computerId}/$workspaceId/$targetId/${member.pathId}"
+        "${remote.computerId}/$workspaceId/$targetId/${member.registration}"
     }
 
     fun mode(member: Member) = ReadingMode.entries.firstOrNull {
@@ -185,7 +186,7 @@ internal class ReaderState(
             // Persist page changes immediately. Coalesce motion within a strip
             // instead of rewriting device preferences on every display frame.
             pendingPosition = drawn.progress
-            if (last?.pathId != drawn.progress.pathId || last.page != drawn.progress.page ||
+            if (last?.registration != drawn.progress.registration || last.page != drawn.progress.page ||
                 last.finished != drawn.progress.finished) flush()
             else if (savePosition?.isActive != true) savePosition = scope.launch { delay(180); flush() }
         }

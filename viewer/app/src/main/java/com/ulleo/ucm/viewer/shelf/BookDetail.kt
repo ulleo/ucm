@@ -173,7 +173,7 @@ internal fun BookDetail(
                 }
                 items(card.members, key = Member::bookId) { member ->
                     val id = "chapter:" + member.bookId
-                    val isLast = member.pathId == plan.lastRead?.pathId
+                    val isLast = member.registration == plan.lastRead?.registration
                     Row(Modifier.fillMaxWidth().press(pending && target == id, onFocus = { pending = false }) {
                         if (member.readable) read(id, ReadingStart(card.seriesId, member, manual = true))
                     }.background(if (wide || isLast) colors.surfaceVariant else Color.Transparent)
