@@ -171,7 +171,7 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
             panel = Panel.Settings
         } else {
             remote = link.remote(saved.token, library, device.cache(saved)) { reason ->
-                if (link === connection) invalidate(reason)
+                viewModelScope.launch { if (link === connection) invalidate(reason) }
             }
             panel = Panel.Books
         }
@@ -233,6 +233,7 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun checkUpdate() = operate {
+        clearInstaller()
         update = null
         val info = checkNotNull(connection).update(checkNotNull(login).token)
         if (info.applicationId != BuildConfig.APPLICATION_ID) invalid()
