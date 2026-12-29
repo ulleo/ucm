@@ -9,11 +9,102 @@ name: Desktop
 permissions:
   contents: read
 
+# 预览版和正式版从同一份已发布记录递增，直到 Release 上传完成再分配下一号。
+concurrency:
+  group: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'ucm-viewer-release' || github.run_id }}
+
 jobs:
+  viewer:
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UCM_VIEWER_CERT_SHA256: ${{ vars.UCM_VIEWER_CERT_SHA256 }}
+    outputs:
+      latest: ${{ steps.history.outputs.latest }}
+      manifest: ${{ steps.checksums.outputs.manifest }}
+      apk: ${{ steps.checksums.outputs.apk }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.6.0'
+      - name: 核对发布提交，取得最近一次随附的 Viewer（含预览版）
+        id: history
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEW_TAG: ${{ github.event.created }}
+        shell: bash
+        run: |
+          test "$NEW_TAG" = true
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/commits/$GITHUB_REF" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "$repo/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha)" = "$GITHUB_SHA"
+          echo "UCM_RELEASE_TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
+          mkdir -p build/previous
+          gh api --paginate --slurp "$repo/releases?per_page=100" |
+            jq -r 'add | map(select(.draft == false)) | sort_by(.published_at,.id) | reverse | .[].tag_name' > build/tags
+          echo "latest=$(head -n 1 build/tags)" >> "$GITHUB_OUTPUT"
+          first=true
+          while IFS= read -r previous; do
+            tree=$(git ls-tree "refs/tags/$previous" -- viewer)
+            # 仅跳过尚无 Android 工程的旧标签，已有 Viewer 却缺件时必须停止。
+            test -n "$tree" || continue
+            gh release download "$previous" --repo "$GITHUB_REPOSITORY" --dir build/previous \
+              --pattern ucm-viewer.apk --pattern ucm-viewer.json --pattern SHA256SUMS.txt
+            first=false
+            break
+          done < build/tags
+          echo "UCM_VIEWER_FIRST=$first" >> "$GITHUB_ENV"
+      - name: 验证 Viewer
+        run: |
+          node --test viewer-package.test.mjs
+          gradle -p viewer :app:testDebugUnitTest
+      - name: 复用已核验的原包或构建一份新 APK
+        id: prepare
+        run: node viewer-build.mjs prepare
+      - name: 签名并核验新的发布 APK
+        if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && steps.prepare.outputs.sign == 'true'
+        env:
+          UCM_VIEWER_KEYSTORE_BASE64: ${{ secrets.UCM_VIEWER_KEYSTORE_BASE64 }}
+          UCM_VIEWER_KEY_ALIAS: ${{ secrets.UCM_VIEWER_KEY_ALIAS }}
+          UCM_VIEWER_STORE_PASSWORD: ${{ secrets.UCM_VIEWER_STORE_PASSWORD }}
+          UCM_VIEWER_KEY_PASSWORD: ${{ secrets.UCM_VIEWER_KEY_PASSWORD }}
+        run: node viewer-build.mjs sign
+      - name: 固定本次桌面封装和独立下载的文件摘要
+        id: checksums
+        working-directory: build/viewer
+        run: |
+          test -s ucm-viewer.json
+          test -s ucm-viewer.apk
+          echo "manifest=$(sha256sum ucm-viewer.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "apk=$(sha256sum ucm-viewer.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ucm-viewer-${{ github.sha }}
+          path: |
+            build/viewer/ucm-viewer.apk
+            build/viewer/ucm-viewer.json
+          if-no-files-found: error
+
   desktop:
+    needs: viewer
     if: github.event.deleted != true
     env:
       EXPORT_INSTALLERS: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
+      UCM_VIEWER_CERT_SHA256: ${{ vars.UCM_VIEWER_CERT_SHA256 }}
+      UCM_VIEWER_MANIFEST_SHA256: ${{ needs.viewer.outputs.manifest }}
     strategy:
       fail-fast: false
       matrix:
@@ -34,6 +125,10 @@ jobs:
           cache-dependency-path: go.sum
       - run: npm ci
       - run: npm test
+      - uses: actions/download-artifact@v8
+        with:
+          name: ucm-viewer-${{ github.sha }}
+          path: build/viewer
       - name: 指定构建与启动验收版本
         shell: bash
         run: |
@@ -106,7 +201,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: desktop
+    needs: [viewer, desktop]
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
     runs-on: ubuntu-latest
     permissions:
@@ -117,25 +212,33 @@ jobs:
           pattern: ucm-*-${{ github.sha }}
           path: installers
           merge-multiple: true
-      - name: 核对标签与 main，发布双平台安装包
+      - name: 核对标签与 main，发布桌面安装包和同一份 Viewer
         working-directory: installers
         env:
           GH_TOKEN: ${{ github.token }}
+          PREVIOUS_RELEASE: ${{ needs.viewer.outputs.latest }}
+          VIEWER_APK: ${{ needs.viewer.outputs.apk }}
+          VIEWER_MANIFEST: ${{ needs.viewer.outputs.manifest }}
         run: |
           tag="$GITHUB_REF_NAME"
           repo="repos/$GITHUB_REPOSITORY"
           test "$(gh api "$repo/commits/$GITHUB_REF" --jq .sha)" = "$GITHUB_SHA"
           test "$(gh api "$repo/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha)" = "$GITHUB_SHA"
+          # 重跑旧的失败任务时不能覆盖其间已发布的新构建号。
+          current=$(gh api --paginate --slurp "$repo/releases?per_page=100" |
+            jq -r 'add | map(select(.draft == false)) | max_by(.published_at,.id) | .tag_name // ""')
+          test "$current" = "$PREVIOUS_RELEASE"
           test -s ucm-macOS-arm64.dmg
           test -s ucm-macOS-x64.dmg
           test -s ucm.zip
+          printf '%s  ucm-viewer.apk\n%s  ucm-viewer.json\n' "$VIEWER_APK" "$VIEWER_MANIFEST" | sha256sum --check --strict
           arm="ucm-$tag-macOS-arm64.dmg"
           intel="ucm-$tag-macOS-x64.dmg"
           zip="ucm-$tag-windows-x64.zip"
           mv ucm-macOS-arm64.dmg "$arm"
           mv ucm-macOS-x64.dmg "$intel"
           mv ucm.zip "$zip"
-          packages=("$arm" "$intel" "$zip")
+          packages=("$arm" "$intel" "$zip" ucm-viewer.apk ucm-viewer.json)
           sha256sum "${packages[@]}" > SHA256SUMS.txt
           flags=()
           if [[ "$tag" == *-preview.* ]]; then flags+=(--prerelease --latest=false); fi
