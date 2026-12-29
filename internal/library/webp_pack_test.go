@@ -55,7 +55,7 @@ func TestWebPPackNumbersOnlyPicturesAndHonorsDisable(t *testing.T) {
 	}
 	editPack(t, s, "UPDATE manga SET source_path=?", dir)
 	r, err := s.Pack("ehv:42")
-	if err != nil || len(r.Skipped) != 0 {
+	if err != nil || r.Pages != 3 || len(r.Skipped) != 0 {
 		t.Fatal(r, err)
 	}
 	path := filepath.Join(p.Kavita, r.Path)
