@@ -62,6 +62,31 @@ class ReaderTest {
         assertEquals("invalid", runCatching { reader.page(next.copy(page = 17), 0) }.code())
     }
 
+    @Test fun reusingTheSamePathForAnotherGidNeverTransfersOrOverwritesProgress() {
+        val disk = mutableMapOf<String, String?>()
+        val old = first.copy(bookId = "ehv:42")
+        val other = first.copy(bookId = "local:42")
+        val book = Card("book", "雨", listOf(old))
+        val replaced = book.copy(members = listOf(other))
+        val history = History(disk, disk::putAll)
+        fun read(member: Member, page: Int, scan: Long) {
+            val data = Session("s", "pkg", scan, listOf(member), 4, false, List(4) { PageSize(10, 20, 1) })
+            val pos = Position(Book(member, data), page)
+            history.displayed(Viewport(100, 200, Layout.Whole).progress(pos, 0, ""))
+        }
+        read(old, 3, 1)
+        assertFalse(history.isRead(other))
+        assertNull(history.plan(replaced).resume)
+        assertTrue(history.recent(listOf(replaced)).isEmpty())
+        read(other, 2, 2)
+        val restored = History(disk, disk::putAll)
+        assertEquals(3, restored.plan(book).resume?.page)
+        assertEquals(2, restored.plan(replaced).resume?.page)
+        restored.scanned(2, listOf(Removal(first.pathId, 2)))
+        assertFalse(History(disk).isRead(old))
+        assertTrue(History(disk).isRead(other))
+    }
+
     @Test fun resumeRestoresOnlyTheSameImageAndCompletesOnlyAtTheBottom() = runBlocking {
         val start = ReadingStart("seasons", first, 4, "same", .25f)
         val reader = Reader(Desktop(), start)
@@ -70,7 +95,7 @@ class ReaderTest {
         assertEquals(200, view.restore(page, start, "same"))
         assertEquals(0, view.restore(page, start, "new"))
         assertFalse(view.progress(page, 200, "same").finished)
-        assertEquals(ReadingProgress("spring", 4, 4, 14, true, "same", .5f),
+        assertEquals(ReadingProgress("spring", "1", 4, 4, 14, true, "same", .5f),
             view.progress(page, 400, "same"))
         assertEquals(1, reader.reopen(page.copy(page = 15)).page)
         assertEquals(1, Reader(Desktop(), start.copy(page = 15)).start().page)

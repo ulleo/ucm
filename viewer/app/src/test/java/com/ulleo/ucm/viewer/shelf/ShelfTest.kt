@@ -50,7 +50,7 @@ class ShelfTest {
 
     @Test fun interruptedOrMixedBatchesCannotReplaceCatalogOrClearReadMarks() = runBlocking {
         val shelf = Shelf(remote, history)
-        history.displayed(ReadingProgress("one", 2, 3, 1, false))
+        history.displayed(ReadingProgress("one", "1", 2, 3, 1, false))
         remote.replies.add(page(listOf(seasons)))
         val old = shelf.refresh(null)
         val cleanup = """[{"pathId":"one","scan":2}]"""
@@ -71,8 +71,8 @@ class ShelfTest {
         val entries = mutableMapOf<String, String?>()
         val device = History(entries, entries::putAll)
         val shelf = Shelf(remote, device)
-        device.displayed(ReadingProgress("one", 4, 4, 1, true))
-        device.displayed(ReadingProgress("two", 3, 4, 2, false))
+        device.displayed(ReadingProgress("one", "1", 4, 4, 1, true))
+        device.displayed(ReadingProgress("two", "2", 3, 4, 2, false))
         remote.replies.add(page(listOf(seasons)))
         val old = shelf.refresh(null)
         val cleanup = """[{"pathId":"one","scan":2},{"pathId":"two","scan":2}]"""
@@ -145,21 +145,21 @@ class ShelfTest {
 
     @Test fun detailAndBackgroundReturnKeepTheOriginalCardUntilShelfResumesOrRecentIsReselected() {
         val window = Browse(history)
-        history.displayed(ReadingProgress("one", 1, 4, 0, false))
-        history.displayed(ReadingProgress("rain", 1, 5, 0, false))
+        history.displayed(ReadingProgress("one", "1", 1, 4, 0, false))
+        history.displayed(ReadingProgress("rain", "5", 1, 5, 0, false))
         window.show(Catalog("v1", listOf(seasons, rain), emptyList()))
         assertEquals(listOf(seasons, rain), window.cards)
         window.select(Recent)
         assertEquals(listOf(rain, seasons), window.cards)
         window.open(seasons)
-        history.displayed(ReadingProgress("two", 2, 6, 0, false))
+        history.displayed(ReadingProgress("two", "2", 2, 6, 0, false))
         window.resume()
         window.back()
         assertEquals(listOf(rain, seasons), window.cards)
         assertEquals(seasons.cardId, window.focus)
         window.resume()
         assertEquals(listOf(seasons, rain), window.cards)
-        history.displayed(ReadingProgress("rain", 2, 5, 0, false))
+        history.displayed(ReadingProgress("rain", "5", 2, 5, 0, false))
         window.select(Recent)
         assertEquals(listOf(rain, seasons), window.cards)
     }

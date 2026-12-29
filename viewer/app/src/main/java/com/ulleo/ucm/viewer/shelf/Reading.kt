@@ -20,7 +20,7 @@ data class ReadingStart(
 
 @Serializable
 data class ReadingProgress(
-    val pathId: String, val page: Int, val total: Int, val scan: Long,
+    val pathId: String, val bookId: String = "", val page: Int, val total: Int, val scan: Long,
     val finished: Boolean, val imageId: String = "", val offset: Float = 0f,
 )
 
@@ -42,7 +42,15 @@ internal data class Removal(val pathId: String, val scan: Long)
 @Serializable
 private data class Visit(val order: Long, val position: ReadingProgress)
 
-// Per-path preference entries keep the UI update and persistence tied to the
+// Path IDs use URL-safe base64. A legacy entry without a GID stays on disk
+// under its old key, ineligible for matching until an explicit removal.
+private fun registration(pathId: String, bookId: String) =
+    if (bookId.isEmpty()) pathId else "$pathId/$bookId"
+
+internal val Member.registration get() = registration(pathId, bookId)
+internal val ReadingProgress.registration get() = registration(pathId, bookId)
+
+// Per-registration preference entries keep the UI update and persistence tied to the
 // same display event. Order comes from this device, never the wall clock.
 internal class History(
     stored: Map<String, *> = emptyMap<String, String>(),
@@ -52,34 +60,34 @@ internal class History(
         private set
     private val records = stored.filterKeys { it != "scan" }.values.mapNotNull { raw ->
         (raw as? String)?.let { runCatching { Json.decodeFromString<Visit>(it) }.getOrNull() }
-    }.associateByTo(mutableMapOf()) { it.position.pathId }
+    }.associateByTo(mutableMapOf()) { it.position.registration }
     private var sequence = records.values.maxOfOrNull(Visit::order) ?: 0
 
     fun displayed(progress: ReadingProgress) {
-        if (progress.pathId.isBlank()) return
+        if (progress.pathId.isBlank() || progress.bookId.isBlank()) return
         val entry = Visit(++sequence, progress)
-        records[progress.pathId] = entry
-        save(mapOf(progress.pathId to Json.encodeToString(entry)))
+        records[progress.registration] = entry
+        save(mapOf(progress.registration to Json.encodeToString(entry)))
     }
 
     fun scanned(through: Long, removed: List<Removal>) {
         if (through <= scan) return
         val changes = mutableMapOf<String, String?>("scan" to through.toString())
-        for (event in removed) {
-            val read = records[event.pathId]?.position ?: continue
-            if (event.scan in (read.scan + 1)..through) {
-                records.remove(event.pathId)
-                changes[event.pathId] = null
-            }
+        val events = removed.associateBy(Removal::pathId)
+        records.entries.removeAll { (key, visit) ->
+            val event = events[visit.position.pathId] ?: return@removeAll false
+            if (event.scan !in (visit.position.scan + 1)..through) return@removeAll false
+            changes[key] = null
+            true
         }
         scan = through
         save(changes)
     }
 
-    fun isRead(member: Member) = member.pathId in records
+    fun isRead(member: Member) = member.registration in records
 
     private fun latest(card: Card) =
-        card.members.mapNotNull { records[it.pathId] }.maxByOrNull(Visit::order)
+        card.members.mapNotNull { records[it.registration] }.maxByOrNull(Visit::order)
 
     fun recent(cards: List<Card>): List<Card> =
         cards.mapNotNull { card -> latest(card)?.let { card to it.order } }
@@ -90,7 +98,7 @@ internal class History(
         val start = members.firstOrNull(Member::readable)?.let { ReadingStart(card.seriesId, it) }
         val last = latest(card)?.position
             ?: return ReadingPlan(start, null, null)
-        val index = members.indexOfFirst { it.pathId == last.pathId }
+        val index = members.indexOfFirst { it.registration == last.registration }
         val current = members[index]
         val resume = when {
             current.readable && !last.finished ->
