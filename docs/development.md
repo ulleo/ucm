@@ -236,7 +236,7 @@ EhViewer 同步期间，若已入库作品因书库离线或单包路径不安�
 | [书目](../internal/library/viewer_catalog.go)与[书架](../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/) | 短事务读已提交资料，事务外折叠系列。每批 256 张卡，游标绑定设备、库和快照，2 分钟过期。完整版本未变仍补取路径清理信息。大书目把前 24 张卡的预览（至多 128 KiB）与完整索引原子写入同一个缓存文件，重开可先显示预览。预览不参与版本确认、最近阅读排序或进度清理。[详情](../internal/library/viewer_detail.go)和封面各自核对版本。见[书架与历史测试](../viewer/app/src/test/java/com/ulleo/ucm/viewer/shelf/) |
 | [开册与取页](../internal/library/viewer_reader.go)及[客户端阅读器](../viewer/app/src/main/java/com/ulleo/ucm/viewer/reader/) | `open` 固定包版本并返回章序和[图像尺寸](../internal/pagecodec/viewer.go)。图头读取上限 256 KiB，PNG 的 `eXIf` 与 JPEG、TIFF 方向均在分段前应用。每次 `page` 或 `check` 重开核验，命中预取也要核实操作、包、页码和区段。预开册首次实际取图或复核通过前，仍按新开册门槛让出打包资源。客户端最多预取两个区段合计 8 MiB，正文仅驻内存。`close` 或闲置 5 分钟使会话失效。见[服务端测试](../internal/library/viewer_test.go)和[翻页与迟到响应](../viewer/app/src/test/java/com/ulleo/ucm/viewer/reader/ReaderTest.kt) |
 | [打包优先](../internal/library/viewer_http.go) | 替换过程中暂停对应册。批量打包和转换期间先拒绝预取和封面，按转码占用情况暂停开册、跨章和取页。重试由读者发起 |
-| [设备授权](../internal/remote/auth.go)与[换库](../internal/library/viewer_bindings.go) | 配置写入 `desktop.yaml` 同级的 `viewer/` 目录。`remote.json` 保存网络、电脑身份和设备授权，密码仅存随机盐和 Argon2id 验证值，设备凭证仅存摘要。`libraries.json` 保存库身份、路径登记和清理证据 |
+| [设备授权](../internal/remote/auth.go)与[换库](../internal/library/viewer_bindings.go) | 配置写入 `desktop.yaml` 同级的 `viewer/` 目录。`remote.json` 保存网络、电脑身份和设备授权，密码仅存随机盐和 Argon2id 验证值，设备凭证仅存摘要。`libraries.json` 保存库身份、路径登记和清理证据。书目记录独占路径，开册复核通过后补记当前册，覆盖书架未刷新时直接从详情打开新入库包的情况 |
 | [电脑更新包](../internal/remote/update.go)与[设备验包](../viewer/app/src/main/java/com/ulleo/ucm/viewer/Update.kt) | 有效登录可请求 `update/info` 和 `update/apk`，只提供固定内嵌文件，无需打开工作库。设备核对长度、摘要、应用标识、签名、版本名和构建号，交系统确认安装。启动时仅清理安装缓存里已安装或更旧的同应用 APK，保留新版和未完成文件 |
 
 ### 回归与真机验收

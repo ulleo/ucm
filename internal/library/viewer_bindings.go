@@ -19,13 +19,6 @@ type ViewerBinding struct {
 	Target   string `json:"target"`
 }
 
-func (v *Viewer) Bindings() []ViewerBinding {
-	scope := v.scope()
-	v.mu.Lock()
-	defer v.mu.Unlock()
-	return v.bindingsLocked(scope)
-}
-
 // DesktopState lets the settings panel stay responsive even while a
 // foreground write owns the library lock. A false result means try later.
 func (v *Viewer) DesktopState() (ViewerLibrary, []ViewerBinding, bool) {
@@ -54,14 +47,12 @@ func (v *Viewer) bindingsLocked(scope viewerScope) []ViewerBinding {
 	return out
 }
 
-// Track registrations, never what a device has opened or its position. This
-// survives path edits before the next complete target scan.
-func (v *Viewer) rememberPaths(scope viewerScope, shelf shelfData) error {
+// Called with v.mu held after fold has cleared PathID for conflicting claims.
+// Persist only the registrations, never device activity or position.
+func (v *Viewer) rememberPathsLocked(scope viewerScope, books []shelfBook) error {
 	if scope.TargetID == "" {
 		return nil
 	}
-	v.mu.Lock()
-	defer v.mu.Unlock()
 	if scope != v.current {
 		return errBusy
 	}
@@ -70,8 +61,8 @@ func (v *Viewer) rememberPaths(scope viewerScope, shelf shelfData) error {
 			continue
 		}
 		var paths map[string]string
-		for _, b := range shelf.books {
-			if !shelf.exclusive(b.rel) || b.Status != "packed" && r.Removed[scope.pathID(b.rel)] != 0 || r.Paths[b.rel] == b.BookID || scope.pathID(b.rel) == "" {
+		for _, b := range books {
+			if b.PathID == "" || r.Paths[b.rel] == b.BookID || b.Status != "packed" && r.Removed[b.PathID] != 0 {
 				continue
 			}
 			if paths == nil {

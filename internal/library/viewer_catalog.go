@@ -280,11 +280,12 @@ func (v *Viewer) catalog(scope viewerScope, req viewerRequest) (*viewerCatalog, 
 	if err != nil {
 		return nil, retryViewer
 	}
-	if err := v.rememberPaths(scope, shelf); err != nil {
-		return nil, retryViewer
-	}
 	result := shelf.fold(scope)
 	v.mu.Lock()
+	if err := v.rememberPathsLocked(scope, shelf.books); err != nil {
+		v.mu.Unlock()
+		return nil, retryViewer
+	}
 	result.Scan, result.Removed = v.cleanups(scope, req.Scan)
 	v.mu.Unlock()
 	encoded, _ := json.Marshal([]any{result.Groups, result.Cards})
