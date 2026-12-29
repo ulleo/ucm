@@ -70,8 +70,14 @@ func (d *ViewerSettings) CheckDirectory() error {
 	if dir, err := safepath.Physical(d.dir); err != nil || dir != d.dir {
 		return errViewerDirectory
 	}
+	return d.CheckOutputDirectory(d.dir)
+}
+
+// CheckOutputDirectory also protects sources when the user requests a
+// per-account login item outside the Viewer profile.
+func (d *ViewerSettings) CheckOutputDirectory(path string) error {
 	if sources := d.protected.Load(); sources != nil {
-		_, err := sources.check(d.dir)
+		_, err := sources.check(path)
 		return err
 	}
 	return nil
