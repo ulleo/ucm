@@ -174,14 +174,19 @@ func MarkChanged(tx *sql.Tx, before cbz.Book) error {
 	if before.Status != "packed" {
 		return nil
 	}
-	after, err := cbz.Load(tx, before.GID)
-	if err != nil {
+	changed, err := packedOutputChanged(tx, before)
+	if err != nil || !changed {
 		return err
 	}
-	if slices.Equal(before.Candidates, after.Candidates) && bytes.Equal(before.ComicInfo, after.ComicInfo) {
-		return nil
-	}
 	return MarkStale(tx, before.GID)
+}
+
+func packedOutputChanged(tx *sql.Tx, before cbz.Book) (bool, error) {
+	after, err := cbz.Load(tx, before.GID)
+	if err != nil {
+		return false, err
+	}
+	return !slices.Equal(before.Candidates, after.Candidates) || !bytes.Equal(before.ComicInfo, after.ComicInfo), nil
 }
 
 // MarkStale keeps the old archive path available for a later rebuild.

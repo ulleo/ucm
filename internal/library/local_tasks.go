@@ -3,6 +3,7 @@ package library
 import (
 	"database/sql"
 	"errors"
+	"reflect"
 	"slices"
 
 	"github.com/ulleo/ucm/internal/local"
@@ -56,16 +57,40 @@ func (s *Service) PendingLocalPreview() *LocalPreviewRef {
 }
 
 func (s *Service) StartLocalPreview(id string) (string, error) {
-	return s.startTask(localPreviewPhase, func(_ *sql.DB, paths Paths, report tasks.Report) (tasks.Result, error) {
-		saved := &localPreviewTask{database: paths.Database}
-		preview, err := s.previewLocal(id, report, saved.scan)
+	return s.startTask(localPreviewPhase, func(db *sql.DB, paths Paths, report tasks.Report) (tasks.Result, error) {
+		src, err := localScanSource(db, id)
 		if err != nil {
 			return tasks.Result{}, err
 		}
-		result := tasks.Result{
-			SourceID: id, SourceName: preview.Source.Name,
-			Total: len(preview.Items), PreviewWarnings: len(preview.Warnings),
+		saved := &localPreviewTask{database: paths.Database}
+		inv, root, err := readLocalInventory(src, "扫描", report, saved.scan)
+		if err != nil {
+			return tasks.Result{}, err
 		}
+		// Do not hold a write transaction while hashing the originals. Build
+		// the confirmation token from the same revision we commit below.
+		result := tasks.Result{SourceID: id, SourceName: src.Name}
+		var preview LocalPreview
+		err = inTransaction(db, func(tx *sql.Tx) error {
+			scope := scanScope{mode: quickScan, localSource: id}
+			if err := reconcile(tx, paths, readableScanRoot(paths.Kavita), scope, report, &result); err != nil {
+				return err
+			}
+			input, err := readLocalScanInput(tx, paths.Database, id, report)
+			if err != nil {
+				return err
+			}
+			if !reflect.DeepEqual(src, input.src) {
+				return errLocalExpired
+			}
+			preview, err = input.preview(inv, root)
+			return err
+		})
+		if err != nil {
+			return tasks.Result{}, err
+		}
+		preview.rankChapters()
+		result.Total, result.PreviewWarnings = len(preview.Items), len(preview.Warnings)
 		saved.newPaths = make(map[string]bool)
 		for i, c := range preview.Items {
 			// A pointer into the input slice would keep every local book in

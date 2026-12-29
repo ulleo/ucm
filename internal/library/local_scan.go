@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/ulleo/ucm/internal/local"
 	"github.com/ulleo/ucm/internal/safepath"
@@ -17,6 +18,10 @@ type LocalCandidate struct {
 	GID     string          `json:"gid"`
 	Matches []string        `json:"matches"`
 	Current *local.Metadata `json:"current"`
+
+	// Filled only for display, after the confirmation token is computed.
+	NumberRank *int `json:"number_rank,omitempty"`
+	VolumeRank *int `json:"volume_rank,omitempty"`
 }
 
 type LocalPreview struct {
@@ -35,26 +40,58 @@ type localScanInput struct {
 type localInventoryReader func(local.Source, func(int, int, string)) (local.Inventory, error)
 
 func (s *Service) PreviewLocal(id string) (LocalPreview, error) {
-	return s.previewLocal(id, func(int, int, string) {}, local.ScanWithProgress)
-}
-
-func (s *Service) previewLocal(id string, report tasks.Report, read localInventoryReader) (LocalPreview, error) {
+	report := func(int, int, string) {}
 	input, err := readSnapshot(s, func(db sqliteReader) (localScanInput, error) {
 		return readLocalScanInput(db, s.path, id, report)
 	})
 	if err != nil {
 		return LocalPreview{}, err
 	}
-	return scanLocal(input, "扫描", report, read)
+	preview, err := scanLocal(input, "扫描", report, local.ScanWithProgress)
+	if err == nil {
+		preview.rankChapters()
+	}
+	return preview, err
+}
+
+func (scan *LocalPreview) rankChapters() {
+	// The two ComicInfo hints are independent. A blank has no rank so it
+	// stays last in either direction, even when the first real rank is 0.
+	rank := func(value func(*local.Metadata) string, key func(string) chapterKey, set func(*LocalCandidate, *int)) {
+		var keys []chapterKey
+		var rows []*LocalCandidate
+		for i := range scan.Items {
+			c := &scan.Items[i]
+			if text := strings.TrimSpace(value(&c.Item.Metadata)); text != "" {
+				keys = append(keys, key(text))
+				rows = append(rows, c)
+			}
+		}
+		ranks := chapterRanks(keys)
+		for i, c := range rows {
+			set(c, &ranks[i])
+		}
+	}
+	rank(func(m *local.Metadata) string { return m.Number },
+		func(s string) chapterKey { return newChapterKey(s, false, "") },
+		func(c *LocalCandidate, r *int) { c.NumberRank = r })
+	rank(func(m *local.Metadata) string { return m.Volume },
+		func(s string) chapterKey { return regularNumberKey(normalizedNumber(s)) },
+		func(c *LocalCandidate, r *int) { c.VolumeRank = r })
+}
+
+func localScanSource(db sqliteReader, id string) (local.Source, error) {
+	src, err := readLocalSource(db, id)
+	if err == nil && src.Disabled {
+		return local.Source{}, errors.New("该本地来源已停用，请先启用。")
+	}
+	return src, err
 }
 
 func readLocalScanInput(db sqliteReader, database, id string, report tasks.Report) (localScanInput, error) {
-	src, err := readLocalSource(db, id)
+	src, err := localScanSource(db, id)
 	if err != nil {
 		return localScanInput{}, err
-	}
-	if src.Disabled {
-		return localScanInput{}, errors.New("该本地来源已停用，请先启用。")
 	}
 	report(0, 0, src.Name+" · 正在读取工作库")
 	books, err := readLocalBooks(db)
@@ -62,20 +99,31 @@ func readLocalScanInput(db sqliteReader, database, id string, report tasks.Repor
 }
 
 func scanLocal(input localScanInput, stage string, report tasks.Report, read localInventoryReader) (LocalPreview, error) {
-	var scan LocalPreview
-	src, books := input.src, input.books
+	inv, root, err := readLocalInventory(input.src, stage, report, read)
+	if err != nil {
+		return LocalPreview{}, err
+	}
+	return input.preview(inv, root)
+}
+
+func readLocalInventory(src local.Source, stage string, report tasks.Report, read localInventoryReader) (local.Inventory, os.FileInfo, error) {
 	root, err := os.Stat(src.Root)
 	if err != nil {
-		return scan, err
+		return local.Inventory{}, nil, err
 	}
 	prefix := src.Name + " · " + stage + " · "
 	inv, err := read(src, func(current, total int, message string) {
 		report(current, total, prefix+message)
 	})
-	if err != nil {
-		return scan, err
+	if err == nil {
+		report(0, 0, prefix+"正在比对工作库记录")
 	}
-	report(0, 0, prefix+"正在比对工作库记录")
+	return inv, root, err
+}
+
+func (input localScanInput) preview(inv local.Inventory, root os.FileInfo) (LocalPreview, error) {
+	var scan LocalPreview
+	src, books := input.src, input.books
 	// An offline drive may have hidden aliases when its rules were saved.
 	if err := checkLocalBoundaries(src, books); err != nil {
 		return scan, err
@@ -96,7 +144,8 @@ func scanLocal(input localScanInput, stage string, report tasks.Report, read loc
 			scan.Items[i].Item.Metadata = *current[c.GID]
 		}
 	}
-	scan.Token, err = localToken(input.database, books, inv.Gaps, scan)
+	token, err := localToken(input.database, books, inv.Gaps, scan)
+	scan.Token = token
 	return scan, err
 }
 

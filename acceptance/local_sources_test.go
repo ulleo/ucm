@@ -214,8 +214,8 @@ func reconnectSpecial(t *testing.T, s *library.Service, bonus local.Source, gid 
 		t.Fatalf("移除特典盘应保留已入库的特典 %+v", plan)
 	}
 	check(t, s.RemoveLocalSource(bonus.ID, plan.Token))
-	if r := complete(t, s, s.StartDeepScan); r.Total != 1 || r.Verified != 1 || r.Removed != 0 || len(r.Warnings)+len(r.Errors) != 0 {
-		t.Fatalf("深度校验应只核对 EhViewer 第 1 章 %+v", r)
+	if r := complete(t, s, s.StartDeepScan); r.Total != 1 || r.EHVArchives != 1 || r.LocalArchives != 3 || r.Verified != 4 || r.Removed != 0 || len(r.Warnings)+len(r.Errors) != 0 {
+		t.Fatalf("深度扫描应同时核对下载章节、本地章节和已解除来源关联的特典 %+v", r)
 	}
 	detached, err := s.Detail(gid)
 	check(t, err)

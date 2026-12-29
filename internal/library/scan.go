@@ -23,16 +23,20 @@ const (
 )
 
 func (s *Service) StartScan() (string, error) {
-	return s.startScan(quickScan)
+	return s.startScan(quickScan, false)
 }
 
 func (s *Service) StartDeepScan() (string, error) {
-	return s.startScan(deepScan)
+	return s.startScan(deepScan, false)
 }
 
-func (s *Service) startScan(mode scanMode) (string, error) {
+func (s *Service) StartDeepScanWithWebP() (string, error) {
+	return s.startScan(deepScan, true)
+}
+
+func (s *Service) startScan(mode scanMode, checkSources bool) (string, error) {
 	return s.startTask(string(mode), func(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) {
-		return s.scan(db, p, report, mode)
+		return s.scan(db, p, report, mode, checkSources)
 	})
 }
 
@@ -102,34 +106,51 @@ func skipConflicts(folders []scanFolder, result *tasks.Result) ([]scanFolder, ma
 	return unique, conflicts
 }
 
-func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report, mode scanMode) (tasks.Result, error) {
+func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report, mode scanMode, checkSources bool) (tasks.Result, error) {
 	var result tasks.Result
+	if mode == deepScan && p.Download == "" && p.Kavita == "" {
+		return result, errors.New("请先设置目标书库或 EhViewer 下载目录。")
+	}
 	report(0, 0, "正在读取下载源和导出库")
-	folders, err := s.scanFolders(p, &result)
-	if err != nil {
-		return result, err
+	download := readableScanRoot(p.Download)
+	syncDownloads := download != nil
+	var folders []scanFolder
+	var data map[string]*gallery
+	var err error
+	if syncDownloads {
+		folders, err = s.scanFolders(p, &result)
+		if err != nil {
+			return result, err
+		}
+		data, err = loadExport(p.Export)
+		if err != nil {
+			return result, err
+		}
+	} else if mode != deepScan || p.Kavita == "" {
+		return result, errors.New("下载目录不存在或无法读取，请在「漫画来源」中检查 EhViewer 下载目录。")
+	} else if p.Download != "" {
+		result.Warnings = append(result.Warnings, "EhViewer 下载目录不可用，已跳过下载同步和缺源清理。")
 	}
 	folders, conflicts := skipConflicts(folders, &result)
-	data, err := loadExport(p.Export)
-	if err != nil {
-		return result, err
-	}
-	if data == nil {
+	if syncDownloads && data == nil {
 		result.Warnings = append(result.Warnings, "EhViewer 导出库未配置或不存在。新增漫画按文件夹名建档，已有漫画保留原资料。")
 	}
-	available := archiveRootAvailable(p.Kavita)
+	root := readableScanRoot(p.Kavita)
 	missing := make(map[string]bool)
 	tx, err := db.Begin()
 	if err != nil {
 		return result, err
 	}
 	defer tx.Rollback()
-	unlinked, err := unlinkedBooks(tx)
-	if err != nil {
-		return result, err
+	var unlinked map[string]string
+	if len(folders) > 0 {
+		unlinked, err = unlinkedBooks(tx)
+		if err != nil {
+			return result, err
+		}
 	}
 	var library *cbz.Library
-	if available && len(unlinked) > 0 {
+	if root != nil && len(unlinked) > 0 {
 		library, err = cbz.NewLibrary(tx, p.Kavita, p.Download, p.Export)
 		if err != nil {
 			return result, err
@@ -144,33 +165,12 @@ func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report, mode scanMode) 
 			continue
 		}
 		g := data[folder.gid]
-		// Without the library, only an effective metadata change can
-		// invalidate an existing archive. Preserve all other previous states.
-		var before cbz.Book
-		if !available && g != nil {
-			before, err = cbz.Load(tx, folder.gid)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
-				return result, err
-			}
-		}
 		added, err := importGallery(tx, folder.gid, folder.path, folder.title, g)
 		if err != nil {
 			return result, err
 		}
 		if data != nil && g == nil {
 			missing[folder.gid] = added
-		}
-		if before.Status == "packed" {
-			if err := MarkChanged(tx, before); err != nil {
-				return result, err
-			}
-			var stale bool
-			if err := tx.QueryRow("SELECT status='organized' FROM manga WHERE gid=?", folder.gid).Scan(&stale); err != nil {
-				return result, err
-			}
-			if stale {
-				result.StalePacked++
-			}
 		}
 		if added {
 			result.New++
@@ -179,7 +179,18 @@ func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report, mode scanMode) 
 		}
 		result.Total++
 	}
-	if err := reconcile(tx, p, available, conflicts, mode, report, &result); err != nil {
+	scope := scanScope{mode: mode, syncDownloads: syncDownloads, conflicts: conflicts}
+	if len(data) != 0 {
+		// The live writer holds an immediate transaction. A separate reader
+		// sees the last committed metadata, and is only queried for archives
+		// we couldn't open. Don't reconstruct every book twice on a quick scan.
+		scope.beforeSync, err = s.openReader()
+		if err != nil {
+			return result, err
+		}
+		defer scope.beforeSync.Close()
+	}
+	if err := reconcile(tx, p, root, scope, report, &result); err != nil {
 		return result, err
 	}
 	if len(missing) > 0 {
@@ -191,8 +202,22 @@ func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report, mode scanMode) 
 			result.Warnings = append(result.Warnings, warning)
 		}
 	}
+	var originals []sourceWebPBook
+	if checkSources {
+		originals, err = sourceWebPBooks(tx, folders)
+		if err != nil {
+			return result, err
+		}
+	}
+	if syncDownloads && !os.SameFile(download, readableScanRoot(p.Download)) {
+		return result, errors.New("扫描期间下载目录已变化或离线，已撤销本次扫描")
+	}
 	if err := tx.Commit(); err != nil {
 		return result, fmt.Errorf("扫描结果提交失败，已回滚：%w", err)
+	}
+	// Never hold the write transaction for a long, read-only pixel check.
+	if checkSources {
+		inspectSourceWebP(originals, report, &result)
 	}
 	return result, nil
 }
