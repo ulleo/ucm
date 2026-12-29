@@ -42,8 +42,8 @@ internal data class Scene(
     }
 }
 
-// Assemble the visible window first. A prepared page is never a drawable tile
-// until the desktop authorizes this operation. Only still-visible tiles survive a scroll.
+// Only verified data from the current session can become a drawable tile.
+// Reuse still-visible tiles when rebuilding the window during a scroll.
 internal class ReadingWindow(
     private val reader: Reader,
     private val viewport: (Position) -> Viewport,
@@ -79,7 +79,7 @@ internal class ReadingWindow(
             for (slice in view.slices(cursor, y)) {
                 val old = previous?.tiles?.find { it.slice.pos == cursor && it.slice.part == slice.part }
                 val picture = old?.picture ?: try {
-                    decode(reader.page(cursor, slice.part), slice)
+                    reader.picture(slice)
                 } catch (failure: ViewerFailure) {
                     if (failure.code != "bad_page" || !strip || firstTile == 0) throw failure
                     // Show the entire preceding tail before the next gesture
@@ -139,28 +139,38 @@ internal class ReadingWindow(
     }
 
     suspend fun authorize(scene: Scene) {
-        for (tile in scene.tiles) {
+        if (reader.ready(scene)) return
+        // The tiles in this scene have already passed individual page/part
+        // checks. Revalidate each open book once, even across a long strip.
+        val visible = scene.tiles.distinctBy { it.slice.pos.book }
+        for (tile in visible) {
             requested = tile.slice.pos
-            reader.check(tile.slice.pos, tile.slice.part)
+            reader.recheckVisible(scene, tile.slice)
         }
     }
 
     suspend fun prepare(scene: Scene, direction: Int) {
         if (direction > 0 && scene.blocked != null) return
-        val edge = (if (direction > 0) scene.tiles.last() else scene.tiles.first()).slice
-        val part = edge.part + direction
-        if (part in 0 until edge.pos.size.parts) {
-            reader.prefetch(edge.pos, part)
-        } else {
-            val crossing = edge.pos.page + direction !in 1..edge.pos.book.data.total
-            try {
-                val next = reader.turn(edge.pos, direction, prefetch = true) ?: return
-                reader.prefetch(next, if (direction > 0) 0 else next.size.parts - 1)
-            } catch (failure: ViewerFailure) {
-                // An adjacent volume never invalidates the visible one.
-                // The foreground turn rechecks it and decides whether to skip.
-                if (!crossing) throw failure
+        // One background transfer at a time. Decode the immediate neighbours,
+        // then keep compressed data for up to two further parts.
+        suspend fun neighbour(edge: Slice, step: Int, immediate: Boolean): Slice? {
+            val part = edge.part + step
+            val next = if (part in 0 until edge.pos.size.parts) edge.copy(part = part) else {
+                val crossing = edge.pos.page + step !in 1..edge.pos.book.data.total
+                if (crossing && (!immediate || step != direction)) return null
+                val pos = reader.turn(edge.pos, step, prefetch = true) ?: return null
+                edge.copy(pos = pos, part = if (step > 0) 0 else pos.size.parts - 1)
             }
+            reader.prefetch(next.pos, next.part, if (immediate) viewport(next.pos).imageWidth(next.pos) else 0)
+            return next.takeIf { it.pos.book === edge.pos.book }
         }
+
+        val first = scene.tiles.first().slice
+        val last = scene.tiles.last().slice
+        var cursor = neighbour(if (direction > 0) last else first, direction, true)
+        if (direction > 0 || scene.blocked == null) {
+            neighbour(if (direction > 0) first else last, -direction, true)
+        }
+        repeat(2) { cursor = neighbour(cursor ?: return, direction, false) }
     }
 }

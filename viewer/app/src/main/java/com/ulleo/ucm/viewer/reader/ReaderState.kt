@@ -1,6 +1,7 @@
 package com.ulleo.ucm.viewer.reader
 
 import android.content.SharedPreferences
+import android.view.ViewConfiguration
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.*
@@ -33,9 +34,10 @@ internal class ReaderState(
     private val prefs: SharedPreferences,
     private val start: ReadingStart,
     private val tv: Boolean,
+    clock: () -> Long = System::nanoTime,
     private val onProgress: (ReadingProgress) -> Unit,
 ) {
-    private val reader = Reader(remote, start)
+    private val reader = Reader(remote, start, clock)
     private val window = ReadingWindow(reader, ::viewport)
     private var bounds = IntSize.Zero
     private var targetSize = IntSize.Zero
@@ -65,7 +67,60 @@ internal class ReaderState(
     var drag by mutableFloatStateOf(0f)
     var preview by mutableStateOf<Scene?>(null)
     var dragging = 0
-    private var pendingScroll = 0f
+    private var previewFailed = false
+    private var pendingScroll by mutableFloatStateOf(0f)
+
+    // Only translate the tiles already on screen. A check in flight must
+    // neither expose the adjacent part nor move the saved reading position.
+    val stripPreview: Float get() {
+        val current = scene ?: return 0f
+        if (!current.strip || problem != null) return 0f
+        val first = current.tiles.first().slice
+        val last = current.tiles.last().slice
+        val height = current.view.height
+        val atStart = first.part == 0 && first.pos.page == 1 && first.pos.book.member == members.firstOrNull()
+        val atEnd = last.part + 1 == last.pos.size.parts && last.pos.page == last.pos.book.data.total &&
+            last.pos.book.member == members.lastOrNull()
+        val lower = if (atStart) first.top.coerceAtMost(0) else -height
+        val upper = if (atEnd || current.boundary != null || current.blocked != null)
+            (last.bottom - height).coerceAtLeast(0) else height
+        return pendingScroll.coerceIn(lower.toFloat(), upper.toFloat())
+    }
+
+    // Signed amount of empty space at the leading (-) or trailing (+) edge.
+    val gap: Float get() {
+        val frame = scene ?: return 0f
+        if (!frame.strip) return if (preview == null) -translation else 0f
+        val shift = stripPreview
+        return if (shift < 0f) (shift - frame.tiles.first().slice.top).coerceAtMost(0f)
+        else if (shift > 0f) (shift + frame.view.height - frame.tiles.last().slice.bottom).coerceAtLeast(0f)
+        else 0f
+    }
+
+    // The released turn owns its authorization until it completes. A second
+    // finger stroke has its own origin, independent of the settling animation.
+    private var turning = false
+    private var queuedTurns = 0
+    private var followDrag by mutableFloatStateOf(0f)
+    // Give a small initial movement visual feedback. No request, page turn
+    // or tap decision until Android's normal touch slop has been crossed.
+    var initialDrag by mutableFloatStateOf(0f)
+    private var committedDrag by mutableFloatStateOf(0f)
+    val translation: Float get() {
+        val width = bounds.width.toFloat()
+        val distance = drag + committedDrag + followDrag + initialDrag
+        // At most one adjacent scene can be verified at a time.
+        if (preview == null) return distance.coerceIn(-width, width)
+        return if (drag < 0) distance.coerceIn(-width, 0f) else distance.coerceIn(0f, width)
+    }
+    val stroke get() = if (turning) followDrag else drag
+
+    private fun clearTurns() {
+        turning = false
+        queuedTurns = 0
+        followDrag = 0f
+    }
+
     private var gesture = 0L
     private var authorizedGesture = -1L
     private var blockedGesture = -1L
@@ -139,6 +194,10 @@ internal class ReaderState(
     }
 
     private fun submit(action: (suspend () -> Unit)? = null) {
+        if (turning) {
+            clearTurns()
+            resetDrag()
+        }
         if (work?.isActive == true && problem == null) pendingScroll = 0f
         work?.cancel()
         if (action != null) ahead?.cancel()
@@ -171,7 +230,10 @@ internal class ReaderState(
                     if (problem != null || preview != null) retainWindow()
                     // A resize or volume step can finish after finger-up.
                     // Drain any coalesced movement without waiting for a new touch.
-                    if (problem == null && scene?.strip == true && abs(pendingScroll) >= 1f) {
+                    if (problem == null && turning) {
+                        work = null
+                        continueTurns()
+                    } else if (problem == null && scene?.strip == true && abs(pendingScroll) >= 1f) {
                         work = null
                         scroll(0f)
                     }
@@ -200,6 +262,7 @@ internal class ReaderState(
             zoom = 1f
             pan = Offset.Zero
         }
+        reader.visibleBook = next.pos.book.takeUnless { next.acrossChapters }
         layoutScene = next
         scene = next
         replacement = null
@@ -207,10 +270,27 @@ internal class ReaderState(
         retainWindow()
     }
 
+    fun tileVisible(layout: Scene, slice: Slice): Boolean {
+        if (!layout.strip) {
+            // A narrow picture can leave a landscape viewport before the page does.
+            val width = layout.view.width
+            val center = width / 2f
+            val left = center + pan.x + translation + ((width - slice.width) / 2 - center) * zoom
+            return left < width && left + slice.width * zoom > 0f
+        }
+        val current = scene ?: return false
+        val shift = current.offset - layout.offset + stripPreview
+        return slice.bottom > shift && slice.top - shift < current.view.height
+    }
+
     // Called after the window's content has actually been drawn. A preview,
     // failed navigation or an animation frame never advances reading history.
     fun shown(drawn: Scene) {
         if (drawn !== scene || !foreground || drawn === lastDrawn || problem != null) return
+        // An intermediate seam can already be off screen when its load
+        // finishes. Only record the settled set of visible tiles.
+        if (drawn.strip && abs(pendingScroll) >= 1f) return
+        if (!drawn.strip && !tileVisible(drawn, drawn.tiles.first().slice)) return
         val previous = lastDrawn
         val last = previous?.anchor
         lastDrawn = drawn
@@ -235,7 +315,12 @@ internal class ReaderState(
                 last.finished != drawn.anchor.finished) flush()
             else if (savePosition?.isActive != true) savePosition = scope.launch { delay(180); flush() }
         }
-        if (ahead?.isActive == true && drawn.samePictures(previous)) return
+        // A queued turn is already fetching this neighbour.
+        if (queuedTurns != 0 || followDrag != 0f || drawn.samePictures(previous) && ahead?.isCancelled != true) return
+        prepare(drawn)
+    }
+
+    private fun prepare(drawn: Scene) {
         ahead?.cancel()
         ahead = scope.launch {
             if (drawn.strip) delay(110)
@@ -244,14 +329,10 @@ internal class ReaderState(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (e: ViewerFailure) {
-                // Busy or offline prefetch must not interrupt a visible page. A
-                // confirmed invalid edition stops animation and blocks reuse.
+                // Defer the error to an actual foreground fetch. A definitive
+                // session or edition failure also invalidates the neighbours.
                 ensureActive()
-                if (drawn.samePictures(scene) && e.code in setOf("updated", "expired", "unavailable")) {
-                    work?.cancel()
-                    loading = false
-                    reject(e, drawn.pos)
-                }
+                if (e.code in setOf("updated", "expired", "unavailable")) reader.clearPrepared()
             } catch (_: Exception) {
                 // Surface invalid responses if a foreground request still fails.
             }
@@ -266,7 +347,45 @@ internal class ReaderState(
         pendingPosition = null
     }
 
+    private var volumeRepeat: Job? = null
+    private var heldVolume = 0
+
+    fun releaseVolume() {
+        heldVolume = 0
+        volumeRepeat?.cancel()
+        volumeRepeat = null
+    }
+
+    fun volumeKey(direction: Int, down: Boolean, repeat: Int) {
+        if (!down) {
+            if (heldVolume == direction) releaseVolume()
+            return
+        }
+        // Android repeat events can arrive faster than a network page.
+        // Let one timer own the hold and never cancel an unfinished step.
+        if (repeat != 0 || heldVolume == direction) return
+        releaseVolume()
+        if (problem != null || scene == null) return
+        heldVolume = direction
+        var previous = scene?.progress
+        step(direction)
+        var request = work
+        volumeRepeat = scope.launch {
+            delay(ViewConfiguration.getLongPressTimeout().toLong())
+            while (foreground && volume && problem == null) {
+                request?.join()
+                val current = scene?.progress ?: break
+                if (problem != null || work !== request || current == previous) break
+                previous = current
+                step(direction)
+                request = work
+                delay(300)
+            }
+        }
+    }
+
     fun toggleVolume() {
+        releaseVolume()
         volume = !volume
         prefs.edit { putBoolean("volume", volume) }
     }
@@ -345,7 +464,10 @@ internal class ReaderState(
     }
 
     private fun reject(error: ViewerFailure, target: Position?) {
+        releaseVolume()
+        clearTurns()
         resetDrag()
+        reader.clearPrepared()
         problem = error
         failed = target
         if (error.code != "updated") return
@@ -413,7 +535,7 @@ internal class ReaderState(
     fun zoom(factor: Float, delta: Offset, center: Offset) {
         val current = scene ?: return
         if (current.strip) return
-        if (dragging != 0) {
+        if (dragging != 0 || turning) {
             resetDrag()
             submit { retainWindow() }
         }
@@ -436,31 +558,94 @@ internal class ReaderState(
     fun swipe(distance: Float) {
         if (!foreground || problem != null) return
         val current = scene ?: return
-        drag = (drag + distance).coerceIn(-bounds.width.toFloat(), bounds.width.toFloat())
+        val width = bounds.width.toFloat()
+        if (turning) {
+            followDrag = (followDrag + distance).coerceIn(-width, width)
+            return
+        }
+        drag = (drag + distance).coerceIn(-width, width)
         if (drag == 0f) return
         val direction = if (drag < 0) 1 else -1
         if (dragging == direction) return
         dragging = direction
+        previewFailed = false
         preview = null
         forward = direction
         submit {
-            val adjacent = next(current.pos, direction)
+            val adjacent = try {
+                next(current.pos, direction)
+            } catch (failure: ViewerFailure) {
+                currentCoroutineContext().ensureActive()
+                if (dragging != direction) throw failure
+                // A peek can still be cancelled. Retry only on a real turn.
+                reader.clearPrepared()
+                previewFailed = true
+                return@submit
+            }
             currentCoroutineContext().ensureActive()
             if (dragging == direction) preview = adjacent
             else finishSwipe(direction, adjacent, true)
         }
     }
 
+    private fun continueTurns() {
+        turning = false
+        val current = scene ?: return
+        if (current.strip) {
+            clearTurns()
+            return
+        }
+        if (queuedTurns != 0) {
+            val direction = queuedTurns.compareTo(0)
+            queuedTurns -= direction
+            forward = direction
+            submit {
+                // A released stroke can outlive the preceding page. Start its
+                // motion while the next page is being checked, just as during
+                // a live drag. Only the page number can fill the gap so far.
+                val target = coroutineScope {
+                    val incoming = async { next(current.pos, direction) }
+                    animate(0f, -direction * bounds.width * .5f, animationSpec = tween(95)) { value, _ ->
+                        drag = value
+                    }
+                    incoming.await()
+                }
+                if (target == null) queuedTurns = 0
+                finishSwipe(direction, target, commit = true)
+            }
+            turning = true
+        } else if (followDrag != 0f) {
+            val delta = followDrag
+            followDrag = 0f
+            swipe(delta)
+        }
+    }
+
     fun settle(fling: Boolean) {
+        val commit = fling || abs(stroke) > bounds.width * .26f
+        if (turning) {
+            if (commit) {
+                queuedTurns -= followDrag.compareTo(0f)
+                // Keep the released position until its predecessor arrives.
+                // Resetting just the finger delta would snap the old page back.
+                committedDrag = translation - drag
+            }
+            followDrag = 0f
+            return
+        }
         val direction = dragging
         if (direction == 0) return
         val target = preview
-        val commit = fling || abs(drag) > bounds.width * .26f
         dragging = 0
         // A fast release can overtake the first page request. Let that
         // operation finish the turn instead of cancelling it and starting over.
-        if (commit && target == null && work?.isActive == true) return
-        submit { finishSwipe(direction, target, commit, recheck = true) }
+        if (commit && previewFailed) {
+            val current = scene ?: return
+            submit { finishSwipe(direction, next(current.pos, direction), commit = true) }
+        } else if (!commit || target != null || work?.isActive != true) {
+            submit { finishSwipe(direction, target, commit, recheck = true) }
+        }
+        turning = commit
     }
 
     private suspend fun finishSwipe(direction: Int, target: Scene?, commit: Boolean, recheck: Boolean = false) {
@@ -477,17 +662,29 @@ internal class ReaderState(
             // Only a preview already authorized for this drag may move during
             // the final check. Never commit its picture or progress on failure.
             if (recheck && destination != null) launch { window.authorize(destination) }
-            animate(drag, end, animationSpec = tween(130)) { value, _ -> drag = value }
+            if (followDrag == 0f && abs(end - translation) >= 1f) {
+                drag = translation
+                committedDrag = 0f
+                val duration = (140 * abs(end - drag) / bounds.width).roundToInt().coerceIn(64, 130)
+                animate(drag, end, animationSpec = tween(duration)) { value, _ -> drag = value }
+            }
         }
         if (destination == null) {
+            // A cancelled peek does not redraw a new scene. Restart only a
+            // cancelled prefetch, never loop on a completed failed attempt.
+            val interrupted = !commit && !previewFailed && ahead?.isCancelled == true
             resetDrag()
+            if (interrupted) scene?.let(::prepare)
             if (commit) edge(direction)
         } else display(destination)
     }
 
     private fun resetDrag() {
+        committedDrag = 0f
+        initialDrag = 0f
         drag = 0f
         dragging = 0
+        previewFailed = false
         preview = null
     }
 
@@ -519,35 +716,53 @@ internal class ReaderState(
                 if (shiftVisible()) continue
                 val move = pendingScroll.toInt()
                 forward = move.compareTo(0)
-                val moved = window.scroll(current, move, tv)
+                val moved = try {
+                    window.scroll(current, move, tv)
+                } catch (failure: ViewerFailure) {
+                    currentCoroutineContext().ensureActive()
+                    // A transient failure on a withdrawn request should not
+                    // cover the original page. Always propagate invalidation.
+                    val remaining = pendingScroll.toInt()
+                    val withdrawn = remaining != move &&
+                        (pendingScroll * move <= 0f || current.shifted(remaining) != null)
+                    if (!withdrawn || failure.code !in setOf("busy", "retry", "offline", "bad_page")) throw failure
+                    retainWindow()
+                    continue
+                }
                 // A reversal during loading may have brought the finger back
                 // into the original tiles. Keep those pictures and their playback.
                 currentCoroutineContext().ensureActive()
-                if (gesture == id && pendingScroll.toInt() != move && shiftVisible()) continue
-                display(moved)
-                if (!moved.strip) {
-                    pendingScroll = 0f
-                    break
+                if (gesture != id || pendingScroll.toInt() != move && (shiftVisible() || pendingScroll * move <= 0f)) {
+                    retainWindow()
+                    continue
                 }
-                if (moved.blocked != null && move > 0) {
+                if (!moved.strip) pendingScroll = 0f
+                else if (moved.blocked != null && move > 0) {
                     blockedGesture = id
                     pendingScroll = 0f
                 } else pendingScroll -= move
+                display(moved)
+                if (!moved.strip) break
             }
         }
     }
 
     fun beginGesture() {
+        initialDrag = 0f
+        releaseVolume()
         gesture++
     }
 
     fun pause() {
+        releaseVolume()
         flush()
         tap?.cancel()
         foreground = false
+        reader.clearPrepared()
         work?.cancel()
         if (problem == null) problem = replacement?.issue
         ahead?.cancel()
+        clearTurns()
         resetDrag()
         loading = false
         pendingScroll = 0f

@@ -39,13 +39,60 @@ internal data class Position(val book: Book, val page: Int) {
     val size get() = checkNotNull(book.sizes[page - 1])
 }
 
-internal class Reader(private val remote: ViewerRemote, private val entry: ReadingStart) {
+internal class Reader(
+    private val remote: ViewerRemote, private val entry: ReadingStart,
+    private val clock: () -> Long = System::nanoTime,
+) {
     private val json = Json { ignoreUnknownKeys = true }
     var order: List<Member> = emptyList()
         private set
 
     private val transfers = Semaphore(2)
-    private val prepared = mutableMapOf<Pair<Position, Int>, ViewerBytes>()
+    // Bytes come from a successful page operation, bound to a particular
+    // book session, package version, page and part. No disk or cross-reader cache.
+    private inner class Prepared(val data: ViewerBytes) {
+        var received = clock()
+        var width = -1
+        var picture: Picture? = null
+        val size get() = data.bytes.size + (picture?.first?.allocationByteCount ?: 0)
+    }
+    private val budget = minOf(24L shl 20, Runtime.getRuntime().maxMemory() / 12).toInt()
+    private val prepared = LinkedHashMap<Pair<Position, Int>, Prepared>(8, .75f, true)
+    var visibleBook: Book? = null
+
+    fun clearPrepared() = prepared.clear()
+
+    private fun Prepared.fresh(pos: Position) =
+        pos.book === visibleBook && clock() - received < 30_000_000_000L
+
+    fun ready(scene: Scene) = scene.tiles.all { (slice) ->
+        prepared[slice.pos to slice.part]?.fresh(slice.pos) == true
+    }
+
+    suspend fun recheckVisible(scene: Scene, sample: Slice) {
+        check(sample.pos, sample.part)
+        // Timestamp this book immediately. A slow second chapter must not
+        // extend the first chapter's permission to reuse its visible parts.
+        val now = clock()
+        for ((slice) in scene.tiles) {
+            if (slice.pos.book === sample.pos.book) prepared[slice.pos to slice.part]?.received = now
+        }
+    }
+
+    private fun store(key: Pair<Position, Int>, entry: Prepared) {
+        if (entry.data.bytes.size > budget) return
+        prepared[key] = entry
+        // Retain compressed data in preference to speculative bitmaps.
+        while (prepared.size > 5) prepared.remove(prepared.keys.first())
+        var excess = prepared.values.sumOf { it.size } - budget
+        for (item in prepared.values) {
+            if (excess <= 0) return
+            excess -= item.picture?.first?.allocationByteCount ?: 0
+            item.picture = null
+            item.width = -1
+        }
+        while (excess > 0) excess -= prepared.remove(prepared.keys.first())!!.size
+    }
 
     private fun request(pos: Position, part: Int) = JSONObject()
         .put("session", pos.book.data.session).put("packageVersion", pos.book.data.packageVersion)
@@ -78,21 +125,55 @@ internal class Reader(private val remote: ViewerRemote, private val entry: Readi
         }
     }
 
-    suspend fun prefetch(pos: Position, part: Int) {
-        if (pos to part in prepared) return
-        val bytes = fetch(pos, part, true)
-        if (bytes.bytes.size > 8 shl 20) return
-        prepared[pos to part] = bytes
-        while (prepared.size > 2 || prepared.values.sumOf { it.bytes.size } > 8 shl 20) {
-            prepared.remove(prepared.keys.first())
+    suspend fun prefetch(pos: Position, part: Int, width: Int = 0) {
+        val key = pos to part
+        val entry = prepared[key] ?: Prepared(fetch(pos, part, true))
+        if (entry.data.bytes.size > budget) return
+        // A foreground turn can cancel decoding. Publish the verified bytes
+        // first so cancellation never forces a second download.
+        store(key, entry)
+        if (width > 0 && width != entry.width) {
+            try {
+                entry.picture = predecode(entry.data, width, budget - entry.data.bytes.size)
+                entry.width = width
+                store(key, entry)
+            } catch (e: ViewerFailure) {
+                prepared.remove(key)
+                throw e
+            }
         }
     }
 
     suspend fun page(pos: Position, part: Int): ViewerBytes {
         val hit = prepared[pos to part] ?: return fetch(pos, part, false)
-        check(pos, part)
-        prepared.remove(pos to part)
-        return hit
+        if (!hit.fresh(pos)) {
+            check(pos, part)
+            hit.received = clock()
+        }
+        return hit.data
+    }
+
+    suspend fun picture(slice: Slice): Picture {
+        val key = slice.pos to slice.part
+        val hit = prepared[key]
+        val data = page(slice.pos, slice.part)
+        if (hit != null && hit.width == slice.width) hit.picture?.let { return it }
+        val entry = hit ?: Prepared(data)
+        val picture = try {
+            decode(data, slice)
+        } catch (e: ViewerFailure) {
+            // A corrupt speculative response must get one real foreground
+            // fetch before the reader offers retry or skip.
+            if (hit == null) throw e
+            prepared.remove(key)
+            return picture(slice)
+        }
+        if (picture.movie == null) {
+            entry.picture = picture
+            entry.width = slice.width
+        }
+        store(key, entry)
+        return picture
     }
 
     private val sessions = LinkedHashMap<String, Book>(4, .75f, true)

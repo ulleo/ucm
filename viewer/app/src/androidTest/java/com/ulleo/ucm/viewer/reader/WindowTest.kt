@@ -18,6 +18,12 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class WindowTest {
+    private class TestClock : () -> Long {
+        private var nanos = 0L
+        override fun invoke() = nanos
+        fun expire() { nanos += 31_000_000_000L }
+    }
+
     private val prefs = InstrumentationRegistry.getInstrumentation().context.getSharedPreferences("reader-test", 0)
     private val chapters = listOf("spring", "summer", "fall").map { Member(it, "id-$it", readable = true) }
     private val entry = ReadingStart("seasons", chapters.first())
@@ -49,14 +55,219 @@ class WindowTest {
         }
     }
 
+    @Test fun onlyStillPicturesWithinTheRemainingBudgetAreDecodedAhead() = runBlocking {
+        val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
+        val data = ByteArrayOutputStream().apply {
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, this)
+            bitmap.recycle()
+        }
+        val still = ViewerBytes(data.toByteArray(), contentType = "image/png")
+        assertNull(predecode(still, 100, 39_999))
+        assertNotNull(predecode(still, 100, 40_000))
+        for (type in listOf("gif", "webp")) {
+            val bytes = InstrumentationRegistry.getInstrumentation().context.assets.open("reader/0.$type").use { it.readBytes() }
+            assertNull(predecode(ViewerBytes(bytes, contentType = "image/$type"), 100, 8 shl 20))
+        }
+    }
+
+    @Test fun stripFollowsTouchWithoutAdvancingHistoryOrShowingAnUncheckedPage() = runBlocking {
+        val desktop = StripDesktop(listOf(500), pages = 2)
+        val checking = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun post(path: String, body: String): String {
+                if (path == "check") {
+                    checking.complete(Unit)
+                    release.await()
+                    throw ViewerFailure("updated", "漫画已更新")
+                }
+                return desktop.post(path, body)
+            }
+        }
+        val marks = mutableListOf<ReadingProgress>()
+        val clock = TestClock()
+        val state = ReaderState(this, remote, prefs, ReadingStart("", desktop.members.first()), false, clock = clock, onProgress = marks::add)
+        try {
+            withTimeout(4000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                val original = state.scene!!
+                state.shown(original)
+                desktop.prefetched.await()
+                clock.expire()
+                state.beginGesture()
+                state.scroll(80f)
+                checking.await()
+                assertEquals(80f, state.stripPreview, 0f)
+                state.scroll(90f)
+                assertEquals(70f, state.gap, 0f)
+                assertSame(original, state.scene)
+                assertNull(state.preview)
+                state.shown(original)
+                release.complete(Unit)
+                while (state.problem == null) delay(5)
+                assertEquals("updated", state.problem?.code)
+                assertNull(state.scene)
+                assertNull(state.preview)
+                assertEquals(listOf(original.progress), marks)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun queuedSwipesNeverBypassRejectionOfTheFirstTurn() = runBlocking {
+        val desktop = Desktop(total = 4)
+        val clock = TestClock()
+        val state = ReaderState(this, desktop, prefs, entry.copy(member = chapters.last()), false, clock = clock) {}
+        try {
+            withTimeout(4000) {
+                state.resume()
+                state.resize(IntSize(100, 100))
+                while (state.scene == null) delay(5)
+                state.shown(state.scene!!)
+                desktop.ready.complete(Unit)
+                desktop.prepared.await()
+                clock.expire()
+                repeat(3) {
+                    state.beginGesture()
+                    state.swipe(-60f)
+                    val held = state.translation
+                    assertTrue("拖动越过整屏", held in -100f..0f)
+                    state.settle(true)
+                    assertEquals("松手时反跳", held, state.translation, 0f)
+                }
+                while (state.problem == null) delay(5)
+                assertEquals("expired", state.problem?.code)
+                assertEquals(1, state.scene!!.pos.page)
+                assertNull(state.preview)
+                assertEquals(0f, state.translation, 0f)
+                assertEquals(2, desktop.pages)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun aReversedSwipeNeverCountsTheHiddenChapterAsRead() = runBlocking {
+        checkReversal(fail = false)
+        checkReversal(fail = true)
+    }
+
+    private suspend fun CoroutineScope.checkReversal(fail: Boolean) {
+        val desktop = StripDesktop(listOf(500, 500))
+        val waiting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        lateinit var state: ReaderState
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun post(path: String, body: String): String {
+                // Simulate a draw if a stale seam is committed before rechecking.
+                if (path == "check" && release.isCompleted) state.shown(state.scene!!)
+                return desktop.post(path, body)
+            }
+
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                val data = desktop.fetch(path, body)
+                if (data.imageId == "image-1") {
+                    waiting.complete(Unit)
+                    release.await()
+                    if (fail) throw ViewerFailure("busy", "电脑正在打包")
+                }
+                return data
+            }
+        }
+        val marks = mutableListOf<ReadingProgress>()
+        val worker = CoroutineScope(coroutineContext + Job())
+        state = ReaderState(worker, remote, prefs, ReadingStart("", desktop.members.first()), false, onProgress = marks::add)
+        try {
+            withTimeout(4000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                val original = state.scene!!
+                state.beginGesture()
+                state.scroll(170f)
+                waiting.await()
+                state.beginGesture()
+                state.scroll(-170f)
+                release.complete(Unit)
+                worker.coroutineContext.job.children.toList().joinAll()
+                assertNull(state.problem)
+                state.shown(state.scene!!)
+                state.flush()
+                assertSame(original, state.scene)
+                assertEquals(listOf(original.progress), marks)
+            }
+        } finally {
+            release.complete(Unit)
+            state.close()
+            worker.cancel()
+        }
+    }
+
+    @Test fun aNarrowPageMustIntersectTheViewportBeforePlaybackOrProgress() = runBlocking {
+        val marks = mutableListOf<ReadingProgress>()
+        val start = entry.copy(member = chapters.last())
+        val state = ReaderState(this, Desktop(total = 2), prefs, start, false, onProgress = marks::add)
+        try {
+            withTimeout(4000) {
+                state.resume()
+                state.resize(IntSize(1000, 400))
+                while (state.scene == null) delay(5)
+                val frame = state.scene!!
+                val slice = frame.tiles.single().slice
+                assertEquals(400, slice.width)
+                state.beginGesture()
+                state.swipe(-750f)
+                state.shown(frame)
+                assertTrue(marks.isEmpty())
+                assertFalse(state.tileVisible(frame, slice))
+                state.swipe(100f)
+                state.shown(frame)
+                assertEquals(listOf(frame.progress), marks)
+                assertTrue(state.tileVisible(frame, slice))
+            }
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun movieVisibilityFollowsTheStripEvenWhileAwaitingACheck() = runBlocking {
+        val desktop = StripDesktop(listOf(500, 500))
+        val start = ReadingStart("", desktop.members.first(), page = 1, imageId = "image-0", offset = .9f)
+        val state = ReaderState(this, desktop, prefs, start, false) {}
+        try {
+            withTimeout(4000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                val frame = state.scene!!
+                assertEquals(2, frame.tiles.size)
+                val first = frame.tiles.first().slice
+                assertTrue(state.tileVisible(frame, first))
+                state.beginGesture()
+                state.scroll(100f)
+                assertFalse(state.tileVisible(frame, first))
+                assertTrue(state.tileVisible(frame, frame.tiles.last().slice))
+                state.scroll(-100f)
+                assertTrue(state.tileVisible(frame, first))
+            }
+        } finally {
+            state.close()
+        }
+    }
+
     @Test fun finalDragIsNotLostDuringAVolumeStep() = runBlocking {
         val desktop = Desktop()
-        val state = ReaderState(this, desktop, prefs, entry, false) {}
+        val clock = TestClock()
+        val state = ReaderState(this, desktop, prefs, entry, false, clock = clock) {}
         try {
             withTimeout(3000) {
                 state.resume()
                 state.resize(IntSize(100, 400))
                 while (state.scene == null) delay(5)
+                clock.expire()
                 state.step(1)
                 desktop.checking.await()
                 state.beginGesture()
@@ -109,6 +320,90 @@ class WindowTest {
         }
     }
 
+    @Test fun aSlowSecondChapterCannotExtendTheFirstChaptersConfirmation() = runBlocking {
+        val desktop = StripDesktop(listOf(200, 200))
+        var time = 0L
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun post(path: String, body: String): String {
+                if (path == "check" && desktop.sessions[JSONObject(body).getString("session")] == 1) {
+                    time += 10_000_000_000L
+                }
+                return desktop.post(path, body)
+            }
+        }
+        val reader = Reader(remote, ReadingStart("", desktop.members.first())) { time }
+        val window = ReadingWindow(reader) { Viewport(100, 300, Layout.Strip) }
+        try {
+            val scene = window.load(reader.start())
+            assertTrue(scene.acrossChapters)
+            window.authorize(scene)
+            reader.visibleBook = scene.pos.book
+            time += 25_000_000_000L
+            assertFalse(reader.ready(scene.copy(tiles = scene.tiles.take(1))))
+        } finally {
+            window.close()
+        }
+    }
+
+    @Test fun aDragDuringTheInitialDelayResumesPreloadingAfterTheStripStops() = runBlocking {
+        val desktop = StripDesktop(listOf(1000), pages = 2)
+        val state = ReaderState(this, desktop, prefs, ReadingStart("", desktop.members.single()), false) {}
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                val start = state.scene!!
+                state.shown(start)
+                state.beginGesture()
+                state.scroll(30f)
+                while (state.scene === start) yield()
+                state.shown(state.scene!!)
+                desktop.prefetched.await()
+                assertNull(state.problem)
+                assertEquals(30, state.scene!!.offset)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun movingAcrossAlreadyVisiblePartsRechecksTheBookOnlyOnce() = runBlocking {
+        val desktop = Desktop()
+        val checks = mutableListOf<String>()
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun post(path: String, body: String): String {
+                if (path == "check") checks += JSONObject(body).getString("session")
+                return desktop.post(path, body)
+            }
+        }
+        val clock = TestClock()
+        val state = ReaderState(this, remote, prefs, entry, false, clock = clock) {}
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(100, 700))
+                while (state.scene == null) delay(5)
+                assertEquals(2, state.scene!!.tiles.size)
+                clock.expire()
+                state.beginGesture()
+                state.scroll(100f)
+                while (state.scene!!.offset == 0) yield()
+                state.beginGesture()
+                state.scroll(10f)
+                while (state.scene!!.offset != 110) yield()
+                assertEquals(listOf("spring"), checks)
+                clock.expire()
+                state.beginGesture()
+                state.scroll(10f)
+                while (state.scene!!.offset != 120) yield()
+                assertEquals(listOf("spring", "spring"), checks)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
     @Test fun draggingWithinTwoVisibleChaptersChecksEachOnceAndKeepsTheFinalOffset() = runBlocking {
         val desktop = StripDesktop(listOf(1000, 1000))
         val checks = mutableListOf<String>()
@@ -120,7 +415,7 @@ class WindowTest {
         }
         val marks = mutableListOf<ReadingProgress>()
         val start = ReadingStart("seasons", desktop.members.first(), 1, "image-0", .8f)
-        val state = ReaderState(this, remote, prefs, start, false, marks::add)
+        val state = ReaderState(this, remote, prefs, start, false, onProgress = marks::add)
         try {
             withTimeout(3000) {
                 state.resume()
@@ -173,7 +468,8 @@ class WindowTest {
             }
         }
         withContext(androidx.compose.ui.platform.AndroidUiDispatcher.Main) {
-            val state = ReaderState(this, remote, prefs, entry.copy(member = chapters.last()), false) {}
+            val clock = TestClock()
+            val state = ReaderState(this, remote, prefs, entry.copy(member = chapters.last()), false, clock = clock) {}
             try {
                 withTimeout(3000) {
                     state.resume()
@@ -190,6 +486,7 @@ class WindowTest {
                     state.beginGesture()
                     state.swipe(50f)
                     while (state.preview == null) delay(10)
+                    clock.expire()
                     state.settle(true)
                     while (state.problem == null) delay(10)
                     assertEquals("busy", state.problem!!.code)
@@ -255,7 +552,8 @@ class WindowTest {
 
     @Test fun resizingDuringPrefetchDoesNotRepeatItOrSkipAuthorizationOnTurn() = runBlocking {
         val desktop = Desktop(total = 2)
-        val state = ReaderState(this, desktop, prefs, entry.copy(member = chapters.last()), false) {}
+        val clock = TestClock()
+        val state = ReaderState(this, desktop, prefs, entry.copy(member = chapters.last()), false, clock = clock) {}
         try {
             state.resume()
             state.resize(IntSize(100, 110))
@@ -268,6 +566,7 @@ class WindowTest {
                 state.shown(state.scene!!)
                 desktop.ready.complete(Unit)
                 desktop.prepared.await()
+                clock.expire()
                 state.step(1)
                 while (state.problem == null && state.scene!!.pos.page == 1) delay(10)
             }
@@ -301,12 +600,14 @@ class WindowTest {
 
     @Test fun aDragKeepsItsImagePositionWhenTheWidthChangesDuringAuthorization() = runBlocking {
         val desktop = Desktop()
-        val state = ReaderState(this, desktop, prefs, entry.copy(imageId = "spring", offset = .2f), false) {}
+        val clock = TestClock()
+        val state = ReaderState(this, desktop, prefs, entry.copy(imageId = "spring", offset = .2f), false, clock = clock) {}
         try {
             state.resume()
             state.resize(IntSize(100, 200))
             withTimeout(3000) {
                 while (state.scene == null) delay(10)
+                clock.expire()
                 state.beginGesture()
                 state.scroll(80f)
                 desktop.checking.await()
@@ -322,7 +623,7 @@ class WindowTest {
 
     @Test fun visibleStripChaptersAreReadButResumeKeepsTheTopImageAndOffset() = runBlocking {
         val history = History()
-        val state = ReaderState(this, Desktop(), prefs, entry, false, history::displayed)
+        val state = ReaderState(this, Desktop(), prefs, entry, false, onProgress = history::displayed)
         try {
             state.resume()
             state.resize(IntSize(100, 400))
@@ -365,13 +666,15 @@ class WindowTest {
             }
         }
         val marks = mutableListOf<ReadingProgress>()
-        val state = ReaderState(this, remote, prefs, ReadingStart("", desktop.members.single()), false, marks::add)
+        val clock = TestClock()
+        val state = ReaderState(this, remote, prefs, ReadingStart("", desktop.members.single()), false, clock = clock, onProgress = marks::add)
         try {
             withTimeout(5000) {
                 state.resume()
                 state.resize(IntSize(100, 400))
                 while (state.scene == null) delay(10)
                 val old = state.scene!!
+                clock.expire()
                 desktop.replaced = 0
                 desktop.replaceImage = true
                 state.step(1)
@@ -423,7 +726,7 @@ class WindowTest {
         val start = ReadingStart("seasons", desktop.members[0], 2, "image-0", .9f)
         val history = History()
         val card = Card("series", "四季", desktop.members, "seasons")
-        val state = ReaderState(this, desktop, prefs, start, tv, history::displayed)
+        val state = ReaderState(this, desktop, prefs, start, tv, onProgress = history::displayed)
         try {
             state.resume()
             state.resize(IntSize(100, 400))
@@ -560,7 +863,7 @@ class WindowTest {
         val history = History()
         val card = Card("series", "四季", chapters, "seasons")
         val start = ReadingStart("seasons", chapters[1], 2, "summer", if (tv) .38f else .699f)
-        val state = ReaderState(this, Desktop(total = 3, shortLast = true), prefs, start, tv, history::displayed)
+        val state = ReaderState(this, Desktop(total = 3, shortLast = true), prefs, start, tv, onProgress = history::displayed)
         try {
             state.resume()
             state.resize(IntSize(100, 400))

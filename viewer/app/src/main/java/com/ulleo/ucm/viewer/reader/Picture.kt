@@ -28,18 +28,59 @@ internal class Picture(
 
 private fun badPage(): Nothing = throw ViewerFailure("bad_page", "无法显示这一页，请重试或跳过")
 
+private fun ViewerBytes.animatedWebP() = bytes.size >= 30 &&
+    bytes.decodeToString(12, 16) == "VP8X" && bytes[20].toInt() and 2 != 0
+
+private fun ViewerBytes.animationType() = when (val type = contentType.substringBefore(';')) {
+    "image/gif" -> type
+    "image/webp" -> type.takeIf { animatedWebP() }
+    else -> null
+}
+
+// A speculative decode may spend only the bytes left in the prefetch
+// budget. Never downsample more aggressively just to fit that budget.
+internal suspend fun predecode(bytes: ViewerBytes, width: Int, available: Int): Picture? =
+    withContext(Dispatchers.Default) {
+        if (bytes.animationType() != null) return@withContext null
+        try {
+            still(bytes, width, available)?.also { it.first.prepareToDraw() }
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+    }
+
+private fun still(bytes: ViewerBytes, width: Int, available: Int): Picture? {
+    val data = bytes.bytes
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(data, 0, data.size, options)
+    if (options.outWidth <= 0 || options.outHeight <= 0 ||
+        options.outWidth.toLong() * options.outHeight > 24_000_000) badPage()
+    options.inJustDecodeBounds = false
+    options.inSampleSize = 1
+    val pixels = options.outWidth.toLong() * options.outHeight
+    val budget = minOf(4L shl 20, Runtime.getRuntime().maxMemory() / 48)
+    while (pixels / options.inSampleSize / options.inSampleSize > budget ||
+        maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 4096 ||
+        options.outWidth / options.inSampleSize > maxOf(1024, width * 2)) {
+        options.inSampleSize *= 2
+    }
+    val w = (options.outWidth + options.inSampleSize - 1) / options.inSampleSize
+    val h = (options.outHeight + options.inSampleSize - 1) / options.inSampleSize
+    if (w.toLong() * h * 4 > available) return null
+    val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size, options) ?: badPage()
+    return Picture(bytes.imageId, bitmap).takeIf { bitmap.allocationByteCount <= available }
+}
+
 internal suspend fun decode(bytes: ViewerBytes, slice: Slice): Picture = withContext(Dispatchers.Default) {
     val data = bytes.bytes
-    val type = bytes.contentType.substringBefore(';')
     val loader = Loader { ByteBufferReader(ByteBuffer.wrap(data)) }
     val size = slice.pos.size
     try {
         // The platform animation API starts at API 28. Use the same incremental
         // decoder on both devices. Keep the original frame delays and play count.
-        val movie = when {
-            type == "image/gif" -> GifDrawable(loader)
-            type == "image/webp" && data.size >= 30 && data.decodeToString(12, 16) == "VP8X" &&
-                data[20].toInt() and 2 != 0 -> WebPDrawable(loader)
+        val movie = when (bytes.animationType()) {
+            "image/gif" -> GifDrawable(loader)
+            "image/webp" -> WebPDrawable(loader)
             else -> null
         }
         if (movie != null) {
@@ -50,21 +91,7 @@ internal suspend fun decode(bytes: ViewerBytes, slice: Slice): Picture = withCon
             movie.setBounds(0, 0, size.width, size.height)
             Picture(bytes.imageId, first, movie)
         } else {
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(data, 0, data.size, options)
-            if (options.outWidth <= 0 || options.outHeight <= 0 ||
-                options.outWidth.toLong() * options.outHeight > 24_000_000) badPage()
-            options.inJustDecodeBounds = false
-            options.inSampleSize = 1
-            val pixels = options.outWidth.toLong() * options.outHeight
-            val budget = minOf(4L shl 20, Runtime.getRuntime().maxMemory() / 48)
-            while (pixels / options.inSampleSize / options.inSampleSize > budget ||
-                maxOf(options.outWidth, options.outHeight) / options.inSampleSize > 4096 ||
-                options.outWidth / options.inSampleSize > maxOf(1024, slice.width * 2)) {
-                options.inSampleSize *= 2
-            }
-            val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size, options) ?: badPage()
-            Picture(bytes.imageId, bitmap)
+            still(bytes, slice.width, Int.MAX_VALUE) ?: badPage()
         }
     } catch (_: OutOfMemoryError) {
         badPage()
