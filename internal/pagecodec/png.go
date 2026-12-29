@@ -12,6 +12,15 @@ import (
 	"io"
 )
 
+var errInvalidPNG = errors.New("PNG 数据不完整或校验失败")
+
+// DecodeConfig may reject a bad IHDR before readPNG sees the remaining
+// chunks. Unsupported color, timing and resource limits are still warnings.
+func corruptPNG(err error) bool {
+	return errors.Is(err, errInvalidPNG) || errors.As(err, new(png.FormatError)) ||
+		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.Is(err, zlib.ErrChecksum)
+}
+
 type pngFrame struct {
 	area    image.Rectangle
 	delay   int
@@ -36,11 +45,11 @@ func readPNG(data []byte, w, h int, m *metadata) (*pngFile, error) {
 	be := binary.BigEndian
 	for b := data[8:]; len(b) > 0; {
 		if len(b) < 12 {
-			return nil, errFrames
+			return nil, errInvalidPNG
 		}
 		n := int(be.Uint32(b))
 		if n > len(b)-12 || be.Uint32(b[n+8:]) != crc32.ChecksumIEEE(b[4:n+8]) {
-			return nil, errors.New("PNG 数据校验失败")
+			return nil, errInvalidPNG
 		}
 		p := b[8 : n+8]
 		name := string(b[4:8])
@@ -159,7 +168,7 @@ func readPNG(data []byte, w, h int, m *metadata) (*pngFile, error) {
 		b = b[12+n:]
 	}
 	if !ended || !idat || seen != count {
-		return nil, errFrames
+		return nil, errInvalidPNG
 	}
 	if nonSRGB && len(m.icc) == 0 {
 		return nil, errColor

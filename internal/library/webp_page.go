@@ -43,10 +43,13 @@ func (j *packJob) writeFile(z *zip.Writer, name string, size uint64, src io.Read
 			} else if n != 0 {
 				return errors.New("读取时图片大小发生变化")
 			}
-			var out []byte
-			out, ext, warning = pagecodec.Convert(data)
-			src = bytes.NewReader(out)
-			size = uint64(len(out))
+			out, err := pagecodec.Convert(data)
+			if err != nil {
+				return fmt.Errorf("第 %d 页 %s：%w", j.number, name, err)
+			}
+			ext, warning = out.Extension, out.Warning
+			src = bytes.NewReader(out.Data)
+			size = uint64(len(out.Data))
 		}
 		if warning != "" {
 			j.result.Skipped = append(j.result.Skipped, fmt.Sprintf("第 %d 页 %s 已保留原图：%s", j.number, name, warning))

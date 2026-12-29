@@ -44,10 +44,7 @@ func TestPreviewAPNG(t *testing.T) {
 }
 
 func TestPreviewAnimatedWebP(t *testing.T) {
-	data, _, warning := pagecodec.Convert(apng(true))
-	if warning != "" {
-		t.Fatal(warning)
-	}
+	data := convertedWebP(t, apng(true))
 	page := pagecodec.Preview(data, 3840, 92, true)
 	if page == nil || page.FirstFrame || page.Type != "image/webp" || !bytes.Equal(page.Data, data) {
 		t.Fatal("转码的动态 WebP 应播放")
@@ -114,10 +111,7 @@ func TestPreviewLossyWebPRange(t *testing.T) {
 	if err := jpeg.Encode(&in, src, nil); err != nil {
 		t.Fatal(err)
 	}
-	data, _, warning := pagecodec.Convert(in.Bytes())
-	if warning != "" {
-		t.Fatal(warning)
-	}
+	data := convertedWebP(t, in.Bytes())
 	for _, size := range []int{3840, 32} {
 		p := pagecodec.Preview(data, size, 92, true)
 		if p == nil || p.FirstFrame || p.Type != "image/jpeg" {

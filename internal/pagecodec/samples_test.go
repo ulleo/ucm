@@ -74,13 +74,16 @@ func BenchmarkSamplePages(b *testing.B) {
 			var out []byte
 			b.ResetTimer()
 			for range b.N {
-				var warning string
-				out, _, warning = pagecodec.Convert(in.Bytes())
-				if warning != "" {
+				result, err := pagecodec.Convert(in.Bytes())
+				if err != nil {
+					b.Fatal(err)
+				}
+				out = result.Data
+				if result.Warning != "" {
 					if kind == "LargePNG" {
-						b.Skip(warning)
+						b.Skip(result.Warning)
 					}
-					b.Fatal(warning)
+					b.Fatal(result.Warning)
 				}
 			}
 			b.StopTimer()

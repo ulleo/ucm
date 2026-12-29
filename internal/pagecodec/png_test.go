@@ -72,7 +72,20 @@ func TestAPNGCompositionAndPoster(t *testing.T) {
 		src := apng(poster)
 		checkAnimation(t, src, 1, []int{20, 30, 40, 50}, []string{"RR.", "RG.", ".R.", ".RG"})
 		src[bytes.LastIndex(src, []byte("fdAT"))+9] ^= 0x20
-		keep(t, src, ".png")
+		if out, err := pagecodec.Convert(src); err == nil || out.Data != nil {
+			t.Fatal("不得保留 CRC 错误的动画帧")
+		}
+	}
+}
+
+func TestPNGIntegrityErrors(t *testing.T) {
+	src := apng(false)
+	header := bytes.Clone(src)
+	header[29] ^= 1
+	for _, broken := range [][]byte{header, src[:16], src[:len(src)-12], src[:len(src)-13]} {
+		if out, err := pagecodec.Convert(broken); err == nil || out.Data != nil {
+			t.Fatal("PNG 块损坏或不全时不应返回可打包的数据")
+		}
 	}
 }
 
@@ -106,10 +119,10 @@ func TestAPNGTransparentBlend(t *testing.T) {
 	add("fcTL", control)
 	add("fdAT", append([]byte{0, 0, 0, 2}, scanline("G")...))
 	add("IEND", nil)
-	out, _, warning := pagecodec.Convert(b)
+	out := convertedWebP(t, b)
 	pos := bytes.Index(out, []byte("ANMF"))
 	if pos < 0 {
-		t.Fatal(warning)
+		t.Fatal("缺少动画帧")
 	}
 	img, err := vp8l.Decode(bytes.NewReader(out[pos+32:]))
 	if err != nil {
