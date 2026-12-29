@@ -3,6 +3,9 @@ package com.ulleo.ucm.viewer.reader
 import android.app.Activity
 import android.view.KeyEvent as AndroidKey
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -24,6 +27,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -31,12 +35,16 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -50,6 +58,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+private val waitingPage = Color(0xFF354850)
 private val panel = Color(0xF0121E25)
 private val mint = Color(0xFF84EBC8)
 private val muted = Color(0xFFC0D3D8)
@@ -66,7 +75,7 @@ fun ReaderScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val state = remember(remote, start, tv) {
-        ReaderState(scope, remote, context.getSharedPreferences("reader", 0), start, tv, onProgress)
+        ReaderState(scope, remote, context.getSharedPreferences("reader", 0), start, tv, onProgress = onProgress)
     }
     val focus = remember { FocusRequester() }
     val scene = state.layoutScene
@@ -82,6 +91,10 @@ fun ReaderScreen(
     }
     LaunchedEffect(state) {
         try { awaitCancellation() } finally { state.close() }
+    }
+    val window = LocalWindowInfo.current
+    LaunchedEffect(state, window.isWindowFocused) {
+        if (!window.isWindowFocused) state.releaseVolume()
     }
     val view = LocalView.current
     DisposableEffect(tv, view) {
@@ -109,9 +122,10 @@ fun ReaderScreen(
             if (scene != null) {
                 val preview = state.preview
                 val active = state.foreground && issue == null
+                if (!tv && active && preview == null) PagePlaceholder(scene, state)
                 // Keep playback keyed by the decoded image through pan, zoom and tool changes.
                 Box(Modifier.fillMaxSize().graphicsLayer {
-                    translationX = state.pan.x + state.drag
+                    translationX = state.pan.x + state.translation
                     translationY = state.pan.y
                     scaleX = state.zoom
                     scaleY = state.zoom
@@ -120,14 +134,32 @@ fun ReaderScreen(
                     // frame during drawing so a drag need not recompose them.
                     if (scene !== state.layoutScene) return@drawWithContent
                     val frame = state.scene ?: return@drawWithContent
-                    translate(top = (scene.offset - frame.offset).toFloat()) { this@drawWithContent.drawContent() }
+                    translate(top = (scene.offset - frame.offset) - state.stripPreview) {
+                        this@drawWithContent.drawContent()
+                    }
                     if (active) state.shown(frame)
                 }) {
-                    for (tile in scene.tiles) key(tile.picture) { PageTile(tile, active) }
+                    for (tile in scene.tiles) key(tile.picture) {
+                        val visible = tile.picture.movie == null || remember(state, scene, tile) {
+                            derivedStateOf { state.tileVisible(scene, tile.slice) }
+                        }.value
+                        PageTile(tile, active && visible)
+                    }
                 }
                 if (preview != null) {
+                    // Fade the waiting surface off the verified page. Never
+                    // blend through the black background or delay the finger.
+                    val cover = remember(preview) {
+                        Animatable(if (abs(state.translation) > scene.view.width * .08f) .85f else 0f)
+                    }
+                    LaunchedEffect(cover) {
+                        if (cover.value > 0f) cover.animateTo(0f, tween(80, easing = LinearEasing))
+                    }
                     Box(Modifier.fillMaxSize().graphicsLayer {
-                        translationX = state.drag + (if (state.drag < 0) size.width else -size.width)
+                        translationX = state.translation + (if (state.drag < 0) size.width else -size.width)
+                    }.drawWithContent {
+                        drawContent()
+                        if (cover.value > 0f) drawRect(waitingPage, alpha = cover.value)
                     }) {
                         for (tile in preview.tiles) key(tile.picture) { PageTile(tile, false) }
                     }
@@ -165,16 +197,60 @@ fun ReaderScreen(
         }
         if (issue != null) {
             Column(Modifier.align(Alignment.Center).padding(22.dp).widthIn(max = 460.dp)
-                .background(panel, rounded).padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text(issue.message, color = Color.White, fontSize = 17.sp, lineHeight = 25.sp)
+                .background(panel, rounded).then(if (tv) Modifier else Modifier.verticalScroll(rememberScrollState()))
+                .padding(20.dp), verticalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 12.dp)) {
+                Text(issue.message, color = Color.White, fontSize = if (tv) 17.sp else 15.sp,
+                    lineHeight = if (tv) 25.sp else 22.sp)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Action(if (issue.code == "updated") "重新打开" else "重试", focus = true, action = state::retry)
-                    if (issue.code == "bad_page") Action("跳过此页", action = state::skip)
-                    Action("返回详情", action = leave)
+                    val size = if (tv) Modifier else Modifier.heightIn(min = 48.dp)
+                    Action(if (issue.code == "updated") "重新打开" else "重试", size, focus = true, action = state::retry)
+                    if (issue.code == "bad_page") Action("跳过此页", size, action = state::skip)
+                    Action("返回详情", size, action = leave)
                 }
             }
         }
     }
+}
+
+// Only the page number is speculative. Keep the progress label and
+// accessibility tree on the confirmed page until the new scene is drawn.
+@Composable
+private fun BoxScope.PagePlaceholder(scene: Scene, state: ReaderState) {
+    // Fill the exposed area from the first pixel, before the gap is
+    // wide enough to fit a number. Do not tint the current page.
+    Canvas(Modifier.fillMaxSize()) {
+        val gap = state.gap
+        if (gap == 0f) return@Canvas
+        if (scene.strip) {
+            drawRect(waitingPage, Offset(0f, if (gap > 0f) size.height - gap else 0f), Size(size.width, abs(gap)))
+        } else {
+            drawRect(waitingPage, Offset(if (gap > 0f) size.width - gap else 0f, 0f), Size(abs(gap), size.height))
+        }
+    }
+    val direction by remember(state) {
+        derivedStateOf {
+            val gap = state.gap
+            if (abs(gap) < 32f) 0 else gap.compareTo(0f)
+        }
+    }
+    if (direction == 0) return
+    val edge = (if (direction > 0) scene.tiles.last() else scene.tiles.first()).slice
+    val samePage = scene.strip && edge.part + direction in 0 until edge.pos.size.parts
+    val page = if (samePage) edge.pos.page else edge.pos.page + direction
+    val label = when {
+        page in 1..edge.pos.book.data.total -> "第 ${page} 页"
+        direction < 0 && state.index > 0 -> "上一章"
+        direction > 0 && state.index < state.members.lastIndex -> "下一章"
+        else -> return
+    }
+    Text(label, Modifier.align(Alignment.Center).clearAndSetSemantics {}.graphicsLayer {
+        val gap = state.gap
+        val available = abs(gap)
+        val required = if (scene.strip) size.height else size.width
+        alpha = ((available - required) / 32.dp.toPx()).coerceIn(0f, 1f)
+        if (scene.strip) translationY = (direction * scene.view.height - gap) / 2f
+        else translationX = (direction * scene.view.width - gap) / 2f
+    }, color = muted, style = MaterialTheme.typography.titleSmall)
 }
 
 private fun ReaderState.handleKey(event: KeyEvent, tv: Boolean): Boolean {
@@ -182,7 +258,7 @@ private fun ReaderState.handleKey(event: KeyEvent, tv: Boolean): Boolean {
     val code = event.nativeKeyEvent.keyCode
     val down = event.type == KeyEventType.KeyDown
     if (!tv && volume && (code == AndroidKey.KEYCODE_VOLUME_UP || code == AndroidKey.KEYCODE_VOLUME_DOWN)) {
-        if (down) step(if (code == AndroidKey.KEYCODE_VOLUME_UP) -1 else 1)
+        volumeKey(if (code == AndroidKey.KEYCODE_VOLUME_UP) -1 else 1, down, event.nativeKeyEvent.repeatCount)
         return true
     }
     if (problem != null || scene == null) return false
@@ -222,6 +298,10 @@ private fun Modifier.readerGestures(state: ReaderState) = pointerInput(state) {
             amount += delta
             val travel = if (moving || pinch) delta else amount
             if (amount.getDistance() > viewConfiguration.touchSlop || pinch) moving = true
+            state.initialDrag = if (!moving && finger?.pressed == true && !state.tools &&
+                state.scene?.strip == false && state.drag == 0f &&
+                abs(amount.x) > abs(amount.y) && abs(amount.x) > viewConfiguration.touchSlop / 2)
+                amount.x else 0f
             if (moving && (event.changes.any { it.pressed } || finger != null && travel != Offset.Zero)) {
                 if (state.tools) state.tools = false
                 when {
@@ -235,7 +315,7 @@ private fun Modifier.readerGestures(state: ReaderState) = pointerInput(state) {
         } while (event.changes.any { it.pressed })
         val elapsed = event.changes.first().uptimeMillis - down.uptimeMillis
         if (moving) {
-            state.settle(elapsed < 225 && abs(state.drag) > size.width * .09f)
+            state.settle(elapsed < 225 && abs(state.stroke) > size.width * .09f)
         } else if (elapsed < viewConfiguration.longPressTimeoutMillis) {
             val x = down.position.x / size.width
             when {
@@ -260,28 +340,34 @@ private fun PhoneTools(state: ReaderState, pos: Position, onBack: () -> Unit) {
                 WindowInsetsSides.Top + WindowInsetsSides.Horizontal)).padding(6.dp, 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", tint = Color.White)
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "返回", Modifier.size(22.dp), tint = Color.White)
                 }
                 Text(pos.book.member.caption(), Modifier.weight(1f).padding(end = 8.dp),
-                    color = Color.White, fontWeight = FontWeight.SemiBold,
+                    color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text("${pos.page} / $total", color = mint, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
-                IconToggleButton(expanded, { expanded = it }) {
-                    Icon(Icons.Filled.Settings, "阅读设置", tint = if (expanded) mint else Color.White)
-                }
+                Text("${pos.page} / $total", Modifier.padding(end = 12.dp), color = mint,
+                    fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
             }
         }
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (expanded) {
                 Box(Modifier.fillMaxSize().clickable(interactionSource = null, indication = null,
                     onClickLabel = "收起阅读设置") { expanded = false })
-                Surface(Modifier.align(Alignment.TopEnd).safeDrawingPadding().padding(10.dp, 8.dp)
+                Surface(Modifier.align(Alignment.BottomEnd).windowInsetsPadding(WindowInsets.safeDrawing.only(
+                    WindowInsetsSides.Horizontal)).padding(10.dp, 8.dp)
                     .widthIn(max = 360.dp).fillMaxWidth(), shape = rounded, color = panel) {
                     PhoneSettings(state, pos)
                 }
             }
         }
-        if (total > 1) PageSlider(pos, state::jump)
+        Row(Modifier.fillMaxWidth().background(panel).windowInsetsPadding(
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+            .padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { if (total > 1) PageSlider(pos, state::jump) }
+            IconToggleButton(expanded, { expanded = it }) {
+                Icon(Icons.Filled.Settings, "阅读设置", Modifier.size(22.dp), tint = if (expanded) mint else Color.White)
+            }
+        }
     }
 }
 
@@ -289,8 +375,9 @@ private fun PhoneTools(state: ReaderState, pos: Position, onBack: () -> Unit) {
 private fun PhoneSettings(state: ReaderState, pos: Position) {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("本册阅读模式", color = muted, fontSize = 14.sp, lineHeight = 18.sp)
-        Row(Modifier.selectableGroup().background(Color(0xFF263941), rounded).padding(4.dp)) {
+        Text("本册阅读模式", color = muted, style = MaterialTheme.typography.bodySmall)
+        FlowRow(Modifier.selectableGroup().background(Color(0xFF263941), rounded).padding(4.dp),
+            maxItemsInEachRow = if (LocalDensity.current.fontScale > 1.35f) 1 else 3) {
             val current = state.mode(pos.book.member)
             for (mode in ReadingMode.entries) {
                 val active = mode == current
@@ -299,7 +386,8 @@ private fun PhoneSettings(state: ReaderState, pos: Position) {
                     .selectable(active, role = Role.RadioButton) {
                         if (!active) state.layout(mode)
                     }, contentAlignment = Alignment.Center) {
-                    Text(mode.label, fontSize = 14.sp, fontWeight = FontWeight.Medium,
+                    Text(mode.label, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
+                        fontWeight = FontWeight.Medium,
                         color = if (active) panel else Color.White)
                 }
             }
@@ -309,8 +397,8 @@ private fun PhoneSettings(state: ReaderState, pos: Position) {
             .toggleable(state.volume, role = Role.Switch) { state.toggleVolume() },
             verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("音量键翻页", color = Color.White, fontWeight = FontWeight.Medium)
-                Text("适用于本机所有漫画", color = muted, fontSize = 12.sp, lineHeight = 18.sp)
+                Text("音量键翻页", color = Color.White, style = MaterialTheme.typography.titleSmall)
+                Text("所有漫画 · 长按连翻", color = muted, style = MaterialTheme.typography.labelMedium)
             }
             Switch(state.volume, onCheckedChange = null, colors = SwitchDefaults.colors(
                 checkedTrackColor = mint, checkedThumbColor = panel, uncheckedTrackColor = Color(0xFF263941),
@@ -318,7 +406,7 @@ private fun PhoneSettings(state: ReaderState, pos: Position) {
         }
         if (state.members.size > 1) {
             HorizontalDivider(color = muted.copy(alpha = .16f))
-            Text("切换章节", color = muted, fontSize = 14.sp, lineHeight = 18.sp)
+            Text("切换章节", color = muted, style = MaterialTheme.typography.bodySmall)
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 for (step in listOf(-1, 1)) {
                     val target = state.members.getOrNull(state.index + step)
@@ -341,10 +429,9 @@ private fun PageSlider(pos: Position, onJump: (Int) -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val dragging by interaction.collectIsDraggedAsState()
     val colors = SliderDefaults.colors(activeTrackColor = mint, inactiveTrackColor = Color(0xFF41505A))
-    Box(Modifier.fillMaxWidth().background(panel)) {
+    Box(Modifier.fillMaxWidth()) {
         Slider(page, { page = it }, interactionSource = interaction,
-            modifier = Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.safeDrawing.only(
-                WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)).padding(horizontal = 22.dp)
+            modifier = Modifier.fillMaxWidth().padding(end = 10.dp)
                 .semantics { contentDescription = "阅读进度" },
             valueRange = 1f..pos.book.data.total.toFloat(),
             onValueChangeFinished = { onJump(page.roundToInt()) },

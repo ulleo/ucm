@@ -92,7 +92,7 @@ class ReaderToolsTest {
                     CompositionLocalProvider(LocalContext provides context) {
                         // The host connection form can still be dismissing its IME on API 26.
                         Box(Modifier.consumeWindowInsets(WindowInsets.ime)) {
-                            ReaderScreen(desktop, false, ReadingStart("", member), {}, {})
+                            ViewerTheme(false) { ReaderScreen(desktop, false, ReadingStart("", member), {}, {}) }
                         }
                     }
                 }
@@ -137,6 +137,30 @@ class ReaderToolsTest {
             gesture(start, 1 - start)
             await(if (forward) "2 / 3" else "1 / 3")
         }
+    }
+
+    @Test fun holdingVolumeRepeatsWithoutAndroidKeyRepeatsAndStopsOnRelease() = inReader { activity ->
+        fun key(code: Int, action: Int) {
+            test.runOnMainSync { assertTrue(activity.window.superDispatchKeyEvent(KeyEvent(action, code))) }
+        }
+        key(KeyEvent.KEYCODE_MENU, KeyEvent.ACTION_DOWN)
+        key(KeyEvent.KEYCODE_MENU, KeyEvent.ACTION_UP)
+        click("阅读设置")
+        click("音量键翻页")
+        key(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN)
+        await("2 / 3")
+        await("3 / 3")
+        key(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_UP)
+        assertNotNull(find("音量键翻页"))
+        test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+        key(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_DOWN)
+        await("2 / 3")
+        key(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_UP)
+        SystemClock.sleep(android.view.ViewConfiguration.getLongPressTimeout() + 400L)
+        assertNotNull(find("2 / 3"))
+        key(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_DOWN)
+        await("1 / 3")
+        key(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_UP)
     }
 
     @Test fun volumeSwitchControlsBothKeysWithSettingsOpenOrClosed() = inReader { activity ->

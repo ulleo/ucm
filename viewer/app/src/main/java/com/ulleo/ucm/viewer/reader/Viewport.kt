@@ -19,13 +19,18 @@ internal data class Viewport(val width: Int, val height: Int, val layout: Layout
         return if (layout == Layout.Whole) minOf(height, full) else full
     }
 
+    fun imageWidth(pos: Position): Int {
+        val size = pos.size
+        return if (layout == Layout.Whole && size.height > 0) {
+            (imageHeight(pos).toDouble() * size.width / size.height).roundToInt().coerceIn(1, width)
+        } else width
+    }
+
     // Both sides of a cut share the exact source row, rounded once in display space.
     fun slices(pos: Position, y: Int): List<Slice> {
         val size = pos.size
         val full = imageHeight(pos)
-        val w = if (layout == Layout.Whole && size.height > 0) {
-            (full.toDouble() * size.width / size.height).roundToInt().coerceIn(1, width)
-        } else width
+        val w = imageWidth(pos)
         fun edge(i: Int): Int {
             if (i == size.parts) return y + full
             val row = i.toLong() * size.height / size.parts

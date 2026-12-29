@@ -109,6 +109,7 @@ class AnimationTest {
                 val member = Member("rain", "book", readable = true)
                 val scans = CopyOnWriteArrayList<Long>()
                 val changed = CompletableDeferred<Unit>()
+                val prefetched = CompletableDeferred<Unit>()
                 val failed = CompletableDeferred<Unit>()
                 val reading = CompletableDeferred<Unit>()
                 val allow = CompletableDeferred<Unit>()
@@ -131,8 +132,11 @@ class AnimationTest {
                     override suspend fun fetch(path: String, body: String): ViewerBytes {
                         val request = JSONObject(body)
                         val version = request.getString("packageVersion")
-                        if (version == "old" && request.getBoolean("prefetch")) {
-                            changed.await()
+                        if (version == "old" && request.getInt("page") == 2) {
+                            if (request.getBoolean("prefetch")) {
+                                changed.await()
+                                prefetched.complete(Unit)
+                            }
                             throw ViewerFailure("updated", "漫画已更新")
                         }
                         if (version == "new") {
@@ -151,6 +155,13 @@ class AnimationTest {
                     while (scans.isEmpty()) delay(20)
                     assertTrue("$type 首次显示应播放", colors().size > 1)
                     changed.complete(Unit)
+                    prefetched.await()
+                    assertTrue("$type 后台预取失败不应打断播放", colors().size > 1)
+                    assertEquals(listOf(1L), scans)
+                    test.runOnMainSync {
+                        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT))
+                        activity.dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT))
+                    }
                     for (step in listOf(failed, reading)) {
                         do {
                             delay(250)
