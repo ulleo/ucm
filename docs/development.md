@@ -71,7 +71,7 @@
 
 进度事件只携带摘要。最近成功的预览留在当前服务内存中，标记任务已读不消费候选。重载窗口后「漫画来源」用 `PendingLocalPreview` 取回任务和来源编号，切库或退出后不会恢复。点「查看预览」才由[预览弹窗](../frontend/src/LocalPreviewDialog.vue)按任务编号取回候选。后台确认失败时，原窗口保留勾选和资料修改，重载窗口后只能恢复原始候选。同步的 `PreviewLocal` 和 `ApplyLocal` 始终完整读取原件。
 
-「漫画来源」切换子页和「扫描预览」加载完成时，焦点移到标题。仅这两处静态标题用 `outline-none!` 覆盖全局 `:focus-visible` 样式。用键盘打开弹窗，确认标题没有外框，按 Tab 后首个可用控件仍显示焦点框。
+「漫画来源」切换子页和「扫描预览」加载完成时，焦点移到标题。静态标题用 `outline-none!` 覆盖全局 `:focus-visible` 样式。用键盘打开弹窗，确认标题没有外框，按 Tab 后首个可用控件仍显示焦点框。
 
 关闭预览前由 [LocalScan](../frontend/src/LocalScan.vue) 统一处理按钮和弹窗的取消事件。清理确认先退回选择。退出时检查所有页的勾选、处理方式、接回编号、单本修正和批量设置，仍有改动才询问是否放弃，避免误关后恢复默认勾选。筛选和翻页不算改动。
 
@@ -228,7 +228,7 @@
 
 ### 旧包转换与还原
 
-[选择与确认](../frontend/src/WebPDialog.vue)通过 [WebP 调用](../frontend/src/webp.ts)传递盘点任务编号和明确勾选的 GID。[任务栏](../frontend/src/TaskBar.vue)从事件和快照显示进度、警告和统计。
+[选择与确认](../frontend/src/WebPDialog.vue)通过 [WebP 调用](../frontend/src/webp.ts)传递盘点任务编号和明确勾选的 GID。首次加载盘点结果、进入或退出确认页时，焦点移到静态标题。标题用 `outline-none!` 隐藏外框，按 Tab 后首个可用控件仍显示焦点框。[任务栏](../frontend/src/TaskBar.vue)从事件和快照显示进度、警告和统计。
 
 旧包盘点和转换按阅读器与封面共用的 [`ArchiveImage`](../internal/local/reader.go) 判定正文页。EhViewer 旧包中的隐藏文件、`__MACOSX` 目录内文件和路径含 `..` 分量的文件即使带图片后缀，也只按附件原名原样复制，不占页码。见[附件与页序测试](../internal/library/webp_attachments_test.go)。
 
