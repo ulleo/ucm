@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONObject
 import java.io.File
 import okhttp3.tls.HandshakeCertificates
@@ -29,6 +30,21 @@ class ConnectionTest {
             val peer = probe(Endpoint("127.0.0.1", pc.port))
             assertTrue(peer.code.matches(Regex("[A-F0-9]{4}(-[A-F0-9]{4}){4}")))
             assertEquals(0, pc.requestCount)
+        }
+    }
+
+    @Test fun interruptedHandshakeKeepsTheAuthorizedShelfAvailableForRetry() = runBlocking {
+        desktop().use { pc ->
+            val connection = probe(Endpoint("127.0.0.1", pc.port)).connect()
+            val last = ViewerLibrary("a", "b", "current", false)
+            var invalidated = ""
+            val remote = connection.remote("saved", last, File(".")) { invalidated = it }
+            pc.enqueue(MockResponse().setSocketPolicy(SocketPolicy.FAIL_HANDSHAKE))
+            val failed = runCatching { remote.post("catalog") }.exceptionOrNull()
+            assertEquals("offline", (failed as ViewerFailure).code)
+            assertEquals("", invalidated)
+            pc.enqueue(MockResponse().setBody("fresh"))
+            assertEquals("fresh", remote.post("catalog"))
         }
     }
 
