@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/ulleo/ucm/internal/cbz"
@@ -157,7 +156,7 @@ func (v *Viewer) selectCard(scope viewerScope, id string, detail bool) (viewerSe
 			if len(b.membership) == 0 {
 				return "book:"+b.BookID != id
 			}
-			return !slices.ContainsFunc(b.membership, func(e seriesEntry) bool { return "series:"+strconv.Itoa(e.id) == id })
+			return !slices.ContainsFunc(b.membership, func(e seriesEntry) bool { return "series:"+shelf.seriesID(e.id) == id })
 		})
 		for i := range shelf.books {
 			books[shelf.books[i].BookID] = &shelf.books[i]

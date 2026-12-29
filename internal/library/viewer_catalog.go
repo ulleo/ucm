@@ -58,28 +58,60 @@ type shelfBook struct {
 }
 
 type shelfData struct {
-	hasTags  bool
-	books    []shelfBook
-	fallback map[int]seriesEntry
-	claims   map[string]int
+	hasTags   bool
+	books     []shelfBook
+	fallback  map[int]seriesEntry
+	claims    map[string]int
+	seriesIDs map[int]string
+}
+
+// SQLite may reuse the highest deleted series number. Preserve the original
+// creation timestamp (including microseconds) without exposing it to devices.
+func (s *shelfData) readSeriesIDs(db sqliteReader) error {
+	rows, err := db.Query("SELECT id, id || ':' || created_at FROM series WHERE created_at IS NOT NULL")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	s.seriesIDs = make(map[int]string)
+	for rows.Next() {
+		var id int
+		var identity string
+		if err := rows.Scan(&id, &identity); err != nil {
+			return err
+		}
+		s.seriesIDs[id] = viewerDigest([]byte(identity))
+	}
+	return rows.Err()
+}
+
+func (s shelfData) seriesID(id int) string {
+	// Minimal read-only databases can lack series.created_at.
+	return cmp.Or(s.seriesIDs[id], strconv.Itoa(id))
 }
 
 // Read all rows in one committed transaction. Folding, sorting and encoding
 // happen only after the transaction and the desktop's read lock are released.
 func (scope viewerScope) readShelf(db sqliteReader) (shelfData, error) {
 	shelf := shelfData{claims: map[string]int{}}
-	var created, series, folder, subtitle bool
+	var created, series, seriesCreated, folder, subtitle bool
 	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info('manga') WHERE lower(name)='created_at'),
   (SELECT count(*) FROM sqlite_schema WHERE lower(name) IN ('series','manga_series'))=2,
+  EXISTS(SELECT 1 FROM pragma_table_info('series') WHERE lower(name)='created_at'),
   (SELECT count(*) FROM sqlite_schema WHERE lower(name) IN ('tags','tag_definitions'))=2,
   EXISTS(SELECT 1 FROM pragma_table_info('manga') WHERE lower(name)='target_folder'),
-  EXISTS(SELECT 1 FROM pragma_table_info('manga') WHERE lower(name)='sub_title')`).Scan(&created, &series, &shelf.hasTags, &folder, &subtitle); err != nil {
+  EXISTS(SELECT 1 FROM pragma_table_info('manga') WHERE lower(name)='sub_title')`).Scan(&created, &series, &seriesCreated, &shelf.hasTags, &folder, &subtitle); err != nil {
 		return shelf, err
 	}
 	var links map[string][]seriesEntry
 	var authors map[string]treeTags
 	var err error
 	if series {
+		if seriesCreated {
+			if err := shelf.readSeriesIDs(db); err != nil {
+				return shelf, err
+			}
+		}
 		links, shelf.fallback, err = readTreeSeries(db)
 		if err != nil {
 			return shelf, err
@@ -185,7 +217,7 @@ func (s shelfData) fold(scope viewerScope) *viewerCatalog {
 			if !ok {
 				index = len(result.Cards)
 				series[entry.id] = index
-				id := strconv.Itoa(entry.id)
+				id := s.seriesID(entry.id)
 				result.Cards = append(result.Cards, viewerCard{CardID: "series:" + id, SeriesID: id, Title: entry.name})
 			}
 			byCard[index] = append(byCard[index], link{b, entry})
