@@ -7,7 +7,7 @@ import LibraryTools from './LibraryTools.vue'
 import { scanCleanup } from './status'
 import UiIcon from './UiIcon.vue'
 import { provideTasks } from './tasks'
-import { startDeepScan, startPackAll, startScan, startTargetScan } from './taskApi'
+import { startDeepScan, startDeepScanWithWebP, startPackAll, startScan, startTargetScan } from './taskApi'
 import Settings from './Settings.vue'
 import MangaSources from './MangaSources.vue'
 import LocalPreviewDialog from './LocalPreviewDialog.vue'
@@ -29,6 +29,7 @@ const paths = shallowRef<Paths>()
 const target = computed(() => paths.value?.kavita_library)
 const pathError = ref(false)
 const libraryChanged = ref(false)
+const checkSourceWebP = ref(true)
 const confirmations = {
   pack: {
     title: '全库打包',
@@ -42,14 +43,21 @@ const confirmations = {
     launch: () => start(startPackAll),
   },
   verify: {
-    title: '深度校验',
-    label: '开始校验',
-    details: [
-      '将同步 EhViewer 下载记录，并逐页校验对应 CBZ 的 CRC。不会扫描本地目录。耗时较长，期间可继续浏览。',
-      scanCleanup,
-      '发现损坏的 CBZ 时，会在工作库中将对应作品标记为待重打，不会修改下载源或 CBZ 文件。',
-    ],
-    launch: () => start(startDeepScan),
+    title: '深度扫描',
+    label: '开始扫描',
+    get details() {
+      return [
+        target.value
+          ? '逐本核验 EhViewer 和本地漫画已登记的 CBZ，逐页校验 CRC。耗时较长，期间可继续浏览。'
+          : '未设置目标目录，跳过 CBZ 核验。',
+        paths.value?.ehviewer_download
+          ? 'EhViewer 下载目录可用时会同步下载记录。' + scanCleanup
+          : '未设置 EhViewer 下载目录，跳过下载同步和缺源清理。',
+        ...(target.value ? ['缺包或损坏的已入库作品将退回「已整理」，标记为待重打。核验通过可恢复「已入库」。'] : []),
+        '不会修改原件或 CBZ 文件，也不会清理本地漫画记录或导入本地新书。',
+      ]
+    },
+    launch: () => start(checkSourceWebP.value ? startDeepScanWithWebP : startDeepScan),
   },
   readOnly: {
     title: '只读打开其他工作库？',
@@ -183,6 +191,7 @@ function scanTarget() {
 onMounted(() => load(true))
 
 async function askToStart(task: Confirmation) {
+  if (task === confirmations.verify) checkSourceWebP.value = true
   confirmTask.value = task
   await nextTick()
   taskDialog.value?.showModal()
@@ -265,9 +274,10 @@ async function load(restore = false) {
       <button class="text-teal-900 hover:bg-teal-100" @click="libraryChanged = false">关闭</button>
     </section>
     <TaskBar :can-review="!!ready" :has-target="!!target" :has-inventory="!!inventory" @webp="convertWebP"
-             @review="openReview" @connected="browser?.refresh()" />
+             @review="openReview" @connected="browser?.refresh()" @detail="browser?.showDetail($event)" />
     <p v-if="error" role="alert" class="max-h-20 overflow-auto bg-rose-50 px-6 py-2 text-center text-sm wrap-anywhere text-rose-800">{{ error }}</p>
-    <LibraryBrowser v-if="page" ref="browser" :key="generation" :initial="page" :no-target="!target" :can-add-source="!!paths" @sources="sources = true" />
+    <LibraryBrowser v-if="page" ref="browser" :key="generation" :initial="page" :no-target="!target"
+                    :disable-webp="paths?.disable_webp" :can-add-source="!!paths" @sources="sources = true" />
 
     <section v-else class="m-auto flex min-h-0 flex-col items-center overflow-auto px-6 py-6 text-center">
       <svg aria-hidden="true" width="208" height="128" viewBox="0 0 208 128">
@@ -300,8 +310,9 @@ async function load(restore = false) {
   <MangaSources v-if="sources && paths" :paths="paths" :ready-source="ready?.source" @configured="paths = $event"
                 @changed="changeSources" @close="sources = false" @preview="preview" @review="openReview" @ready="ready = $event"
                 @scan="sources = false; start(startScan)" />
-  <LocalPreviewDialog v-if="ready" :key="ready.task" ref="review" :task="ready.task" />
-  <WebPDialog v-if="inventory && target" :key="inventory" ref="webp" :task="inventory" :target="target" @rescan="convertWebP(true)" />
+  <LocalPreviewDialog v-if="ready" :key="ready.task" ref="review" :task="ready.task" @detail="browser?.showDetail($event)" />
+  <WebPDialog v-if="inventory && target" :key="inventory" ref="webp" :task="inventory" :target="target"
+              @rescan="convertWebP(true)" @detail="browser?.showDetail($event)" />
   <Settings v-if="settings" :writable="!!page?.writable" :draft-count="browser?.draftCount" @opened="opened" @synced="browser?.refresh()"
             @saved="saved" @cancel="settings = false" />
   <dialog v-if="confirmTask" ref="taskDialog" role="dialog" aria-labelledby="task-heading" aria-describedby="task-description"
@@ -311,6 +322,15 @@ async function load(restore = false) {
     <div id="task-description" class="my-4 wrap-anywhere space-y-2 text-sm leading-6 text-slate-600">
       <p v-for="line in confirmTask.details" :key="line">{{ line }}</p>
     </div>
+    <label v-if="confirmTask === confirmations.verify" class="mb-4 flex cursor-pointer items-start gap-2 text-sm">
+      <input v-model="checkSourceWebP" type="checkbox" aria-label="检查原件 WebP 能否解码" aria-describedby="source-webp-hint"
+             class="mt-0.5 size-4 shrink-0 accent-teal-700">
+      <span>检查原件 WebP 能否解码
+        <span id="source-webp-hint" class="mt-1 block text-xs leading-5 text-slate-600">
+          只读检查已登记的 EhViewer 和本地原件，按阅读器限制逐页解码 WebP，耗时较长。超出限制时提示未核验。取消勾选后，本次跳过原件解码。
+        </span>
+      </span>
+    </label>
     <div class="flex justify-end gap-3">
       <button class="secondary" autofocus @click="taskDialog?.close()">取消</button>
       <button class="primary" :disabled="busy || running" @click="startConfirmedTask">

@@ -4,8 +4,39 @@ import { taskProgress, taskSeen, type TaskProgress } from './taskApi'
 
 const key: InjectionKey<ReturnType<typeof provideTasks>> = Symbol('tasks')
 
+export const scanLabels: Record<string, string> = {
+  scanning: 'EhViewer 快速扫描',
+  deep_scanning: '深度扫描',
+  target_scanning: '扫描目标书库',
+  local_preview: '本地目录快速扫描',
+  local_apply: '处理本地漫画',
+  webp_inventory: 'WebP 盘点',
+  webp_trial: 'WebP 试转',
+  webp_convert: 'WebP 转换',
+  webp_restore: '还原 WebP 转换备份',
+}
+
+export const taskLabels: Record<string, string> = {
+  ...scanLabels,
+  packing: '打包',
+  organizing: '整理',
+  fetching_tags: '拉取标签',
+}
+
+// Keep only the messages. Actions and counts always belong to the latest result.
+function createIssues() {
+  const groups = reactive(new Map<string, { errors: Set<string>; warnings: Set<string> }>())
+  function add(key: string, kind: 'errors' | 'warnings', messages?: string[] | null) {
+    if (!messages?.length) return
+    if (!groups.has(key)) groups.set(key, { errors: new Set(), warnings: new Set() })
+    const entries = groups.get(key)![kind]
+    for (const message of messages) entries.add(message)
+  }
+  return { groups, add }
+}
+
 export function createSinglePack() {
-  return reactive({ gid: '', busy: false, failed: false, message: '', warnings: [] as string[] })
+  return reactive({ gid: '', busy: false, message: '', issues: createIssues() })
 }
 
 function newer(next: TaskProgress, last?: TaskProgress) {
@@ -20,11 +51,17 @@ export function provideTasks(refresh: () => void) {
   const tracking = ref(false)
   const singlePack = createSinglePack()
   const running = computed(() => tracking.value || singlePack.busy)
-  const error = ref('')
+  const issues = createIssues()
+  const alerts = reactive(new Set<string>())
   let generation = 0
   let timer: ReturnType<typeof setTimeout>
   let receive: ((snapshot: TaskProgress) => void) | undefined
   const unsubscribe = Events.On('ehv:task-progress', event => receive?.(event.data))
+
+  function clearIssues() {
+    issues.groups.clear()
+    alerts.clear()
+  }
 
   function stop() {
     generation++
@@ -56,7 +93,7 @@ export function provideTasks(refresh: () => void) {
       stop()
       tracking.value = false
       progress.value = undefined
-      error.value = cause instanceof Error ? cause.message : fallback
+      alerts.add(cause instanceof Error ? cause.message : fallback)
     }
 
     function takePending(taskId: string) {
@@ -80,7 +117,16 @@ export function provideTasks(refresh: () => void) {
         const show = snapshot.task_id && !snapshot.seen && await taskSeen(snapshot.task_id)
         if (generation !== terminal) return
         progress.value = show ? snapshot : undefined
-        if ((id || show) && !['local_preview', 'webp_inventory', 'webp_trial'].includes(snapshot.phase)) refresh()
+        if (show) {
+          const { phase, result } = snapshot
+          if (snapshot.status === 'failed') alerts.add(`${taskLabels[phase] ?? '后台任务'}失败 · ${snapshot.message}`)
+          issues.add(phase, 'errors', result?.errors)
+          issues.add(phase, 'warnings', result?.warnings)
+        }
+        const needsRefresh = snapshot.phase === 'local_preview'
+          ? snapshot.status === 'completed' && !!(snapshot.result?.stale_packed || snapshot.result?.restored_packed)
+          : !['webp_inventory', 'webp_trial'].includes(snapshot.phase)
+        if ((id || show) && needsRefresh) refresh()
         tracking.value = false
       } catch (cause) {
         if (generation === terminal) fail(cause)
@@ -127,15 +173,14 @@ export function provideTasks(refresh: () => void) {
   function start(launch: () => Promise<string>) {
     if (running.value) return
     progress.value = undefined
-    error.value = ''
     return track(launch)
   }
 
   function restoreTasks(writable: boolean) {
     stop()
     progress.value = undefined
-    error.value = ''
-    singlePack.gid = ''
+    clearIssues()
+    Object.assign(singlePack, createSinglePack())
     tracking.value = writable
     if (writable) void track()
   }
@@ -143,7 +188,7 @@ export function provideTasks(refresh: () => void) {
     stop()
     unsubscribe()
   })
-  const tasks = { restoreTasks, start, progress, running, singlePack, error }
+  const tasks = { restoreTasks, start, progress, running, singlePack, alerts, issues: issues.groups, clearIssues }
   provide(key, tasks)
   return tasks
 }

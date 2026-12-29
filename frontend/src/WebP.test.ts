@@ -20,6 +20,7 @@ const items = [
 ]
 const inventory = { task_id: 'I', phase: 'webp_inventory', status: 'completed', result: { total: 4 } }
 const progress = vi.fn()
+const search = vi.fn()
 const list = vi.fn()
 const inventoryTask = vi.fn()
 const choose = vi.fn()
@@ -31,6 +32,7 @@ let app: VueWrapper
 beforeEach(() => {
   vi.resetAllMocks()
   subscribe.mockReturnValue(() => {})
+  search.mockResolvedValue(page)
   list.mockResolvedValue({ items, backup_dir: '' })
   inventoryTask.mockResolvedValueOnce('I').mockResolvedValue('I2')
   stopTask.mockResolvedValue(true)
@@ -38,8 +40,14 @@ beforeEach(() => {
   let paths = { database: '/work.db', kavita_library: '/books' }
   invoke.mockImplementation(async (method: string, id: string | { paths: typeof paths }) => {
     switch (method) {
-      case service + '.Resume':
-      case service + '.Search': return page
+      case service + '.Resume': return page
+      case service + '.Search': return search()
+      case service + '.Detail': return {
+        gid: id, title: '冬', status: 'packed', target_folder: '四季', tags: [], series: [],
+        source_exists: true, source_path: '/originals/冬', packed_path: '四季/冬.cbz',
+      }
+      case service + '.Cover': return ''
+      case service + '.Tree': return []
       case service + '.Settings': return { ...paths }
       case service + '.Configure':
         if (typeof id === 'object') paths = id.paths
@@ -106,6 +114,47 @@ it('从更多工具盘点已入库作品，列出异常原因，全选只勾选�
   expect(invoke).not.toHaveBeenCalledWith(service + '.Search', 1, '', '')
 })
 
+it('异常项按 GID 打开当前列表外的详情，返回盘点保留筛选和其他作品的勾选', async () => {
+  const winter = { ...items[3], gid: 'local:4', problem: '第 2 页 WebP 数据不完整' }
+  list.mockResolvedValue({ items: [spring, winter], backup_dir: '' })
+  await openInventory()
+  expect(dialog().findAll('button').filter(b => b.text() === '查看详情')).toHaveLength(1)
+  await click('全选待转换')
+  await dialog().get('[aria-label="盘点状态"]').setValue('error')
+  expect(dialog().get('input[type="checkbox"]').attributes('disabled')).toBeDefined()
+  await click('查看详情')
+  expect(app.find('dialog[open]').exists()).toBe(false)
+  expect(invoke).toHaveBeenCalledWith(service + '.Detail', winter.gid)
+  const detail = app.get('[aria-label="漫画详情"]')
+  expect(detail.get('h2').text()).toBe('冬')
+  expect(detail.get('[aria-label="打开源目录"]').attributes('title')).toBe('/originals/冬')
+  expect(detail.get('[aria-label="打开上次打包目录"]').attributes('title')).toContain(winter.path)
+  expect(invoke).not.toHaveBeenCalledWith(service + '.Pack', winter.gid)
+  await click('查看盘点')
+  expect(list).toHaveBeenCalledTimes(1)
+  expect(dialog().text()).toContain(winter.problem)
+  expect(dialog().text()).toContain('筛选外 1 本')
+  await dialog().get('[aria-label="盘点状态"]').setValue('')
+  expect(dialog().get('input:checked').attributes('value')).toBe(spring.gid)
+})
+
+it('从目录树跳转，先前的列表搜索晚到也不会关闭新打开的详情', async () => {
+  await openInventory()
+  await click('关闭')
+  let finish!: (result: typeof page) => void
+  search.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await app.get('form[role="search"]').trigger('submit')
+  expect(search).toHaveBeenCalledTimes(1)
+  await click('目录树')
+  await click('查看盘点')
+  await click('查看详情')
+  expect(app.get('[aria-label="漫画详情"]').text()).toContain('冬')
+  finish(page)
+  await flushPromises()
+  expect(app.get('[aria-label="漫画详情"]').text()).toContain('冬')
+  expect(search).toHaveBeenCalledTimes(1)
+})
+
 it('全选试转不要求备份，显示变大和保留页，返回后可改选并再次试转', async () => {
   progress.mockResolvedValue(trial)
   await openInventory()
@@ -163,15 +212,17 @@ it('正式转换集中确认选中范围、风险与备份位置，返回修改�
 })
 
 it('重开接续转换进度，停止只发一次，分列未处理、备份占用与净增加量', async () => {
-  const running = { task_id: 'C', phase: 'webp_convert', status: 'running', current: 2, total: 4 }
+  const running = { task_id: 'C', phase: 'webp_convert', status: 'running', current: 2, total: 4, estimated_end_ms: Date.now() + 60000 }
   progress.mockReset().mockResolvedValue(running)
   app = mount(App)
   await flushPromises()
   const stop = button('安全停止')
+  expect(bar().text()).toContain('预计剩余')
   await Promise.all([stop.trigger('click'), stop.trigger('click')])
   await flushPromises()
   expect(invoke.mock.calls.filter(([name]) => name.endsWith('.StopWebPTask'))).toEqual([[service + '.StopWebPTask', 'C']])
   expect(bar().text()).toContain('当前一本完成后停止')
+  expect(bar().text()).not.toContain('预计剩余')
   expect(button('设置').element.disabled).toBe(true)
   await push({ ...running, status: 'completed', result: {
     total: 4, success: 1, skipped: 0, failed: 1, errors: ['冬（4）：文件已变化'],
@@ -239,6 +290,36 @@ it('分页和筛选保留跨页勾选，明确提示筛选外范围，试转按�
   expect(invoke).toHaveBeenCalledWith(service + '.StartWebPTrial', 'I', ['10', '28', '52'])
 })
 
+it('按原始字节数排序再跳页，返回选择保留所在页，试转仍按盘点顺序提交', async () => {
+  const volumes = Array.from({ length: 51 }, (_, i) =>
+    ({ ...spring, gid: String(i), path: '卷' + i + '.cbz', bytes: (51 - i) * 500000 }))
+  const missing = { ...items[3], gid: 'missing', bytes: 0, problem: '文件缺失' }
+  list.mockResolvedValue({ items: [...volumes, missing], backup_dir: '/backup' })
+  progress.mockResolvedValue(trial)
+  await openInventory()
+  const first = () => dialog().get('input[type="checkbox"]').attributes('value')
+  expect(first()).toBe('0')
+  await dialog().get('[aria-label="排序字段"]').setValue('bytes')
+  expect(first()).toBe('50')
+  await dialog().get('[aria-label="选择 卷50.cbz"]').setValue(true)
+  const target = dialog().get('[aria-label="盘点页码"]')
+  await target.setValue('3')
+  await target.trigger('keydown.enter')
+  expect(dialog().findAll('input[type="checkbox"]').map(input => input.attributes('value'))).toEqual(['0', 'missing'])
+  await dialog().get('[aria-label="选择 卷0.cbz"]').setValue(true)
+  await click('正式转换')
+  await click('返回选择')
+  expect(dialog().get('[aria-label="盘点翻页"]').text()).toContain('3 / 3')
+  expect(dialog().get('input:checked').attributes('value')).toBe('0')
+  await dialog().get('[aria-label="切换排序方向"]').trigger('click')
+  expect(dialog().get('[aria-label="盘点翻页"]').text()).toContain('1 / 3')
+  expect(first()).toBe('0')
+  await dialog().get('[aria-label="切换排序方向"]').trigger('click')
+  expect(first()).toBe('50')
+  await click('试转')
+  expect(invoke).toHaveBeenCalledWith(service + '.StartWebPTrial', 'I', ['0', '50'])
+})
+
 it('盘点读取失效能重新盘点，选择免备份作品时不带入上次目录，启动失败能返回', async () => {
   list.mockRejectedValueOnce(new Error('盘点已失效')).mockResolvedValue({ items, backup_dir: '/backup' })
   progress.mockResolvedValueOnce({ ...inventory, task_id: 'I2' })
@@ -283,7 +364,15 @@ it('恢复未读试转后没有旧勾选，可以直接重新盘点，保存不�
   expect(inventoryTask).toHaveBeenCalledTimes(2)
 })
 
-it('试转的停止请求失败后可重试，任务最终完成时清除旧错误', async () => {
+it('重载后接续已请求的安全停止，不再倒数整批时间', async () => {
+  progress.mockReset().mockResolvedValue({ ...trial, stopping: true })
+  app = mount(App)
+  await flushPromises()
+  expect(button('当前一本完成后停止').element.disabled).toBe(true)
+  expect(bar().text()).not.toContain('预计剩余')
+})
+
+it('试转的停止请求失败后可重试，最终完成仍保留错误，手动清除不影响本次结果', async () => {
   progress.mockReset().mockResolvedValue(trial)
   stopTask.mockRejectedValueOnce(new Error('暂时无法停止'))
   app = mount(App)
@@ -292,6 +381,9 @@ it('试转的停止请求失败后可重试，任务最终完成时清除旧错�
   expect(button('安全停止').element.disabled).toBe(false)
   expect(bar().get('[role=alert]').text()).toContain('暂时无法停止')
   await push({ ...trial, status: 'completed', result: { total: 2, success: 2, skipped: 0, failed: 0, webp } })
+  expect(bar().text()).toContain('试转完成')
+  expect(bar().text()).toContain('暂时无法停止')
+  await click('清除警告和错误')
   expect(bar().text()).toContain('试转完成')
   expect(bar().text()).not.toContain('暂时无法停止')
 })

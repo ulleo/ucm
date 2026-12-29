@@ -25,6 +25,8 @@ const book: library.Detail = {
   tags: [], series: [],
 }
 const other = { ...book, gid: 'ehv:2', title: '另一册' }
+const packOptions = 'button[aria-label="更多打包选项"]'
+const forcePack = 'button[aria-label="强制转换打包"]'
 
 async function click(wrapper: VueWrapper, label: string) {
   const button = wrapper.findAll('button').find(el => el.text().includes(label))
@@ -75,6 +77,8 @@ test('工作库默认浏览，保存后回到浏览并更新列表、统计和�
   const readonly = await open(false)
   expect(readonly.find('textarea').exists()).toBe(false)
   expect(readonly.get('aside').text()).not.toContain('编辑')
+  expect(readonly.find(packOptions).exists()).toBe(false)
+  expect(readonly.get('aside').text()).not.toContain('重新打包')
   const view = await open()
   const detail = view.get('aside')
   expect(detail.find('input, textarea, select').exists()).toBe(false)
@@ -470,6 +474,36 @@ test('正在保存旧书时切到另一册，保留当前作品的草稿和选�
   expect(value(view, '整理状态').element.value).toBe('packed')
 })
 
+test('展开打包选项不提交，按 Escape、点击外部或换书时收起', async () => {
+  const view = await open(true, book, document.body)
+  const toggle = view.get(packOptions)
+  expect(toggle.attributes('aria-expanded')).toBe('false')
+  expect(view.find(forcePack).exists()).toBe(false)
+  await toggle.trigger('keydown', { key: 'ArrowDown' })
+  await flushPromises()
+  expect(toggle.attributes('aria-expanded')).toBe('true')
+  expect(document.activeElement).toBe(view.get(forcePack).element)
+  expect(view.get(forcePack).text()).toContain('强制转换打包')
+  expect(view.get('aside').text()).toMatch(/仅本次.*色彩或位深.*WebP.*偏色.*明暗变化.*精度损失/)
+  await view.get(forcePack).trigger('keydown', { key: 'Escape' })
+  expect(document.activeElement).toBe(toggle.element)
+  expect(toggle.attributes('aria-expanded')).toBe('false')
+  expect(view.find(forcePack).exists()).toBe(false)
+
+  await toggle.trigger('click')
+  expect(view.find(forcePack).exists()).toBe(true)
+  await view.get('aside h2').trigger('pointerdown')
+  expect(view.find(forcePack).exists()).toBe(false)
+
+  await toggle.trigger('click')
+  expect(view.find(forcePack).exists()).toBe(true)
+  await click(view, '另一册')
+  expect(view.get(packOptions).attributes('aria-expanded')).toBe('false')
+  await click(view, '原题')
+  expect(view.find(forcePack).exists()).toBe(false)
+  expect(library.packManga).not.toHaveBeenCalled()
+})
+
 test('单本重打失败刷新详情和列表，保留未提交修改，重试后区分成功及清理警告', async () => {
   const view = await openEditor()
   const stale = { ...book, status: 'organized' as const }
@@ -480,7 +514,10 @@ test('单本重打失败刷新详情和列表，保留未提交修改，重试�
     stats: { total: 2, pending: 0, organized: 1, packed: 1, error: 0 },
   })
   await value(view, '备注').setValue('未提交')
-  await click(view, '重新打包')
+  await view.get(packOptions).trigger('click')
+  await click(view, '强制转换打包')
+  expect(library.packManga).toHaveBeenCalledWith(book.gid, true)
+  expect(view.find(forcePack).exists()).toBe(false)
   expect(view.get('aside').text()).toContain('旧件归属冲突')
   expect(view.get('aside').text()).toContain('待重打')
   expect(view.get('[aria-label="漫画列表"]').text()).toContain('已整理')
@@ -490,12 +527,62 @@ test('单本重打失败刷新详情和列表，保留未提交修改，重试�
     path: book.packed_path, pages: 3, skipped: ['第 2 页 02.gif 已保留原图：动画超限', '旧件清理失败'],
   })
   await click(view, '重新打包')
+  expect(library.packManga).toHaveBeenLastCalledWith(book.gid, false)
   expect(view.get('aside').text()).toContain('已打包 作者/原题.cbz（图片和附件共 3 个文件）')
   expect(view.get('aside').text()).toContain('第 2 页 02.gif 已保留原图：动画超限')
   expect(view.get('aside').text()).toContain('旧件清理失败')
+  expect(view.get('aside').text()).toContain('旧件归属冲突')
+  await click(view, '清除此书的警告和错误')
+  expect(view.get('aside').text()).not.toContain('旧件清理失败')
   expect(view.get('aside').text()).not.toContain('旧件归属冲突')
+  expect(view.get('aside').text()).toContain('已打包 作者/原题.cbz')
   expect(value(view, '整理状态').element.value).toBe('packed')
   expect(value(view, '备注').element.value).toBe('未提交')
+})
+
+test('两本书分别重打，重复警告合并，手动清除只影响当前书', async () => {
+  const view = await open()
+  vi.mocked(library.packManga)
+    .mockResolvedValueOnce({ path: book.packed_path, pages: 3, skipped: ['动画超限'] })
+    .mockResolvedValueOnce({ path: book.packed_path, pages: 3, skipped: ['动画超限', '色彩不兼容'] })
+    .mockRejectedValueOnce(new Error('第二本路径冲突'))
+  await click(view, '重新打包')
+  await click(view, '重新打包')
+  await click(view, '另一册')
+  await click(view, '重新打包')
+  expect(view.get('aside').text()).toContain('第二本路径冲突')
+  expect(view.get('aside').text()).not.toContain('动画超限')
+  await click(view, '原题')
+  expect(view.get('aside').text().match(/动画超限/g)).toHaveLength(1)
+  expect(view.get('aside').text()).toContain('色彩不兼容')
+  expect(view.get('aside').text()).not.toContain('第二本路径冲突')
+  await click(view, '清除此书的警告和错误')
+  await click(view, '另一册')
+  expect(view.get('aside').text()).toContain('第二本路径冲突')
+})
+
+test.each([0, 2])('强制转换打包仅限本次重打，结果显示 %i 页，主按钮仍普通打包', async count => {
+  const view = await open()
+  const pending = deferred<Awaited<ReturnType<typeof library.packManga>>>()
+  vi.mocked(library.packManga).mockReturnValueOnce(pending.promise)
+  await view.get(packOptions).trigger('click')
+  await click(view, '强制转换打包')
+  expect(library.packManga).toHaveBeenCalledExactlyOnceWith(book.gid, true)
+  expect(view.find(forcePack).exists()).toBe(false)
+  expect(view.get(packOptions).element.matches(':disabled')).toBe(true)
+  pending.resolve({ path: book.packed_path, pages: 3, forced_color_pages: count, skipped: ['第 3 页已保留原图'] })
+  await flushPromises()
+  const result = view.get('footer [role="status"]')
+  expect(result.text()).toContain(`强制转换 ${count} 页`)
+  expect(result.text()).toContain('第 3 页已保留原图')
+  vi.mocked(library.packManga).mockResolvedValueOnce({ path: book.packed_path, pages: 3, skipped: [] })
+  await view.get(packOptions).trigger('click')
+  expect(view.find(forcePack).exists()).toBe(true)
+  await click(view, '重新打包')
+  expect(vi.mocked(library.packManga).mock.calls).toEqual([[book.gid, true], [book.gid, false]])
+  expect(view.find(forcePack).exists()).toBe(false)
+  expect(view.get('footer [role="status"]').text()).not.toContain('强制转换')
+  expect(view.get('aside footer').text()).toContain('第 3 页已保留原图')
 })
 
 const suggestion = { namespace: 'artist', name: 'homura', display_name: '![](https://example.invalid/icon)小暑', usage: 2 }

@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import FetchTagsButton from './FetchTagsButton.vue'
 import UiIcon from './UiIcon.vue'
 
 const props = defineProps<{ disabled: boolean; noTarget?: boolean; noDownload?: boolean }>()
+const missingScanPaths = computed(() => props.noTarget && props.noDownload)
 defineEmits<{ verify: []; open: []; restore: []; webp: []; restoreWebp: [] }>()
 const expanded = ref(false)
 const tools = ref<HTMLElement>()
@@ -33,7 +34,7 @@ watch(() => props.disabled, () => { expanded.value = false })
 <template>
   <div ref="tools" class="relative" @keydown.esc="show(false)">
     <button ref="trigger" :disabled="disabled" aria-controls="library-tools" :aria-expanded="expanded"
-            title="从 CBZ 恢复、WebP 转换与还原、深度校验、补全标签、只读打开" class="hover:bg-slate-100 aria-expanded:bg-slate-100"
+            title="从 CBZ 恢复、WebP 转换与还原、深度扫描、补全标签、只读打开" class="hover:bg-slate-100 aria-expanded:bg-slate-100"
             @click="show(!expanded)">
       更多工具 <UiIcon name="down" class="size-3.5" />
     </button>
@@ -52,9 +53,9 @@ watch(() => props.disabled, () => { expanded.value = false })
         <UiIcon name="restore" />还原 WebP 转换备份
       </button>
       <hr class="my-1 border-slate-100">
-      <button :disabled="disabled || noDownload" aria-haspopup="dialog"
-              :title="noDownload ? '请先在漫画来源设置 EhViewer 下载目录' : '扫描 EhViewer 下载目录并逐页校验 CBZ，耗时较长'" @click="$emit('verify')">
-        <UiIcon name="check" /><span>EhViewer 深度校验<span v-if="noDownload" class="mt-0.5 block text-xs font-normal">先在漫画来源设置下载目录</span></span>
+      <button :disabled="disabled || missingScanPaths" aria-haspopup="dialog" @click="$emit('verify')"
+              :title="noTarget ? undefined : '逐本核验 EhViewer 和本地漫画已登记的 CBZ，耗时较长'">
+        <UiIcon name="check" /><span>深度扫描<span v-if="missingScanPaths" class="mt-0.5 block text-xs font-normal">请先设置目标目录或 EhViewer 下载目录</span></span>
       </button>
       <FetchTagsButton :disabled="disabled"><UiIcon name="tag" />补全标签 <span class="ml-auto text-xs text-slate-500">联网</span></FetchTagsButton>
       <hr class="my-1 border-slate-100">

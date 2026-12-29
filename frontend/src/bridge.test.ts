@@ -1,9 +1,9 @@
 import { shallowMount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { dialogs, enableActionLogging, service } from './bridge'
-import { openLibrary, saveManga, searchByTag, searchManga } from './library'
+import { openLibrary, packManga, saveManga, searchByTag, searchManga, searchSorted } from './library'
 import { appVersion, configure, selectPath, syncTags, type Setup } from './settings'
-import { startDeepScan, startScan, taskProgress } from './taskApi'
+import { startDeepScan, startDeepScanWithWebP, startScan, taskProgress } from './taskApi'
 import { updateSeries } from './series'
 import LibraryBrowser from './LibraryBrowser.vue'
 
@@ -53,16 +53,37 @@ it('点标签仅发送分类和原名作为匹配条件，操作记录不含标�
   expect(log.mock.calls).toEqual([['SearchByTag', 'ok', expect.any(Number)]])
 })
 
+it('排序查询同时传递筛选条件和页码，日志仅记录查询动作', async () => {
+  const order = { key: 'title', descending: true }
+  const tag = { namespace: 'artist', name: 'alpha' }
+  await searchSorted(3, '春', '', '', undefined, order)
+  await searchSorted(1, '', 'packed', 'disk', tag, order)
+  expect(invoke.mock.calls).toEqual([
+    [service + '.SearchSorted', 3, '春', '', '', null, order],
+    [service + '.SearchSorted', 1, '', 'packed', 'disk', tag, order],
+  ])
+  expect(log.mock.calls).toEqual(Array(2).fill(['SearchSorted', 'ok', expect.any(Number)]))
+})
+
 it('通过桌面接口直接获取版本，无需提供工作库信息', async () => {
   invoke.mockResolvedValueOnce('0.2.0-preview.3')
   expect(await appVersion()).toBe('0.2.0-preview.3')
   expect(invoke.mock.calls).toEqual([[dialogs + '.AppVersion']])
 })
 
-it('离线扫描和深度校验分别调用对应的无参数任务入口', async () => {
+it('EhViewer 快速扫描和两种深度扫描分别调用对应的无参数任务入口', async () => {
   await startScan()
   await startDeepScan()
-  expect(invoke.mock.calls).toEqual([[service + '.StartScan'], [service + '.StartDeepScan']])
+  await startDeepScanWithWebP()
+  expect(invoke.mock.calls).toEqual([[service + '.StartScan'], [service + '.StartDeepScan'], [service + '.StartDeepScanWithWebP']])
+})
+
+it('单本打包只在本次明确强制转换时切换接口，保留原图仍记录为部分成功', async () => {
+  invoke.mockResolvedValue({ skipped: ['第 1 页已保留原图'] })
+  await packManga('local:1', true)
+  await packManga('local:1')
+  expect(invoke.mock.calls).toEqual([[service + '.PackForceColor', 'local:1'], [service + '.Pack', 'local:1']])
+  expect(log.mock.calls).toEqual([['PackForceColor', 'partial', expect.any(Number)], ['Pack', 'partial', expect.any(Number)]])
 })
 
 it('区分主动取消、部分成功和轮询故障，略过成功的轮询', async () => {

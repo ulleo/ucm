@@ -29,7 +29,7 @@ function success(action: string, result: unknown): Outcome {
   if ((action === 'Select' && result === '') || (action === 'Open' && result === null)) return 'cancelled'
   if (action === 'TaskSeen' && result === false) return 'error'
   if (action === 'SyncTags' && (result as TagSyncResult)?.errors?.length) return 'partial'
-  if (action === 'Pack' && (result as { skipped: string[] })?.skipped?.length) return 'partial'
+  if ((action === 'Pack' || action === 'PackForceColor') && (result as { skipped: string[] })?.skipped?.length) return 'partial'
   return 'ok'
 }
 
