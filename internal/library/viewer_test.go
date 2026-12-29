@@ -159,6 +159,10 @@ func TestViewerReadOnlyCatalogUsesCompleteSeries(t *testing.T) {
 	if seasons.SeriesID != "42" || got.Cards[1].SeriesID != "43" || len(seasons.Members) != 3 || len(seasons.GroupIDs) != 3 || seasons.Members[0].Title != "前言" || seasons.Members[2].Chapter != "2-3" || seasons.Cover == "" {
 		t.Fatal(seasons)
 	}
+	detail := ask(t, v, "detail", body{"epoch": got.Library.Epoch, "cardId": seasons.CardID}, "").Card
+	if detail.SeriesID != seasons.SeriesID || len(detail.Members) != 3 {
+		t.Fatal("缺创建时间的旧库仍可查看系列详情", detail)
+	}
 	for _, m := range seasons.Members {
 		if m.Readable || m.Reason == "" || m.PathID != "" {
 			t.Fatalf("只读时不提供登记或正文 %+v", m)
@@ -724,5 +728,48 @@ func TestViewerReadOnlyCatalogWithoutRegistrationColumn(t *testing.T) {
 	got := ask(t, v, "catalog", body{}, "")
 	if !got.Library.ReadOnly || len(got.Cards) != 1 || got.Cards[0].Members[0].Readable {
 		t.Fatal(got)
+	}
+}
+
+func TestViewerSeriesRenameAndReusedNumber(t *testing.T) {
+	s := viewerSource(t, coverPNG(t, 20, 30))
+	create := func(name, created string) int {
+		id, err := s.CreateSeries(library.NewSeries{Name: name, GIDs: []string{"ehv:42"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Keep the two creation times within the same millisecond.
+		editPack(t, s, "UPDATE series SET created_at=? WHERE id=?", created, id)
+		return id
+	}
+	id := create("春夏", "2026-01-02 03:04:05.000001")
+	v := viewerAt(t, s, t.TempDir())
+	first := ask(t, v, "catalog", body{}, "").Cards[0]
+	if err := s.UpdateSeries(id, library.SeriesUpdate{Name: new("四季")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pack("ehv:42"); err != nil {
+		t.Fatal(err)
+	}
+	_, req := openViewer(t, v)
+	detail := body{"epoch": req["epoch"], "cardId": first.CardID}
+	renamed := ask(t, v, "detail", detail, "").Card
+	if renamed.Title != "四季" || renamed.SeriesID != first.SeriesID || renamed.SeriesID != req["seriesId"] {
+		t.Fatal("改名后原系列身份应保留", renamed)
+	}
+	if err := s.DeleteSeries(id); err != nil {
+		t.Fatal(err)
+	}
+	if next := create("四季", "2026-01-02 03:04:05.000002"); next != id {
+		t.Fatal("样本未复用系列编号")
+	}
+	if _, err := s.Pack("ehv:42"); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("detail", func(t *testing.T) { ask(t, v, "detail", detail, "gone") })
+	t.Run("open", func(t *testing.T) { ask(t, v, "open", req, "gone") })
+	_, fresh := openViewer(t, v)
+	if fresh["seriesId"] == req["seriesId"] || fresh["pathId"] != req["pathId"] {
+		t.Fatal("同名同册同路径的重建系列须使用新身份")
 	}
 }
