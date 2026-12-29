@@ -1,12 +1,23 @@
 package local
 
 import (
+	"os"
 	"strings"
 	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
+
+func (s FileSnapshot) matchesPath(path string) bool {
+	// Directory listings don't include the NTFS change time.
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	return s.Matches(f)
+}
 
 func handleVersion(fd uintptr) fileVersion {
 	h := windows.Handle(fd)
@@ -33,6 +44,7 @@ func handleVersion(fd uintptr) fileVersion {
 	return fileVersion{
 		device:   uint64(info.VolumeSerialNumber),
 		id:       uint64(info.FileIndexHigh)<<32 | uint64(info.FileIndexLow),
+		links:    uint64(info.NumberOfLinks),
 		size:     int64(info.FileSizeHigh)<<32 | int64(info.FileSizeLow),
 		mode:     info.FileAttributes,
 		modified: fromFiletime(basic.Written),

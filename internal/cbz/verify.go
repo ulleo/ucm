@@ -64,6 +64,19 @@ func (l *Library) verify(b Book, checkPages bool, payload *string) error {
 		return fmt.Errorf("CBZ 元数据无法读取：%w", err)
 	}
 	defer z.Close()
+	if err := b.CheckMetadata(&z.Reader); err != nil || !checkPages {
+		return err
+	}
+	digest, err := EhViewerFingerprint(&z.Reader)
+	if payload != nil {
+		*payload = digest
+	}
+	return err
+}
+
+// CheckMetadata verifies the ZIP directory and description without opening
+// image entries. A full scan can continue on the same open archive.
+func (b Book) CheckMetadata(z *zip.Reader) error {
 	var metadata *zip.File
 	hasPayload := false
 	for _, entry := range z.File {
@@ -79,6 +92,9 @@ func (l *Library) verify(b Book, checkPages bool, payload *string) error {
 	if metadata == nil {
 		return errors.New("ComicInfo 元数据缺失")
 	}
+	if !metadata.Mode().IsRegular() {
+		return errors.New("ComicInfo.xml 必须是普通文件")
+	}
 	if !hasPayload {
 		return errors.New("CBZ 缺少元数据以外的内容")
 	}
@@ -92,18 +108,7 @@ func (l *Library) verify(b Book, checkPages bool, payload *string) error {
 	if !bytes.Equal(data.Bytes(), b.ComicInfo) {
 		return errors.New("ComicInfo 与当前数据库不一致")
 	}
-	if !checkPages {
-		return nil
-	}
-	var p Payload
-	if _, err = verifyPayload(&z.Reader, &p); err != nil {
-		return err
-	}
-	proof, err := CheckOrigin(&z.Reader, p.Fingerprint())
-	if payload != nil {
-		*payload = proof.Payload
-	}
-	return err
+	return nil
 }
 
 // CopyVerifiedEntry verifies the unpacked bytes as they are written.
