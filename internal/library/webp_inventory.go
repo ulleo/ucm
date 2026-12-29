@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/ulleo/ucm/internal/cbz"
 	"github.com/ulleo/ucm/internal/tasks"
@@ -188,6 +189,9 @@ func (l *webPLibrary) registered(gid string) (webPArchive, error) {
 	expected, err := archivePayload(l, gid)
 	if err != nil {
 		return old, err
+	}
+	if expected == "" && strings.HasPrefix(gid, "local:") {
+		return old, errors.New("本地 CBZ 缺少已登记的内容指纹，请先核对原件和书库。")
 	}
 	old.book, old.file, old.registered = b, c.archivePath, expected
 	old.file.rel = b.PackedPath

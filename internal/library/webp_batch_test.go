@@ -637,3 +637,26 @@ func TestWebPConversionRejectsDamagedPages(t *testing.T) {
 		})
 	}
 }
+
+func TestWebPConversionRequiresRegisteredLocalPayload(t *testing.T) {
+	s, src := newLocalSource(t)
+	legacyPacking(t, s)
+	localPage(t, src.Root, "春", coverPNG(t, 8, 9))
+	gid := groupedLocalBook(t, s, src, "春")
+	packed, err := s.Pack(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(s.Settings().Kavita, packed.Path)
+	before := readBytes(t, path)
+	id, _ := webPInventory(t, s)
+	editPack(t, s, "DELETE FROM config WHERE key=?", "desktop.archive_payload:"+gid)
+	out := runScan(t, s, "webp_convert", func() (string, error) {
+		return s.StartWebPConversion(id, []string{gid}, t.TempDir())
+	})
+	_, inv := webPInventory(t, s)
+	if out.Result == nil || out.Result.Failed != 1 || !bytes.Equal(readBytes(t, path), before) ||
+		len(inv.Items) != 1 || inv.Items[0].Status != "error" || inv.Items[0].Problem == "" {
+		t.Fatal("本地包缺少登记指纹，不能重新授权转换", out, inv)
+	}
+}
