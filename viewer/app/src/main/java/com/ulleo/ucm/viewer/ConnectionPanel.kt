@@ -70,7 +70,7 @@ internal fun ConnectionPanel(model: ViewerModel, tv: Boolean, permitted: Boolean
                 Spacer(Modifier.height(18.dp))
             }
             val body: @Composable ColumnScope.() -> Unit = {
-                if (!wide) description()
+                if (!wide) Column { description() }
                 if (step == Panel.Computers || step == Panel.Settings) ModeRow(model, step)
                 if (model.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 if (model.message.isNotEmpty()) Hint(model.message, highlight = true)
@@ -133,7 +133,7 @@ private fun Action(
     val shape = RoundedCornerShape(14.dp)
     if (LocalTV.current) {
         TVButton(onClick = onClick, enabled = enabled, modifier = layout,
-            shape = TVDefaults.shape(shape = shape),
+            shape = TVDefaults.shape(shape = shape), scale = TVDefaults.scale(focusedScale = 1f),
             colors = TVDefaults.colors(containerColor = background, contentColor = foreground,
                 focusedContainerColor = Color.White, focusedContentColor = Color(0xFF0D151B))) {
             Text(title, fontSize = 16.sp, color = androidx.tv.material3.LocalContentColor.current)
