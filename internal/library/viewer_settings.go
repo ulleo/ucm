@@ -49,6 +49,18 @@ func NewViewerSettings(path string) (*ViewerSettings, error) {
 	if err != nil || !d.identity.IsDir() {
 		return nil, errViewerDirectory
 	}
+	// Windows Lstat may defer looking up the file ID until SameFile.
+	// Pin it from an open directory now, before the first save can be delayed.
+	root, err := os.OpenRoot(d.base)
+	if err != nil {
+		return nil, errViewerDirectory
+	}
+	defer root.Close()
+	held, err := root.Stat(".")
+	if err != nil || !os.SameFile(held, d.identity) || !sameDirectory(root, d.base) {
+		return nil, errViewerDirectory
+	}
+	d.identity = held
 	return d, nil
 }
 
