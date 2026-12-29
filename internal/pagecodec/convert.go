@@ -68,6 +68,9 @@ func Convert(data []byte) (out Conversion, err error) {
 	}()
 	encoded, err := convert(data, out.Extension)
 	if err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, io.EOF) || errors.As(err, new(jpeg.FormatError)) {
+			return Conversion{}, errors.New("图片数据不完整或损坏")
+		}
 		if out.Extension == ".png" && corruptPNG(err) {
 			return Conversion{}, errInvalidPNG
 		}
@@ -86,6 +89,11 @@ var readHeader = map[string]func(io.Reader) (image.Config, error){
 func convert(data []byte, ext string) ([]byte, error) {
 	cfg, err := readHeader[ext](bytes.NewReader(data))
 	if err != nil {
+		// After the GIF signature has matched, DecodeConfig only reads
+		// the header and global palette. Its short reads do not wrap EOF.
+		if ext == ".gif" {
+			return nil, io.ErrUnexpectedEOF
+		}
 		return nil, err
 	}
 	if err := checkSize(cfg.Width, cfg.Height); err != nil {

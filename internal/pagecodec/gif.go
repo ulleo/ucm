@@ -8,6 +8,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/gif"
+	"io"
 )
 
 // A GIF can declare a transparent index even when no pixel uses it.
@@ -28,7 +29,7 @@ func gifBackground(area image.Rectangle, palette color.Palette) image.Rectangle 
 // the preceding value into a frame with no graphic control extension.
 func gifFrames(b []byte, disposals []byte) (int, error) {
 	if len(b) < 13 {
-		return 0, errFrames
+		return 0, io.ErrUnexpectedEOF
 	}
 	table := func(flags byte) int {
 		if flags&128 == 0 {
@@ -43,10 +44,13 @@ func gifFrames(b []byte, disposals []byte) (int, error) {
 	for pos := 13 + table(b[10]); pos < len(b); {
 		switch b[pos] {
 		case 0x3b:
+			if count == 0 {
+				return 0, io.ErrUnexpectedEOF
+			}
 			return count, nil
 		case 0x2c:
 			if pos+10 > len(b) {
-				return 0, errFrames
+				return 0, io.ErrUnexpectedEOF
 			}
 			w, h := word(pos+5), word(pos+7)
 			if w == 0 || h == 0 || word(pos+1)+w > width || word(pos+3)+h > height {
@@ -60,6 +64,9 @@ func gifFrames(b []byte, disposals []byte) (int, error) {
 			}
 			count++
 			pos += 11 + table(b[pos+9]) // descriptor, local palette and LZW width
+			if pos >= len(b) || b[pos] == 0 {
+				return 0, io.ErrUnexpectedEOF
+			}
 		case 0x21:
 			if disposals != nil {
 				switch {
@@ -83,7 +90,7 @@ func gifFrames(b []byte, disposals []byte) (int, error) {
 			}
 		}
 	}
-	return 0, errFrames
+	return 0, io.ErrUnexpectedEOF
 }
 
 func convertGIF(data []byte, w, h int) ([]byte, error) {

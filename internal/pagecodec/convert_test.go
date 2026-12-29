@@ -163,8 +163,26 @@ func TestFallbackKeepsEveryByte(t *testing.T) {
 		keep(t, in.Bytes(), ".png")
 	}
 	keep(t, []byte("RIFFabcdWAVE"), "")
-	keep(t, []byte("GIF89a"), ".gif")
-	keep(t, []byte("\xff\xd8\xff"), ".jpg")
+}
+
+func TestTruncatedImageCannotBeUsedAsFallback(t *testing.T) {
+	var in bytes.Buffer
+	src := image.NewGray(image.Rect(0, 0, 16, 8))
+	for format, encode := range map[string]func() error{
+		"gif": func() error { return gif.Encode(&in, src, nil) },
+		"jpg": func() error { return jpeg.Encode(&in, src, nil) },
+		"bmp": func() error { return bmp.Encode(&in, src) },
+	} {
+		in.Reset()
+		if err := encode(); err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range []int{10, in.Len() - 3, in.Len() - 1} {
+			if out, err := pagecodec.Convert(in.Bytes()[:n]); err == nil || out.Data != nil {
+				t.Errorf("截断的 %s（%d/%d）被放行：%s", format, n, in.Len(), out.Warning)
+			}
+		}
+	}
 }
 
 func keep(t *testing.T, in []byte, ext string) {
