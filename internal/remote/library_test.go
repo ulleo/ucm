@@ -1,0 +1,114 @@
+package remote_test
+
+import (
+	"database/sql"
+	"fmt"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/ulleo/ucm/internal/library"
+)
+
+func TestRemoteContentFollowsLibraryAndRejectsPreviousEpoch(t *testing.T) {
+	opt := options(t)
+	books := library.NewDesktop(nil, filepath.Join(t.TempDir(), "desktop.yaml"))
+	opt.Books = books
+	s, state := start(t, opt)
+	if state.Status != "等待打开工作库" {
+		t.Fatalf("未打开工作库时 %+v", state)
+	}
+	v := connect(t, state)
+	token := v.login(t, "手机")
+	v.post(t, "session", token, protocols, 200)
+	v.post(t, "catalog", token, "{}", 503)
+	p := library.Paths{Database: filepath.Join(t.TempDir(), "库.db"), Kavita: t.TempDir()}
+	if _, err := books.Configure(library.Setup{Mode: "create", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.State(); got.Status != "运行中" {
+		t.Fatalf("已打开工作库时 %+v", got)
+	}
+	current := v.post(t, "session", token, protocols, 200)["library"].(map[string]any)
+	if current["workspaceId"] == "" || current["targetId"] == "" || current["epoch"] == "" {
+		t.Fatal(current)
+	}
+	catalog := fmt.Sprintf(`{"epoch":"%s"}`, current["epoch"])
+	v.post(t, "catalog", token, catalog, 200)
+	v.post(t, "Settings", token, "{}", 404)
+	p.Kavita = t.TempDir()
+	if _, err := books.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.post(t, "catalog", token, catalog, 409); got["code"] != "changed" {
+		t.Fatalf("旧代次 %v", got)
+	}
+	next := v.post(t, "session", token, protocols, 200)["library"].(map[string]any)
+	if current["workspaceId"] != next["workspaceId"] || current["targetId"] == next["targetId"] {
+		t.Fatal(next)
+	}
+	if _, err := s.SetEnabled(false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetEnabled(true); err != nil {
+		t.Fatal(err)
+	}
+	if got := v.post(t, "session", token, protocols, 200)["library"].(map[string]any); got["epoch"] == next["epoch"] {
+		t.Fatal("重启后沿用旧代次")
+	}
+}
+
+func TestRevocationAndStopDoNotWaitForLibraryWriter(t *testing.T) {
+	opt := options(t)
+	books := library.NewDesktop(nil, filepath.Join(t.TempDir(), "desktop.yaml"))
+	opt.Books = books
+	s, state := start(t, opt)
+	v := connect(t, state)
+	v.login(t, "手机")
+	if _, err := books.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: filepath.Join(t.TempDir(), "库.db")}}); err != nil {
+		t.Fatal(err)
+	}
+	device := s.State().Devices[0]
+	held := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		done <- library.WithWritable(books, func(*sql.DB, library.Paths) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case err := <-done:
+		t.Fatal(err)
+	case <-held:
+	}
+	defer func() {
+		close(release)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	result := make(chan error, 1)
+	go func() {
+		if _, err := s.RemoveDevice(device.ID); err != nil {
+			result <- err
+			return
+		}
+		if _, err := s.SetPassword("测试 2"); err != nil {
+			result <- err
+			return
+		}
+		_, err := s.SetEnabled(false)
+		result <- err
+	}()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("远程设置等待了工作库写锁")
+	}
+}

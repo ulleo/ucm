@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	"github.com/ulleo/ucm/internal/library"
+	"github.com/ulleo/ucm/internal/remote"
 	"github.com/ulleo/ucm/internal/tasks"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -38,7 +39,8 @@ func main() {
 		log.Fatal(err)
 	}
 	// Keep the existing profile and single-instance key across the rename.
-	books := library.NewDesktop(chooseLibrary, filepath.Join(configDir, "EHV Organizer", "desktop.yaml"))
+	profile := filepath.Join(configDir, "EHV Organizer")
+	books := library.NewDesktop(chooseLibrary, filepath.Join(profile, "desktop.yaml"))
 	library.EnableDiagnostics(books)
 	reader := &Reader{books: books}
 	library.OnLibrarySwitch(books, reader.reset)
@@ -62,6 +64,19 @@ func main() {
 		},
 		Mac: application.MacOptions{ApplicationShouldTerminateAfterLastWindowClosed: true},
 	})
+	// Only the primary instance may restore listeners. Stop them before
+	// the library service waits for any outstanding writes on shutdown.
+	viewer := remote.Desktop(remote.Options{
+		Books: books, StateDir: filepath.Join(profile, "viewer"), Version: files.AppVersion(),
+		APK: viewerAPK, Manifest: viewerManifest,
+		PickAPK: func() (string, error) {
+			return app.Dialog.SaveFile().SetMessage("导出 ucm Viewer 安装包").
+				SetFilename("ucm-viewer.apk").AddFilter("Android 安装包", "*.apk").
+				CanCreateDirectories(false).PromptForSingleSelection()
+		},
+	})
+	app.RegisterService(application.NewService(viewer))
+	app.OnShutdown(func() { viewer.ServiceShutdown() })
 	library.OnTaskProgress(books, func(p tasks.Progress) {
 		app.Event.Emit("ehv:task-progress", p)
 	})
@@ -72,6 +87,7 @@ func main() {
 		URL: "/",
 	})
 	mainWindow.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
+		viewer.ServiceShutdown()
 		reader.reset()
 	})
 	if err := app.Run(); err != nil {
