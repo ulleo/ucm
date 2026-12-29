@@ -46,6 +46,28 @@ class WindowTest {
         }
     }
 
+    @Test fun jumpingToAnUnmeasuredPageLoadsItsDimensionsBeforeDrawing() = runBlocking {
+        val desktop = Desktop(total = 4, partial = true)
+        val state = ReaderState(this, desktop, prefs, entry.copy(member = chapters.last()), false) {}
+        try {
+            state.resume()
+            state.resize(IntSize(100, 400))
+            withTimeout(3000) {
+                while (state.scene == null && state.problem == null) delay(10)
+                assertNull(state.problem)
+                state.jump(4)
+                while (state.scene!!.pos.page == 1 && state.problem == null) delay(10)
+                assertNull(state.problem)
+                assertEquals(4, state.scene!!.pos.page)
+                assertEquals(150, state.scene!!.tiles.single().slice.top)
+                assertEquals(2, desktop.pages)
+                assertTrue(desktop.checking.isCompleted)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
     @Test fun resizingDuringPrefetchDoesNotRepeatItOrSkipAuthorizationOnTurn() = runBlocking {
         val desktop = Desktop(total = 2)
         val state = ReaderState(this, desktop, prefs, entry.copy(member = chapters.last()), false) {}
@@ -468,7 +490,7 @@ class WindowTest {
 
     private inner class Desktop(
         private val total: Int = 1, private val rejectPrefetch: Boolean = false, private val shortLast: Boolean = false,
-        private val stripHeight: Int = 1000,
+        private val stripHeight: Int = 1000, private val partial: Boolean = false,
     ) : ViewerRemote {
         var opens = 0
         var pages = 0
@@ -483,6 +505,8 @@ class WindowTest {
                 checking.complete(Unit)
                 yield()
                 if (prepared.isCompleted) throw ViewerFailure("expired", "会话已过期")
+                if (partial) return JSONObject(body).put("size",
+                    JSONObject().put("width", 100).put("height", 100).put("parts", 1)).toString()
             }
             if (path != "open") return body
             opens++
@@ -490,7 +514,8 @@ class WindowTest {
             val id = JSONObject(body).getString("bookId")
             val strip = id != "fall"
             val sizes = List(total) {
-                if (strip && !(shortLast && it == total - 1)) PageSize(100, stripHeight, 2) else PageSize(100, 100, 1)
+                if (partial && it >= total / 2) null
+                else if (strip && !(shortLast && it == total - 1)) PageSize(100, stripHeight, 2) else PageSize(100, 100, 1)
             }
             return Json.encodeToString(Session(id, "v", 1, chapters, total, strip, sizes))
         }

@@ -278,7 +278,7 @@ internal class ReaderState(
         tools = false
         if (page != current.pos.page) {
             forward = page.compareTo(current.pos.page)
-            submit { display(window.load(current.pos.copy(page = page))) }
+            submit { display(window.load(reader.jump(current.pos, page))) }
         }
     }
 

@@ -22,12 +22,21 @@ internal data class PageSize(val width: Int, val height: Int, val parts: Int)
 @Serializable
 internal class Session(
     val session: String, val packageVersion: String, val scan: Long,
-    val members: List<Member>, val total: Int, val strip: Boolean, val pages: List<PageSize>,
+    val members: List<Member>, val total: Int, val strip: Boolean, val pages: List<PageSize?>,
 )
 
-internal class Book(val member: Member, val data: Session)
+internal class Book(val member: Member, val data: Session) {
+    val sizes = data.pages.toMutableList()
+
+    fun position(page: Int) = Position(this, when (page) {
+        -1 -> data.total
+        in 1..data.total -> page
+        else -> 1
+    })
+}
+
 internal data class Position(val book: Book, val page: Int) {
-    val size get() = book.data.pages[page - 1]
+    val size get() = checkNotNull(book.sizes[page - 1])
 }
 
 internal class Reader(private val remote: ViewerRemote, private val entry: ReadingStart) {
@@ -55,13 +64,18 @@ internal class Reader(private val remote: ViewerRemote, private val entry: Readi
         bytes
     }
 
-    suspend fun check(pos: Position, part: Int) = transfers.withPermit {
-        val request = request(pos, part)
+    suspend fun check(pos: Position, part: Int, prefetch: Boolean = false) = transfers.withPermit {
+        val request = request(pos, part).put("prefetch", prefetch)
         val response = JSONObject(remote.post("check", request.toString()))
         currentCoroutineContext().ensureActive()
         valid(response.optString("operation") == request.getString("operation") &&
             response.optString("packageVersion") == pos.book.data.packageVersion &&
             response.optInt("page") == pos.page && response.optInt("part", -1) == part)
+        if (pos.book.sizes[pos.page - 1] == null) {
+            val size = response.optJSONObject("size") ?: throw ViewerFailure("invalid", "页面尺寸缺失，请重试")
+            valid(size.optInt("parts") in 1..65536)
+            pos.book.sizes[pos.page - 1] = json.decodeFromString<PageSize>(size.toString())
+        }
     }
 
     suspend fun prefetch(pos: Position, part: Int) {
@@ -110,44 +124,42 @@ internal class Reader(private val remote: ViewerRemote, private val entry: Readi
         for (book in old) release(book)
     }
 
-    private suspend fun open(member: Member, prefetch: Boolean = false): Book {
+    private suspend fun open(member: Member, page: Int = 1, prefetch: Boolean = false): Position {
         if (!member.readable) throw ViewerFailure("unavailable", member.reason)
         sessions[member.pathId]?.let {
             valid(it.member.bookId == member.bookId)
             // Check eligibility while automatic navigation can still skip a
             // withdrawn chapter. Page delivery retains its own operation check.
-            if (!prefetch) check(Position(it, 1), 0)
-            return it
+            val pos = it.position(page)
+            if (!prefetch || it.sizes[pos.page - 1] == null) check(pos, 0, prefetch)
+            return pos
         }
         val body = JSONObject().put("bookId", member.bookId)
             .put("seriesId", entry.seriesId).put("pathId", member.pathId)
-            .put("prefetch", prefetch)
+            .put("prefetch", prefetch).put("operation", "partial").put("page", page)
         val response = remote.post("open", body.toString())
         val data = withContext(Dispatchers.Default) { json.decodeFromString<Session>(response) }
         valid(data.session.isNotBlank() && data.packageVersion.isNotBlank() &&
-            data.total > 0 && data.pages.size == data.total && data.pages.all { it.parts in 1..65536 } &&
+            data.total > 0 && data.pages.size == data.total && data.pages.all { it == null || it.parts in 1..65536 } &&
             data.members.any { it.bookId == member.bookId && it.pathId == member.pathId })
         if (order.isEmpty()) order = data.members
         val fixed = order.firstOrNull { it.bookId == member.bookId && it.pathId == member.pathId }
             ?: throw ViewerFailure("gone", "章节信息已变化，请重新进入详情")
         val book = Book(fixed, data)
+        val pos = book.position(page)
+        valid(book.sizes[pos.page - 1] != null)
         sessions[member.pathId] = book
-        return book
-    }
-
-    private suspend fun at(member: Member, page: Int): Position {
-        val book = open(member)
-        return Position(book, page.takeIf { it in 1..book.data.total } ?: 1)
+        return pos
     }
 
     suspend fun reopen(pos: Position): Position {
         close()
-        return at(pos.book.member, pos.page)
+        return open(pos.book.member, pos.page)
     }
 
     suspend fun start(): Position {
         try {
-            return at(entry.member, entry.page)
+            return open(entry.member, entry.page.coerceAtLeast(1))
         } catch (e: ViewerFailure) {
             if (entry.manual || entry.seriesId.isEmpty() || e.code != "unavailable") throw e
             val body = JSONObject().put("cardId", "series:" + entry.seriesId)
@@ -157,11 +169,18 @@ internal class Reader(private val remote: ViewerRemote, private val entry: Readi
         }
     }
 
-    suspend fun chapter(member: Member) = Position(open(member), 1)
+    suspend fun chapter(member: Member) = open(member)
+
+    suspend fun jump(from: Position, page: Int, prefetch: Boolean = false): Position {
+        valid(page in 1..from.book.data.total)
+        val pos = from.copy(page = page)
+        if (pos.book.sizes[page - 1] == null) check(pos, 0, prefetch)
+        return pos
+    }
 
     suspend fun turn(from: Position, direction: Int, prefetch: Boolean = false): Position? {
         val next = from.page + direction
-        if (next in 1..from.book.data.total) return from.copy(page = next)
+        if (next in 1..from.book.data.total) return jump(from, next, prefetch)
         return adjacent(order, from.book.member, direction, prefetch)
     }
 
@@ -174,8 +193,7 @@ internal class Reader(private val remote: ViewerRemote, private val entry: Readi
             val member = members.getOrNull(index) ?: break
             if (!member.readable) continue
             try {
-                val book = open(member, prefetch)
-                return Position(book, if (direction > 0) 1 else book.data.total)
+                return open(member, if (direction > 0) 1 else -1, prefetch)
             } catch (e: ViewerFailure) {
                 if (e.code != "unavailable") throw e
             }

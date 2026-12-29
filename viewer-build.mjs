@@ -15,7 +15,7 @@ const manifestFile = join(dir, manifestName)
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const tools = join(sdk ?? '', 'build-tools', '37.0.0')
 const windows = process.platform === 'win32'
-const notes = '手机和电视均可连接桌面 UCM、浏览书架、阅读已入库漫画。修复内存回收后 GIF 和动态 WebP 停播、条漫短末页已读完仍从前页续读、同屏跨多章时无法滚动、换包重开跳到下一章或跳过坏页时漏读前页末尾的问题。手机刚显示条漫时也能立即滑动，滑动或用音量键滚到底可进入下一普通章。'
+const notes = '手机和电视均可连接桌面 UCM、浏览书架、阅读已入库漫画。新版桌面与 Viewer 确定排版后即可开读，后续图片尺寸按需获取。修复内存回收后 GIF 和动态 WebP 停播、条漫短末页已读完仍从前页续读、同屏跨多章时无法滚动、换包重开跳到下一章或跳过坏页时漏读前页末尾的问题。手机刚显示条漫时也能立即滑动，滑动或用音量键滚到底可进入下一普通章。'
 const development = process.env.UCM_RELEASE_TAG === undefined
 
 function sourceDigest() {
