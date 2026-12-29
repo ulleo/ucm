@@ -165,8 +165,6 @@ class WindowTest {
                 val before = state.scene!!
                 assertEquals(desktop.members, before.tiles.map { it.slice.pos.book.member })
                 state.shown(before)
-                // Let the display finish before the next input event.
-                yield()
                 desktop.replaced = changed
                 desktop.replaceImage = replaceImage
                 if (tv) state.step(1) else {
@@ -190,7 +188,6 @@ class WindowTest {
                 assertEquals(if (topChanged) start.copy(imageId = "new-0", offset = 0f) else start,
                     history.plan(card).resume)
                 if (!tv) {
-                    yield()
                     state.beginGesture()
                     state.scroll(40f)
                     while (state.scene === restored && state.problem == null) delay(10)
