@@ -1,0 +1,399 @@
+package com.ulleo.ucm.viewer.reader
+
+import android.content.SharedPreferences
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.*
+import androidx.core.content.edit
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntSize
+import com.ulleo.ucm.viewer.ViewerFailure
+import com.ulleo.ucm.viewer.ViewerRemote
+import com.ulleo.ucm.viewer.shelf.Member
+import com.ulleo.ucm.viewer.shelf.ReadingProgress
+import com.ulleo.ucm.viewer.shelf.ReadingStart
+import kotlinx.coroutines.*
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+internal enum class ReadingMode(val label: String) {
+    Auto("自动识别"), Pages("左右翻页"), Strip("上下连读")
+}
+
+internal fun Member.caption(): String = when {
+    special -> "特典 · $title"
+    chapter.isNotBlank() -> "第 ${chapter} 章 · $title"
+    else -> title
+}
+
+internal class ReaderState(
+    private val scope: CoroutineScope,
+    private val remote: ViewerRemote,
+    private val prefs: SharedPreferences,
+    private val start: ReadingStart,
+    private val tv: Boolean,
+    private val onProgress: (ReadingProgress) -> Unit,
+) {
+    private val reader = Reader(remote, start)
+    private val window = ReadingWindow(reader, ::viewport)
+    private var bounds = IntSize.Zero
+    private var work: Job? = null
+    private var ahead: Job? = null
+    private var message: Job? = null
+    private var retryAction: (suspend () -> Unit)? = null
+    private var lastDrawn: Scene? = null
+    private var failed: Position? = null
+    private var forward = 1
+    private var wide = false
+
+    var foreground by mutableStateOf(false)
+    var scene by mutableStateOf<Scene?>(null)
+        private set
+    var tools by mutableStateOf(false)
+    var loading by mutableStateOf(false)
+    var problem by mutableStateOf<ViewerFailure?>(null)
+    var notice by mutableStateOf("")
+    var volume by mutableStateOf(prefs.getBoolean("volume", false))
+    var zoom by mutableFloatStateOf(1f)
+    var pan by mutableStateOf(Offset.Zero)
+    var drag by mutableFloatStateOf(0f)
+    var preview by mutableStateOf<Scene?>(null)
+    var dragging = 0
+    private var pendingScroll = 0f
+    private var gesture = 0L
+    private var authorizedGesture = -1L
+    private var savePosition: Job? = null
+    private var pendingPosition: ReadingProgress? = null
+
+    val members get() = reader.order
+    val index get() = members.indexOfFirst { it.bookId == scene?.pos?.book?.member?.bookId }
+
+    private fun key(member: Member) = with(remote.library) {
+        "${remote.computerId}/$workspaceId/$targetId/${member.pathId}"
+    }
+
+    fun mode(member: Member) = ReadingMode.entries.firstOrNull {
+        it.name == prefs.getString(key(member), null)
+    } ?: ReadingMode.Auto
+
+    private fun viewport(pos: Position): Viewport {
+        val mode = if (tv) ReadingMode.Auto else mode(pos.book.member)
+        val strip = mode == ReadingMode.Strip || mode == ReadingMode.Auto && pos.book.data.strip
+        val layout = when {
+            strip -> Layout.Strip
+            tv && wide -> Layout.Width
+            else -> Layout.Whole
+        }
+        return Viewport(bounds.width, bounds.height, layout)
+    }
+
+    fun resize(size: IntSize) {
+        if (size == bounds || size.width == 0 || size.height == 0) return
+        bounds = size
+        val current = scene
+        if (current == null) startReading()
+        else submit { display(window.load(current.pos, resume = current.location())) }
+    }
+
+    private fun startReading() = submit {
+        val pos = reader.start()
+        display(window.load(pos, resume = start))
+    }
+
+    private fun Scene.location() = ReadingStart(
+        start.seriesId, pos.book.member, pos.page, progress.imageId, progress.offset,
+    )
+
+    fun hint(text: String) {
+        message?.cancel()
+        notice = text
+        message = scope.launch { delay(1800); notice = "" }
+    }
+
+    private fun submit(action: suspend () -> Unit) {
+        work?.cancel()
+        ahead?.cancel()
+        loading = false
+        problem = null
+        retryAction = action
+        work = scope.launch {
+            val timer = launch { delay(500); loading = true }
+            try {
+                action()
+                ensureActive()
+                retryAction = null
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                ensureActive()
+                resetDrag()
+                failed = window.requested ?: scene?.pos
+                problem = error as? ViewerFailure ?: ViewerFailure("invalid", "无法读取页面，请重试")
+            } finally {
+                timer.cancel()
+                if (isActive) loading = false
+            }
+        }
+    }
+
+    private suspend fun display(next: Scene) {
+        currentCoroutineContext().ensureActive()
+        val before = scene
+        if (before != null && before.pos.book != next.pos.book) {
+            if (next.strip && tv) wide = false
+            hint(next.pos.book.member.caption())
+        }
+        if (before?.pos != next.pos || before.view != next.view) {
+            zoom = 1f
+            pan = Offset.Zero
+        }
+        scene = next
+        resetDrag()
+    }
+
+    // Called after the window's content has actually been drawn. A preview,
+    // failed navigation or an animation frame never advances reading history.
+    fun shown(drawn: Scene) {
+        if (drawn !== scene || !foreground || drawn === lastDrawn || problem != null) return
+        val last = lastDrawn?.progress
+        lastDrawn = drawn
+        if (last != drawn.progress) {
+            // Persist page changes immediately. Coalesce motion within a strip
+            // instead of rewriting device preferences on every display frame.
+            pendingPosition = drawn.progress
+            if (last?.pathId != drawn.progress.pathId || last.page != drawn.progress.page ||
+                last.finished != drawn.progress.finished) flush()
+            else if (savePosition?.isActive != true) savePosition = scope.launch { delay(180); flush() }
+        }
+        ahead?.cancel()
+        ahead = scope.launch {
+            if (drawn.strip) delay(110)
+            try {
+                window.prepare(drawn, forward)
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (e: ViewerFailure) {
+                // Busy or offline prefetch must not interrupt a visible page. A
+                // confirmed invalid edition stops animation and blocks reuse.
+                ensureActive()
+                if (drawn === scene && e.code in setOf("updated", "expired", "unavailable")) {
+                    failed = drawn.pos
+                    problem = e
+                }
+            } catch (_: Exception) {
+                // Surface invalid responses if a foreground request still fails.
+            }
+        }
+    }
+
+    fun flush() {
+        pendingPosition?.let(onProgress)
+        pendingPosition = null
+    }
+
+    fun toggleVolume() {
+        volume = !volume
+        prefs.edit { putBoolean("volume", volume) }
+    }
+
+    fun layout(mode: ReadingMode? = null) {
+        val current = scene ?: return
+        tools = false
+        if (mode != null) prefs.edit { putString(key(current.pos.book.member), mode.name) }
+        else wide = !wide
+        submit { display(window.load(current.pos)) }
+    }
+
+    fun chapter(member: Member) {
+        tools = false
+        submit { display(window.load(reader.chapter(member))) }
+    }
+
+    fun jump(page: Int) {
+        val current = scene ?: return
+        tools = false
+        if (page != current.pos.page) {
+            forward = page.compareTo(current.pos.page)
+            submit { display(window.load(current.pos.copy(page = page))) }
+        }
+    }
+
+    private suspend fun next(from: Position, direction: Int): Scene? {
+        val to = reader.turn(from, direction) ?: return null
+        if (viewport(from).layout == Layout.Strip && !to.book.data.strip && tv) wide = false
+        val view = viewport(to)
+        return window.load(to, if (direction < 0) view.bottom(to) else 0)
+    }
+
+    private fun edge(direction: Int) {
+        hint(when {
+            direction < 0 -> "已到开头"
+            index < members.lastIndex -> "后续章节暂不可读，等待更新"
+            else -> "已读完"
+        })
+    }
+
+    fun step(direction: Int, vertical: Boolean = false) {
+        val current = scene ?: return
+        if (problem != null || !foreground) return
+        forward = direction
+        submit {
+            val verticalTarget = current.view.verticalStep(current.pos, current.offset, direction)
+            when {
+                current.strip -> {
+                    window.authorize(current)
+                    val pixels = (bounds.height * .8f * direction).roundToInt()
+                    val moved = window.scroll(current, pixels, tv)
+                    if (moved.progress == current.progress) {
+                        if (tv && direction > 0 && moved.boundary != null) display(window.load(moved.boundary))
+                        else edge(direction)
+                    } else display(moved)
+                }
+                vertical && verticalTarget != null -> {
+                    window.authorize(current)
+                    display(window.load(current.pos, verticalTarget, previous = current))
+                }
+                else -> next(current.pos, direction)?.let { display(it) } ?: edge(direction)
+            }
+        }
+    }
+
+    fun retry() {
+        val error = problem ?: return
+        val current = scene
+        if (error.code == "updated" || error.code == "expired") {
+            val target = current?.pos?.takeIf { it.book == failed?.book } ?: failed ?: current?.pos
+            if (target == null) startReading()
+            else submit {
+                val reopened = reader.reopen(target)
+                display(window.load(reopened, resume = current?.location() ?: start))
+            }
+        } else retryAction?.let { submit(it) } ?: if (current == null) startReading()
+        else submit { display(window.load(current.pos, resume = current.location())) }
+    }
+
+    fun skip() {
+        val from = failed ?: return
+        submit {
+            val after = next(from, forward)
+            if (after != null) display(after)
+            else {
+                edge(forward)
+                if (scene == null) display(next(from, -forward) ?: throw ViewerFailure("bad_page", "没有其他可读页"))
+            }
+        }
+    }
+
+    fun zoom(factor: Float, delta: Offset, center: Offset) {
+        val current = scene ?: return
+        if (current.strip) return
+        val next = (zoom * factor).coerceIn(1f, 5f)
+        val relative = center - Offset(bounds.width / 2f, bounds.height / 2f)
+        val shifted = (pan - relative) * (next / zoom) + relative + delta
+        val dx = ((current.tiles.first().slice.width * next - bounds.width) / 2).coerceAtLeast(0f)
+        val dy = ((current.view.imageHeight(current.pos) * next - bounds.height) / 2).coerceAtLeast(0f)
+        pan = Offset(shifted.x.coerceIn(-dx, dx), shifted.y.coerceIn(-dy, dy))
+        zoom = next
+    }
+
+    private var tap: Job? = null
+    fun centerTap(point: Offset, window: Long) {
+        if (tap?.isActive == true) {
+            tap?.cancel()
+            tools = false
+            zoom(if (zoom > 1f) 1f / zoom else 2.5f, Offset.Zero, point)
+        } else tap = scope.launch { delay(window); tools = !tools }
+    }
+
+    fun swipe(distance: Float) {
+        val current = scene ?: return
+        drag = (drag + distance).coerceIn(-bounds.width.toFloat(), bounds.width.toFloat())
+        val direction = if (drag < 0) 1 else -1
+        if (dragging == direction) return
+        dragging = direction
+        preview = null
+        forward = direction
+        submit {
+            val adjacent = next(current.pos, direction)
+            currentCoroutineContext().ensureActive()
+            if (dragging == direction) preview = adjacent
+            else if (adjacent != null) display(adjacent)
+        }
+    }
+
+    fun settle(fling: Boolean) {
+        val direction = dragging
+        if (direction == 0) return
+        val target = preview
+        val commit = fling || abs(drag) > bounds.width * .26f
+        val current = scene ?: return
+        dragging = 0
+        submit {
+            val destination = when {
+                !commit -> null
+                target == null -> next(current.pos, direction)
+                else -> target.also { window.authorize(it) }
+            }
+            currentCoroutineContext().ensureActive()
+            if (destination != null) preview = destination
+            val end = if (destination == null) 0f else -direction * bounds.width.toFloat()
+            animate(drag, end, animationSpec = tween(130)) { value, _ -> drag = value }
+            if (destination == null) {
+                resetDrag()
+                if (commit) edge(direction)
+            } else display(destination)
+        }
+    }
+
+    private fun resetDrag() {
+        drag = 0f
+        dragging = 0
+        preview = null
+    }
+
+    fun scroll(delta: Float) {
+        if (problem != null) return
+        pendingScroll += delta
+        if (work?.isActive == true) return
+        submit {
+            while (abs(pendingScroll) >= 1f) {
+                val current = scene ?: return@submit
+                val id = gesture
+                if (authorizedGesture != id) {
+                    window.authorize(current)
+                    authorizedGesture = id
+                }
+                val move = pendingScroll.toInt()
+                forward = move.compareTo(0)
+                display(window.scroll(current, move, tv))
+                pendingScroll -= move
+            }
+        }
+    }
+
+    fun beginGesture() {
+        gesture++
+    }
+
+    fun pause() {
+        flush()
+        tap?.cancel()
+        foreground = false
+        work?.cancel()
+        ahead?.cancel()
+        resetDrag()
+        loading = false
+        pendingScroll = 0f
+        gesture++
+    }
+
+    fun resume() {
+        foreground = true
+        if (scene == null && problem == null && bounds != IntSize.Zero) startReading()
+    }
+
+    suspend fun close() {
+        pause()
+        withContext(NonCancellable) { withTimeoutOrNull(1800) { reader.close() } }
+    }
+}

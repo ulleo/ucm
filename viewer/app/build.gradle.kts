@@ -12,6 +12,7 @@ android {
         applicationId = "com.ulleo.ucm.viewer"
         minSdk = 26
         targetSdk = 37
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = providers.gradleProperty("viewerVersionCode").orElse("1").get().toInt()
         versionName = providers.gradleProperty("viewerVersionName").orElse("0.0.0-dev+local.1").get()
     }
@@ -37,6 +38,12 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    implementation("com.github.penfeizhou.android.animation:gif:3.0.5")
+    implementation("com.github.penfeizhou.android.animation:awebp:3.0.5")
+    implementation("androidx.vectordrawable:vectordrawable-animated:1.1.0")
+
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("junit:junit:4.13.2")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
