@@ -11,6 +11,7 @@ internal data class Scene(
     val offset: Int,
     val tiles: List<Tile>,
     val boundary: Position? = null,
+    val blocked: Position? = null,
 ) {
     val progress = view.progress(pos, offset, tiles.first().picture.imageId)
     private val last = tiles.last().slice
@@ -54,9 +55,20 @@ internal class ReadingWindow(
         while (y < view.height) {
             currentCoroutineContext().ensureActive()
             requested = cursor
+            val firstTile = tiles.size
             for (slice in view.slices(cursor, y)) {
                 val old = previous?.tiles?.find { it.slice.pos == cursor && it.slice.part == slice.part }
-                val picture = old?.picture ?: decode(reader.page(cursor, slice.part), slice)
+                val picture = old?.picture ?: try {
+                    decode(reader.page(cursor, slice.part), slice)
+                } catch (failure: ViewerFailure) {
+                    if (failure.code != "bad_page" || !strip || firstTile == 0) throw failure
+                    // Show the entire preceding tail before the next gesture
+                    // attempts the broken page. Drop partial tiles of that page.
+                    val tail = Scene(page, view, scroll, tiles.take(firstTile), blocked = cursor)
+                    val gap = view.height - y
+                    if (scroll < gap) return tail
+                    return load(page, scroll - gap, previous = tail).copy(blocked = cursor)
+                }
                 if (tiles.isEmpty() && resume != null && scroll > 0 && resume.imageId != picture.imageId) {
                     return load(page)
                 }
@@ -79,6 +91,7 @@ internal class ReadingWindow(
     }
 
     suspend fun scroll(from: Scene, delta: Int, tv: Boolean): Scene {
+        if (delta > 0 && from.blocked != null) return load(from.blocked)
         if (tv && delta > 0 && from.progress.finished && from.boundary != null) {
             return reader.turn(from.pos, 1)?.let { load(it) } ?: from.copy(boundary = null)
         }
@@ -105,6 +118,7 @@ internal class ReadingWindow(
     }
 
     suspend fun prepare(scene: Scene, direction: Int) {
+        if (direction > 0 && scene.blocked != null) return
         val edge = (if (direction > 0) scene.tiles.last() else scene.tiles.first()).slice
         val part = edge.part + direction
         if (part in 0 until edge.pos.size.parts) {
