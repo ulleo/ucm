@@ -207,9 +207,10 @@ type webPBackupReceipt struct {
 	before, after string
 }
 
-func (j *packJob) recordWebP(tx *sql.Tx, root string) (int64, error) {
+func (j *packJob) recordWebP(tx *sql.Tx, root string, expected int64) (int64, error) {
 	gid := j.book.GID
 	var writes int64
+	var localHash string
 	// A legacy recovery may rely solely on the old CBZ's filename-aware
 	// digest for reconnection. Preserve its verified page identity before
 	// replacing that registration. Never overwrite an accepted edition.
@@ -225,6 +226,7 @@ func (j *packJob) recordWebP(tx *sql.Tx, root string) (int64, error) {
 			}
 			writes++
 		}
+		localHash = record.Hash
 	}
 	if j.receipt != nil {
 		if err := j.receipt.record(tx, gid, root, j.target.rel); err != nil {
@@ -232,7 +234,59 @@ func (j *packJob) recordWebP(tx *sql.Tx, root string) (int64, error) {
 		}
 		writes++
 	}
+	// An AFTER trigger can undo a successful write without changing
+	// RowsAffected. Recheck this book before releasing the displaced file.
+	var changes int64
+	if err := tx.QueryRow("SELECT total_changes()").Scan(&changes); err != nil {
+		return 0, err
+	}
+	if changes != expected+writes {
+		if err := j.checkWebPRegistration(tx, root, localHash); err != nil {
+			return 0, err
+		}
+	}
 	return writes, nil
+}
+
+func (j *packJob) checkWebPRegistration(tx *sql.Tx, root, localHash string) error {
+	gid := j.book.GID
+	var ok bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM manga JOIN config ON config.key=?2
+       WHERE manga.gid=?3 AND status='packed' AND packed_path=?4 AND `+rootQuery+`=?5 AND config.value=?6)`,
+		initialArchiveRoot, payloadKey+gid, gid, j.target.rel, root, j.digest).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("提交时 CBZ 的入库登记已变化")
+	}
+	if localHash != "" {
+		record, err := loadLocalRecord(tx, gid)
+		if err != nil {
+			return err
+		}
+		if record.Hash != localHash {
+			return errors.New("提交时本地漫画的原件指纹已变化")
+		}
+	}
+	if j.receipt != nil {
+		return j.receipt.check(tx, gid, root, j.target.rel)
+	}
+	return nil
+}
+
+func (r webPBackupReceipt) check(db sqliteReader, gid, root, rel string) error {
+	var ok bool
+	err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM config c JOIN manga m ON m.gid=?
+          WHERE c.key=? AND c.updated_at=m.updated_at AND c.value=`+webPBackupValue+`)`,
+		gid, webPBackupKey(gid, r.before), r.after, root, rel).Scan(&ok)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errors.New("备份、转换后的文件或工作库整理记录不匹配")
+	}
+	return nil
 }
 
 func (r webPBackupReceipt) record(tx *sql.Tx, gid, root, rel string) error {

@@ -77,7 +77,7 @@ func (db *packSession) commitArchive(tx *sql.Tx, job *packJob, root string) erro
 		expected++
 	}
 	if job.replacementCheck != nil {
-		writes, err := job.recordWebP(tx, root)
+		writes, err := job.recordWebP(tx, root, db.changes+expected)
 		if err != nil {
 			return err
 		}
