@@ -68,9 +68,7 @@ func (tags TagIndex) Load(db Reader, gid string) (Book, error) {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return Book{}, err
 		}
-		if recovered != "" && m.title == join(m.series, m.number, recovered) {
-			m.title = recovered
-		}
+		m.title = SpecialTitle(m.series, m.number, m.title, recovered)
 	}
 	m.language = languageCode(m.language)
 	if tags == nil {
@@ -96,6 +94,21 @@ func (tags TagIndex) Load(db Reader, gid string) (Book, error) {
 	}
 	book.ComicInfo = m.comicInfo(gid, book.SeriesCount > 0)
 	return book, nil
+}
+
+// SpecialTitle restores only titles known to have been composed by UCM.
+// A literal title in an older library can have exactly the same prefix.
+func SpecialTitle(series, label, title, recovered string) string {
+	if recovered != "" && title == join(series, label, recovered) {
+		return recovered
+	}
+	return title
+}
+
+// SpecialStem gives the series sorter the same filename as the packer,
+// before any collision suffix is added.
+func SpecialStem(label, title string) string {
+	return sanitize(join(label, title))
 }
 
 func GIDSuffix(gid string) string { return " [" + sanitize(gid) + "]" }

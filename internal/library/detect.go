@@ -1,6 +1,7 @@
 package library
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -34,17 +35,34 @@ type DetectedGroup struct {
 }
 
 type DetectedMember struct {
-	seriesName string
-	GID        string `json:"gid"`
-	Title      string `json:"title"`
-	Chapter    string `json:"chapter"`
-	IsSpecial  bool   `json:"is_special,omitempty"`
+	seriesName   string
+	subtitle     string
+	ChapterOrder int    `json:"chapter_order,omitempty"`
+	GID          string `json:"gid"`
+	Title        string `json:"title"`
+	Chapter      string `json:"chapter"`
+	IsSpecial    bool   `json:"is_special,omitempty"`
 }
 
 func (s *Service) DetectSeries(gids []string) (*SeriesPreview, error) {
-	return readSnapshot(s, func(db sqliteReader) (*SeriesPreview, error) {
+	preview, err := readSnapshot(s, func(db sqliteReader) (*SeriesPreview, error) {
 		return detectSeries(db, s.path, gids)
 	})
+	if err != nil {
+		return nil, err
+	}
+	// Rank only for display, after the preview token has been created.
+	// The selection order still determines the saved membership order.
+	for _, group := range preview.Groups {
+		keys := make([]chapterKey, len(group.Members))
+		for i, book := range group.Members {
+			keys[i] = memberChapterKey(group.Name, book.Chapter, book.IsSpecial, cmp.Or(book.Title, book.GID), book.subtitle, "")
+		}
+		for i, rank := range chapterRanks(keys) {
+			group.Members[i].ChapterOrder = rank
+		}
+	}
+	return preview, nil
 }
 
 func detectSeries(db sqliteReader, path string, gids []string) (*SeriesPreview, error) {
@@ -52,7 +70,7 @@ func detectSeries(db sqliteReader, path string, gids []string) (*SeriesPreview, 
 	if err != nil {
 		return nil, err
 	}
-	rows, err := db.Query(`SELECT m.gid,coalesce(nullif(m.final_title,''),m.title),m.target_folder,
+	rows, err := db.Query(`SELECT m.gid,coalesce(nullif(m.final_title,''),m.title),coalesce(m.sub_title,''),m.target_folder,
     EXISTS(SELECT 1 FROM manga_series WHERE manga_gid=m.gid), coalesce(r.value,'')
     FROM json_each(?) j JOIN manga m ON m.gid=j.value
     LEFT JOIN config r ON m.gid GLOB 'local:*' AND r.key=?||m.gid
@@ -70,7 +88,7 @@ func detectSeries(db sqliteReader, path string, gids []string) (*SeriesPreview, 
 		var folder sql.NullString
 		var linked bool
 		var raw string
-		if err := rows.Scan(&book.GID, &book.Title, &folder, &linked, &raw); err != nil {
+		if err := rows.Scan(&book.GID, &book.Title, &book.subtitle, &folder, &linked, &raw); err != nil {
 			return nil, err
 		}
 		memberFolders = append(memberFolders, folder)

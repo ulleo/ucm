@@ -30,6 +30,9 @@ func TestDetectPreviewByDirectory(t *testing.T) {
 	if g.Name != "星空" || g.TargetFolder != "作者" || len(g.Members) != 2 || g.Members[0].GID != "b" || g.Members[0].Chapter != "4" || g.Members[1].Title != "星空 Ch.2～3" || g.Members[1].Chapter != "2-3" {
 		t.Fatalf("应优先识别整理后的标题，保留选择顺序: %+v", g)
 	}
+	if g.Members[0].ChapterOrder != 1 || g.Members[1].ChapterOrder != 0 {
+		t.Fatal("展示时 2-3 应在 4 之前，提交仍按选择顺序", g)
+	}
 	d, err := s.Detail("a")
 	if err != nil || d.Status != "packed" || len(d.Series) != 0 {
 		t.Fatalf("预览不能落库: %+v %v", d, err)
