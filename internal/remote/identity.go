@@ -98,7 +98,7 @@ func (id *identity) certificate(ip net.IP) (tls.Certificate, error) {
 	}
 	now := time.Now()
 	leaf := &x509.Certificate{
-		Subject:     pkix.Name{CommonName: "ucm Viewer"},
+		Subject:     pkix.Name{CommonName: "ucm Viewer Server"},
 		IPAddresses: []net.IP{ip},
 		NotBefore:   now.Add(-time.Hour), NotAfter: now.AddDate(0, 3, 0),
 		KeyUsage:    x509.KeyUsageDigitalSignature,
