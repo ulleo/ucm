@@ -9,6 +9,7 @@ import (
 	"image/jpeg"
 	"testing"
 
+	"github.com/gen2brain/webp"
 	"github.com/ulleo/ucm/internal/pagecodec"
 )
 
@@ -75,6 +76,30 @@ func TestPreviewAnimatedWebP(t *testing.T) {
 	data[p+33] = 255
 	if page := pagecodec.Preview(data, 3840, 92, true); page != nil {
 		t.Fatal("不得下发伪造画布内的越界帧")
+	}
+}
+
+func TestPreviewStaticWebPCanvas(t *testing.T) {
+	for _, lossless := range []bool{false, true} {
+		var encoded bytes.Buffer
+		if err := webp.Encode(&encoded, image.NewGray(image.Rect(0, 0, 2, 1)), webp.Options{Lossless: lossless}); err != nil {
+			t.Fatal(err)
+		}
+		// Wrap the 2×1 VP8 or VP8L bitstream in a static VP8X container.
+		header := make([]byte, 30)
+		copy(header, "RIFF....WEBPVP8X\x0a")
+		data := append(header, encoded.Bytes()[12:]...)
+		binary.LittleEndian.PutUint32(data[4:], uint32(len(data)-8))
+		for _, side := range []int{480, 3840} {
+			data[24] = 1 // canvas width minus one
+			if p := pagecodec.Preview(data, side, 92, side == 3840); p == nil || p.Type != "image/jpeg" {
+				t.Fatalf("静态 %.4s 无法预览，长边限制 %d", data[30:], side)
+			}
+			data[24] = 0
+			if pagecodec.Preview(data, side, 92, side == 3840) != nil {
+				t.Errorf("画布小于 %.4s 实际尺寸时应拒绝预览，长边限制 %d", data[30:], side)
+			}
+		}
 	}
 }
 
