@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, verify, X509Certificate } from 'node:crypto'
 import { releaseVersion } from './version.mjs'
 
 function checkVersion({ versionName, versionCode, preview }, development) {
@@ -17,12 +17,16 @@ function checkVersion({ versionName, versionCode, preview }, development) {
   return { day, sequence: Number(sequence) }
 }
 
-export function viewerVersion(version, date, source, previous) {
+// 两个渠道共用构建号。正式版桌面可继续内置上一份正式 APK，
+// 即使后来发过更高构建号的预览包，也不让正式用户重复升级。
+export function viewerVersion(version, date, source, stable, prerelease) {
   const preview = version.includes('-preview.')
   const development = version.startsWith('dev')
+  const previous = !stable || prerelease?.versionCode > stable.versionCode ? prerelease : stable
   const last = previous && checkVersion(previous, development)
   if (last?.day > date) throw new Error('Viewer 打包日期早于上个版本')
-  if (previous && previous.sourceSha256 === source && (!previous.preview || preview)) return previous
+  const reusable = preview ? previous : stable
+  if (reusable && reusable.sourceSha256 === source && (!reusable.preview || preview) && currentProtocol(reusable)) return reusable
   const sequence = last?.day === date ? last.sequence + 1 : 1
   const next = { versionName: `${version}+${date}.${sequence}`, versionCode: (previous?.versionCode ?? 0) + 1, preview }
   checkVersion(next, development)
@@ -34,13 +38,41 @@ export const protocol = { connectionMin: 1, connectionMax: 1, readingMin: 1, rea
 export const digest = bytes => createHash('sha256').update(bytes).digest('hex')
 const hex = /^[0-9a-f]{64}$/
 
-export function verifyViewer(bytes, info, certificate, development = false) {
+// 与桌面核验共用的签名原文。固定字段不含换行，允许自由文本的更新说明放在最后。
+export function viewerPayload(info) {
+  return Buffer.from(['ucm-viewer-v1', info.applicationId, info.versionName, info.versionCode, info.preview,
+    info.size, info.sha256, info.certificateSha256, info.sourceSha256, info.connectionMin, info.connectionMax,
+    info.readingMin, info.readingMax, info.notes].join('\n'))
+}
+
+function currentProtocol(info) {
+  return Object.entries(protocol).every(([key, value]) => info[key] === value)
+}
+
+function validRange(min, max) {
+  return Number.isSafeInteger(min) && Number.isSafeInteger(max) && min >= 1 && max >= min
+}
+
+function verifySignature(info) {
+  if (!info.certificate || !info.signature) throw new Error('缺少 Viewer 清单签名')
+  const certificate = Buffer.from(info.certificate, 'base64')
+  const signature = Buffer.from(info.signature, 'base64')
+  if (certificate.toString('base64') !== info.certificate || signature.toString('base64') !== info.signature ||
+      digest(certificate) !== info.certificateSha256 ||
+      !verify('sha256', viewerPayload(info), new X509Certificate(certificate).publicKey, signature)) {
+    throw new Error('Viewer 更新清单签名不符')
+  }
+}
+
+export function verifyViewer(bytes, info, certificate, { development = false, history = false } = {}) {
   checkVersion(info, development)
   if (info.applicationId !== applicationId || !hex.test(info.sourceSha256) || !info.notes?.trim() ||
-      Object.entries(protocol).some(([key, value]) => info[key] !== value)) throw new Error('Viewer 清单无效')
+      !validRange(info.connectionMin, info.connectionMax) || !validRange(info.readingMin, info.readingMax) ||
+      (!history && !currentProtocol(info))) throw new Error('Viewer 清单无效')
   if (!hex.test(certificate) || certificate !== info.certificateSha256) throw new Error('Viewer 签名证书不符')
   if (!bytes.length || bytes.length > 256 * 1024 * 1024 || bytes.length !== info.size) throw new Error('Viewer APK 长度不符')
   if (digest(bytes) !== info.sha256) throw new Error('Viewer APK 摘要不符')
+  if (!development) verifySignature(info)
 }
 
 export function certificates(output) {

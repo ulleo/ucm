@@ -1,0 +1,65 @@
+name: Viewer
+
+'on':
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['android-*']
+    paths:
+      - 'viewer/**'
+      - 'viewer-*'
+      - '.github/workflows/viewer*.yml'
+
+permissions:
+  contents: read
+
+# 预览版和正式版从同一份已发布记录递增，直到 Release 上传完成再分配下一号。
+concurrency:
+  group: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'ucm-viewer-release' || github.run_id }}
+
+jobs:
+  viewer:
+    if: github.event.deleted != true
+    uses: ./.github/workflows/viewer-build.yml
+    secrets:
+      UCM_VIEWER_KEYSTORE_BASE64: ${{ secrets.UCM_VIEWER_KEYSTORE_BASE64 }}
+      UCM_VIEWER_KEY_ALIAS: ${{ secrets.UCM_VIEWER_KEY_ALIAS }}
+      UCM_VIEWER_STORE_PASSWORD: ${{ secrets.UCM_VIEWER_STORE_PASSWORD }}
+      UCM_VIEWER_KEY_PASSWORD: ${{ secrets.UCM_VIEWER_KEY_PASSWORD }}
+
+  publish:
+    needs: viewer
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: ucm-viewer-${{ github.sha }}
+          path: installers
+      - name: 核对标签与 main，独立发布 Viewer
+        shell: bash
+        working-directory: installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_RELEASE: ${{ needs.viewer.outputs.latest }}
+          VIEWER_APK: ${{ needs.viewer.outputs.apk }}
+          VIEWER_MANIFEST: ${{ needs.viewer.outputs.manifest }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$(gh api "$repo/commits/$GITHUB_REF" --jq .sha)" = "$GITHUB_SHA"
+          test "$(gh api "$repo/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha)" = "$GITHUB_SHA"
+          # 重跑旧的失败任务时不能覆盖其间已发布的新构建号。
+          current=$(gh api --paginate --slurp "$repo/releases?per_page=100" |
+            jq -r 'add | map(select(.draft == false)) | max_by(.published_at,.id) | .id // ""')
+          test "$current" = "$PREVIOUS_RELEASE"
+          printf '%s  ucm-viewer.apk\n%s  ucm-viewer.json\n' "$VIEWER_APK" "$VIEWER_MANIFEST" | sha256sum --check --strict
+          sha256sum ucm-viewer.apk ucm-viewer.json > SHA256SUMS.txt
+          version=$(jq -er '.versionName' ucm-viewer.json)
+          jq -er '.notes' ucm-viewer.json > notes.txt
+          flags=(--latest=false)
+          if [[ "$tag" == *-preview.* ]]; then flags+=(--prerelease); fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file notes.txt \
+            --title "ucm Viewer $version" "${flags[@]}" ucm-viewer.apk ucm-viewer.json SHA256SUMS.txt

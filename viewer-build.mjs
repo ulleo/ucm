@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveVersion } from './version.mjs'
-import { certificates, digest, protocol, applicationId, verifyAndroid, verifyManifest, verifyViewer, viewerChecksum, viewerVersion } from './viewer-package.mjs'
+import { certificates, digest, protocol, applicationId, verifyAndroid, verifyManifest, verifyViewer, viewerChecksum, viewerPayload, viewerVersion } from './viewer-package.mjs'
 
 const dir = 'build/viewer'
 const apkName = 'ucm-viewer.apk'
@@ -47,52 +47,69 @@ function inspect(file, info) {
   return certificate
 }
 
-function readPackage(folder, expected) {
+function readPackage(folder, expected, history = false) {
   const file = join(folder, apkName)
   const apk = readFileSync(file)
   const manifest = readFileSync(join(folder, manifestName))
   const info = verifyManifest(manifest, expected)
-  verifyViewer(apk, info, inspect(file, info), development)
+  verifyViewer(apk, info, inspect(file, info), { development, history })
   return { apk, manifest, info }
 }
 
-function previousPackage() {
+function previousPackage(channel) {
   if (development) {
-    if (!existsSync(manifestFile) || !existsSync(apkFile)) return
+    if (channel !== 'stable' || !existsSync(manifestFile) || !existsSync(apkFile)) return
     const manifest = readFileSync(manifestFile)
-    if (JSON.parse(manifest).versionName.startsWith('dev')) return readPackage(dir, digest(manifest)).info
+    if (JSON.parse(manifest).versionName.startsWith('dev')) return readPackage(dir, digest(manifest), true).info
     return
   }
   releaseCertificate()
   // 只有明确确认尚未发布过 Viewer 的首版，才允许没有上一包。
   if (process.env.UCM_VIEWER_FIRST === 'true') return
-  const sums = readFileSync('build/previous/SHA256SUMS.txt', 'utf8')
-  const { info } = readPackage('build/previous', viewerChecksum(sums))
+  const tag = process.env['UCM_VIEWER_' + channel.toUpperCase()]
+  if (tag === '') return
+  if (!tag) throw new Error('缺少 Viewer 版本历史')
+  const folder = join('build/previous', channel)
+  const sums = readFileSync(join(folder, 'SHA256SUMS.txt'), 'utf8')
+  const { info } = readPackage(folder, viewerChecksum(sums), true)
   if (viewerChecksum(sums, apkName) !== info.sha256) throw new Error('上一版 Viewer APK 校验记录不符')
+  if (channel === 'stable' && info.preview) throw new Error('正式版不能提供预览 APK')
+  if (tag.startsWith('android-') && tag.slice(8, tag.lastIndexOf('-')) !== info.versionName.split('+')[0]) {
+    throw new Error('独立发布的 Viewer 必须有匹配的签名清单')
+  }
   return info
 }
 
-function finish(file, info) {
+function finish(file, info, key) {
   const apk = readFileSync(file)
   const certificate = inspect(file, info)
   info.certificateSha256 = certificate
   info.size = apk.length
   info.sha256 = digest(apk)
-  verifyViewer(apk, info, certificate, development)
+  if (key) {
+    const output = execFileSync('java', ['viewer-sign.java', key], { input: viewerPayload(info), encoding: 'utf8' })
+    const [certificate, signature] = output.trim().split(/\r?\n/)
+    Object.assign(info, { certificate, signature })
+  }
+  verifyViewer(apk, info, certificate, { development })
   writeFileSync(apkFile, apk)
   writeFileSync(manifestFile, JSON.stringify(info, null, 2) + '\n')
 }
 
 function prepare(version) {
   mkdirSync(dir, { recursive: true })
-  const previous = previousPackage()
+  const stable = previousPackage('stable')
+  const preview = previousPackage('preview')
+  if (!development && !stable && !preview && process.env.UCM_VIEWER_FIRST !== 'true') throw new Error('缺少 Viewer 版本历史')
   const sourceSha256 = sourceDigest()
   const day = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }).replaceAll('-', '')
-  const next = viewerVersion(version, day, sourceSha256, previous)
-  if (next === previous) {
+  const next = viewerVersion(version, day, sourceSha256, stable, preview)
+  if (next === stable || next === preview) {
+    if (process.env.UCM_VIEWER_STANDALONE === 'true') throw new Error('Viewer 未变，无需重复发布')
     console.log('复用已验证的 Viewer', next.versionName)
     if (!development) {
-      for (const name of [apkName, manifestName]) copyFileSync(join('build/previous', name), join(dir, name))
+      const channel = next === stable ? 'stable' : 'preview'
+      for (const name of [apkName, manifestName]) copyFileSync(join('build/previous', channel, name), join(dir, name))
     }
     return
   }
@@ -126,7 +143,7 @@ function sign(version) {
     signer('sign', '--ks', key, '--ks-key-alias', process.env.UCM_VIEWER_KEY_ALIAS,
       '--ks-pass', 'env:UCM_VIEWER_STORE_PASSWORD', '--key-pass', 'env:UCM_VIEWER_KEY_PASSWORD',
       '--out', signed, 'viewer/app/build/outputs/apk/release/app-release-unsigned.apk')
-    finish(signed, info)
+    finish(signed, info, key)
   } finally {
     rmSync(temp, { recursive: true, force: true })
   }
