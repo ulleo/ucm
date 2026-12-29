@@ -222,6 +222,8 @@
 
 [桌面构建](../package.mjs)和开发启动都使用 `nodynamic`，编解码器随程序离线交付。[编码](../internal/pagecodec/webp.go)采用质量 90、Method 0。JPEG 和支持的 [AVIF、HEIC/HEIF、JXL 静图](../internal/pagecodec/modern.go)使用有损模式，其余可转码的输入使用无损模式。[元数据处理](../internal/pagecodec/metadata.go)应用方向并保留支持的 RGB ICC 配置。GIF、APNG [逐帧合成](../internal/pagecodec/animation.go)，写入完整画布、毫秒时长和播放次数。无法精确表示的时长、无法可靠保留的多帧或色彩格式会回退。
 
+[GIF 合成](../internal/pagecodec/gif.go)跟踪首帧及清屏后可能露出的背景区域，恢复上一帧时保留原区域。对应帧未声明透明索引且背景未被不透明像素完全覆盖时保留原 GIF。用 [TestGIFBackground](../internal/pagecodec/convert_test.go) 验证局部首帧、清屏、恢复、完整覆盖与透明索引。
+
 转码边长最多 16383 像素，画布像素数上限取物理内存字节数除以 `6 × 112` 与 `32 × 1024²` 的较小值，内存未知时取 `8 × 1024²`。大图、动画或 `GOMAXPROCS < 4` 时独占编码，其他情况可由两路打包并行。动画转码和播放均最多 1024 帧，画布面积乘以帧数最多 `64 × 1024²` 像素。阅读端的单页限制单独生效。
 
 ### 旧包转换与还原
