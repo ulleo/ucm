@@ -1,0 +1,257 @@
+package com.ulleo.ucm.viewer
+
+import android.app.Application
+import android.os.Build
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import javax.net.ssl.SSLException
+
+internal enum class Mode(val label: String) { Auto("自动"), Phone("手机"), TV("电视") }
+internal enum class Panel { Computers, Confirm, Password, Settings, Books }
+
+internal class ViewerModel(application: Application) : AndroidViewModel(application) {
+    val device = Device(application)
+    private val prefs = application.getSharedPreferences("viewer", 0)
+    private var job: Job? = null
+    private var checkedLogin = false
+    private var connection: Connection? = null
+    private var computer: Computer? = null
+
+    var mode by mutableStateOf(Mode.valueOf(prefs.getString("mode", null) ?: "Auto"))
+        private set
+    var panel by mutableStateOf(Panel.Computers)
+        private set
+    var message by mutableStateOf("")
+    var busy by mutableStateOf(false)
+        private set
+    var login by mutableStateOf<Login?>(null)
+        private set
+    var remote by mutableStateOf<ViewerRemote?>(null)
+        private set
+    var update by mutableStateOf<Update?>(null)
+        private set
+    var installer by mutableStateOf<File?>(null)
+        private set
+
+    val code get() = computer?.code.orEmpty()
+    val computerAddress get() = computer?.address.toString()
+
+    fun select(mode: Mode) {
+        this.mode = mode
+        prefs.edit().putString("mode", mode.name).apply()
+    }
+
+    fun start() {
+        if (checkedLogin) return
+        checkedLogin = true
+        operate {
+            val saved = withContext(Dispatchers.IO) {
+                runCatching { device.restore() }.getOrElse {
+                    device.forget()
+                    throw ViewerFailure("invalid", "本机登录信息已失效，请重新登录")
+                }
+            } ?: return@operate
+            login = saved
+            val peer = saved.computer()
+            val link = peer.connect()
+            try {
+                resume(link, saved)
+            } catch (e: ViewerFailure) {
+                if (e.code != "offline") throw e
+                attach(link, saved)
+                message = e.message
+            }
+        }
+    }
+
+    private fun operate(action: suspend () -> Unit) {
+        if (busy) return
+        message = ""
+        busy = true
+        job = viewModelScope.launch {
+            try {
+                action()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                when {
+                    e is ViewerFailure && e.code == "unauthorized" -> forget("登录已失效，请重新登录")
+                    e is ViewerFailure && e.code == "identity" -> {
+                        stopAccess()
+                        message = e.message
+                    }
+                    e is ViewerFailure && e.code == "updateViewer" ->
+                        message = "连接协议已更新，请在电脑上导出新版 Viewer 并手动安装"
+                    e is ViewerFailure && e.code == "updateUCM" -> message = "请先在电脑上更新 UCM"
+                    e is ViewerFailure -> message = e.message
+                    e is SSLException -> message = "无法确认电脑身份，请核对地址、网络和系统时间"
+                    else -> message = "操作未完成，请检查电脑地址、远程阅读服务和本机可用空间"
+                }
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    private fun stopAccess() {
+        connection?.cancel()
+        remote = null
+        connection = null
+        computer = null
+        update = null
+        installer = null
+        panel = Panel.Computers
+    }
+
+    fun choose(address: Endpoint) = operate {
+        val peer = probe(address)
+        val saved = login
+        if (saved != null && saved.root.contentEquals(peer.root.encoded)) {
+            resume(peer.connect(), saved)
+        } else {
+            if (saved != null) {
+                stopAccess()
+                message = "这台电脑的身份与上次不同。请重新核对后再登录。"
+            }
+            computer = peer
+            panel = Panel.Confirm
+        }
+    }
+
+    fun confirm() = operate {
+        val link = checkNotNull(computer).connect()
+        link.hello()
+        connection = link
+        panel = Panel.Password
+    }
+
+    fun authenticate(password: String) = operate {
+        val link = checkNotNull(connection)
+        val token = link.login(password, Build.MODEL)
+        val session = link.session(token)
+        val next = Login(link.computer.address, link.computer.root.encoded, token, session)
+        withContext(Dispatchers.IO) {
+            if (login != null) device.forget()
+            device.save(next)
+        }
+        attach(link, next)
+    }
+
+    fun retry() = operate {
+        val saved = checkNotNull(login)
+        resume(saved.computer().connect(), saved)
+    }
+
+    private suspend fun resume(link: Connection, saved: Login) {
+        val session = link.session(saved.token)
+        val next = Login(link.computer.address, saved.root, saved.token, session, saved.cacheSlot)
+        withContext(Dispatchers.IO) { device.save(next) }
+        attach(link, next)
+    }
+
+    private fun attach(link: Connection, saved: Login) {
+        if (connection !== link) connection?.cancel()
+        connection = link
+        computer = link.computer
+        login = saved
+        update = null
+        val session = saved.session
+        val library = session.library
+        if (session.compatibility != "ok" || session.reading != 1 || library.epoch.isEmpty() || library.workspaceId.isEmpty()) {
+            remote = null
+            panel = Panel.Settings
+        } else {
+            remote = link.remote(saved.token, library, device.cache(saved)) { reason ->
+                if (link === connection) invalidate(reason)
+            }
+            panel = Panel.Books
+        }
+    }
+
+    private fun invalidate(reason: String) {
+        job?.cancel()
+        busy = false
+        stopAccess()
+        when (reason) {
+            "unauthorized" -> operate { forget("登录已失效，请重新登录") }
+            "identity" -> message = "电脑身份已变化，请重新核对校验码"
+            else -> retry()
+        }
+    }
+
+    fun settings() {
+        panel = Panel.Settings
+        message = ""
+    }
+
+    fun changeAddress() {
+        message = ""
+        panel = Panel.Computers
+    }
+
+    fun back() {
+        message = ""
+        if (busy) {
+            job?.cancel()
+            return
+        }
+        panel = when {
+            panel == Panel.Confirm || panel == Panel.Password -> Panel.Computers
+            panel == Panel.Computers && connection != null && login != null -> Panel.Settings
+            remote != null -> Panel.Books
+            else -> Panel.Computers
+        }
+    }
+
+    private suspend fun forget(note: String) {
+        stopAccess()
+        login = null
+        withContext(Dispatchers.IO) { device.forget() }
+        message = note
+    }
+
+    fun logout() = operate {
+        val link = login?.computer()?.connect()
+        val token = login?.token
+        forget("已退出登录，本机阅读记录已保留")
+        if (link != null && token != null) {
+            try {
+                link.logout(token)
+            } catch (e: ViewerFailure) {
+                if (e.code != "unauthorized") message = "本机已退出。未能通知电脑，可在 UCM 上移除此设备。"
+            }
+        }
+    }
+
+    fun checkUpdate() = operate {
+        update = null
+        val info = checkNotNull(connection).update(checkNotNull(login).token)
+        if (info.applicationId != BuildConfig.APPLICATION_ID) invalid()
+        if (info.versionCode > BuildConfig.VERSION_CODE) update = info else message = "已是最新版本"
+    }
+
+    fun download() = operate {
+        val info = checkNotNull(update)
+        val link = checkNotNull(connection)
+        val token = checkNotNull(login).token
+        installer = withContext(Dispatchers.IO) { device.download(link, token, info) }
+    }
+
+    fun clearInstaller() {
+        installer?.delete()
+        installer = null
+    }
+
+    override fun onCleared() {
+        connection?.cancel()
+    }
+}
