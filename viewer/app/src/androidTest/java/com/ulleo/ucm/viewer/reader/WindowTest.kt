@@ -1,6 +1,10 @@
 package com.ulleo.ucm.viewer.reader
 
+import android.content.Intent
 import android.graphics.Bitmap
+import android.os.SystemClock
+import android.view.MotionEvent
+import androidx.activity.compose.setContent
 import androidx.compose.ui.unit.IntSize
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ulleo.ucm.viewer.*
@@ -20,6 +24,187 @@ class WindowTest {
     private val reader = Reader(Desktop(), entry)
     private val window = ReadingWindow(reader) {
         Viewport(100, 400, if (it.book.data.strip) Layout.Strip else Layout.Whole)
+    }
+
+    @Test fun reversingBeforeTheNextPartArrivesDoesNotReloadTheVisiblePart() = runBlocking {
+        val desktop = Desktop()
+        val state = ReaderState(this, desktop, prefs, entry, false) {}
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(100, 200))
+                while (state.scene == null) delay(5)
+                val first = state.scene!!.tiles.single().picture
+                state.beginGesture()
+                state.scroll(550f)
+                while (desktop.pages < 2) yield()
+                state.scroll(-500f)
+                while (state.scene!!.offset != 50 && state.problem == null) delay(5)
+                assertNull(state.problem)
+                assertEquals(2, desktop.pages)
+                assertSame(first, state.scene!!.tiles.single().picture)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun finalDragIsNotLostDuringAVolumeStep() = runBlocking {
+        val desktop = Desktop()
+        val state = ReaderState(this, desktop, prefs, entry, false) {}
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                state.step(1)
+                desktop.checking.await()
+                state.beginGesture()
+                state.scroll(40f)
+                state.scroll(-10f)
+                while (state.scene!!.offset != 350 && state.problem == null) delay(5)
+                assertEquals(350, state.scene!!.offset)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun stripTouchIncludesMovementBeforeSlopAndAtFingerUp() = runBlocking {
+        val test = InstrumentationRegistry.getInstrumentation()
+        val intent = Intent(test.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val activity = test.startActivitySync(intent) as MainActivity
+        try {
+            val remote = StripDesktop(listOf(500))
+            val start = ReadingStart("", remote.members.single())
+            val opened = CompletableDeferred<Unit>()
+            val moved = CompletableDeferred<Float>()
+            test.runOnMainSync {
+                activity.setContent {
+                    ReaderScreen(remote, false, start, {
+                        if (it.offset == 0f) opened.complete(Unit) else moved.complete(it.offset)
+                    }, {})
+                }
+            }
+            withTimeout(5000) {
+                opened.await()
+                val view = activity.window.decorView
+                val distance = minOf(view.height, view.width) / 3
+                test.runOnMainSync {
+                    val time = SystemClock.uptimeMillis()
+                    fun touch(action: Int, delta: Int) {
+                        val event = MotionEvent.obtain(time, SystemClock.uptimeMillis(), action,
+                            view.width / 2f, view.height / 2f - delta, 0)
+                        try { activity.dispatchTouchEvent(event) } finally { event.recycle() }
+                    }
+                    touch(MotionEvent.ACTION_DOWN, 0)
+                    touch(MotionEvent.ACTION_MOVE, 5)
+                    touch(MotionEvent.ACTION_MOVE, distance / 2)
+                    touch(MotionEvent.ACTION_UP, distance)
+                }
+                assertEquals(distance / (view.width * 5f), moved.await(), .001f)
+            }
+        } finally {
+            test.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test fun draggingWithinTwoVisibleChaptersChecksEachOnceAndKeepsTheFinalOffset() = runBlocking {
+        val desktop = StripDesktop(listOf(1000, 1000))
+        val checks = mutableListOf<String>()
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun post(path: String, body: String): String {
+                if (path == "check") checks += JSONObject(body).getString("session")
+                return desktop.post(path, body)
+            }
+        }
+        val marks = mutableListOf<ReadingProgress>()
+        val start = ReadingStart("seasons", desktop.members.first(), 1, "image-0", .8f)
+        val state = ReaderState(this, remote, prefs, start, false, marks::add)
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                state.beginGesture()
+                state.scroll(10f)
+                while (state.scene!!.offset == 800) yield()
+                state.scroll(30f)
+                state.scroll(-15f)
+                while (state.scene!!.offset != 825) yield()
+                assertEquals(2, checks.size)
+                assertEquals(2, checks.distinct().size)
+                val frame = state.scene!!
+                assertEquals(listOf(-825, 175), frame.tiles.map { it.slice.top })
+                state.shown(frame)
+                state.flush()
+                assertEquals(.825f, marks.last().offset, .001f)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun releaseKeepsThePendingTurnButRetryWaitsForANewCheck() = runBlocking {
+        val desktop = Desktop(total = 2)
+        val waiting = CompletableDeferred<Unit>()
+        val ready = CompletableDeferred<Unit>()
+        val retrying = CompletableDeferred<Unit>()
+        val retry = CompletableDeferred<Unit>()
+        var checks = 0
+        var turns = 0
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun post(path: String, body: String): String {
+                if (path == "check") {
+                    if (++checks == 1) throw ViewerFailure("busy", "正在打包")
+                    retrying.complete(Unit)
+                    retry.await()
+                }
+                return desktop.post(path, body)
+            }
+
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                if (JSONObject(body).getInt("page") == 2) {
+                    turns++
+                    waiting.complete(Unit)
+                    ready.await()
+                }
+                return desktop.fetch(path, body)
+            }
+        }
+        withContext(androidx.compose.ui.platform.AndroidUiDispatcher.Main) {
+            val state = ReaderState(this, remote, prefs, entry.copy(member = chapters.last()), false) {}
+            try {
+                withTimeout(3000) {
+                    state.resume()
+                    state.resize(IntSize(100, 100))
+                    while (state.scene == null) delay(10)
+                    state.beginGesture()
+                    state.swipe(-50f)
+                    waiting.await()
+                    state.settle(true)
+                    ready.complete(Unit)
+                    while (state.scene!!.pos.page == 1 && state.problem == null) delay(10)
+                    assertNull(state.problem)
+                    assertEquals(1, turns)
+                    state.beginGesture()
+                    state.swipe(50f)
+                    while (state.preview == null) delay(10)
+                    state.settle(true)
+                    while (state.problem == null) delay(10)
+                    assertEquals("busy", state.problem!!.code)
+                    assertEquals(2, state.scene!!.pos.page)
+                    state.retry()
+                    retrying.await()
+                    assertNull(state.preview)
+                    retry.complete(Unit)
+                    while (state.scene!!.pos.page == 2 && state.problem == null) delay(10)
+                    assertNull(state.problem)
+                }
+            } finally {
+                state.close()
+            }
+        }
     }
 
     @Test fun hidingSystemBarsOpensAndDownloadsASinglePageOnlyOnce() = runBlocking {

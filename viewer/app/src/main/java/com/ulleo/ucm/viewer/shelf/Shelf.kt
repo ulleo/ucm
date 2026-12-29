@@ -1,6 +1,7 @@
 package com.ulleo.ucm.viewer.shelf
 
 import com.ulleo.ucm.viewer.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -191,3 +192,32 @@ internal class Shelf(
 private data class DetailReply(val version: String, val unchanged: Boolean, val card: Card? = null)
 
 internal data class Detail(val card: Card, val message: String = "")
+
+// A list row can be disposed while scrolling or opening a book. Keep only its
+// count until the next refresh. The existing detail cache handles offline use.
+internal class PageCounts(private val shelf: Shelf, private val offline: Boolean) {
+    private val requests = Semaphore(2)
+    private val labels = mutableMapOf<String, String>()
+
+    suspend fun label(book: Card): String = labels.getOrPut(book.cardId) { load(book) }
+
+    private suspend fun load(book: Card): String {
+        if (book.members.none { it.readable && it.status == "packed" }) return "—"
+        val members = try {
+            requests.withPermit { shelf.detail(book.cardId, offline).card.members }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return "—"
+        }
+        if (members.size != book.members.size || members.indices.any {
+            members[it].registration != book.members[it].registration || members[it].status != book.members[it].status
+        }) return "—"
+        val pages = members.sumOf { it.pageCount.coerceAtLeast(0) }
+        return when {
+            pages == 0L -> "—"
+            members.any { it.pageCount <= 0 } -> "≥ $pages"
+            else -> pages.toString()
+        }
+    }
+}

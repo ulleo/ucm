@@ -54,8 +54,7 @@ class MainActivity : ComponentActivity() {
                 else bars.show(WindowInsetsCompat.Type.systemBars())
             }
             MaterialTheme(colorScheme = if (tv) television else mobile) {
-                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-                    .systemBarsPadding().imePadding()) {
+                Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                     Viewer(model, tv)
                 }
             }
@@ -106,7 +105,7 @@ private fun Viewer(model: ViewerModel, tv: Boolean) {
             BackHandler(permitted && (model.panel in setOf(Panel.Password, Panel.Confirm) || model.busy)) {
                 model.back()
             }
-            content()
+            Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) { content() }
         }
     }
 }

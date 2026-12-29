@@ -16,12 +16,13 @@ import (
 )
 
 type viewerMetadata struct {
-	Subtitle string   `json:"subtitle"`
-	Group    string   `json:"group"`
-	Tags     []string `json:"tags"`
-	Authors  []string `json:"authors"`
-	Series   []string `json:"series"`
-	Cover    string   `json:"cover"`
+	PageCount int      `json:"pageCount,omitempty"`
+	Subtitle  string   `json:"subtitle"`
+	Group     string   `json:"group"`
+	Tags      []string `json:"tags"`
+	Authors   []string `json:"authors"`
+	Series    []string `json:"series"`
+	Cover     string   `json:"cover"`
 }
 
 func (s viewerScope) pathID(rel string) string {
@@ -214,7 +215,7 @@ func (v *Viewer) detail(scope viewerScope, req viewerRequest) (any, *viewerError
 	for i := range sel.card.Members {
 		m := &sel.card.Members[i]
 		if e, ok := sel.editions[m.BookID]; ok {
-			f, _, problem := e.open(scope)
+			f, z, problem := e.open(scope)
 			if problem != nil {
 				// An entire replacement can fit inside open().
 				if problem == retryViewer || before != v.replacements.Load() {
@@ -223,6 +224,13 @@ func (v *Viewer) detail(scope viewerScope, req viewerRequest) (any, *viewerError
 				m.Readable = false
 				m.Reason = problem.Message
 			} else {
+				// Match the reader's page numbers without decoding images or
+				// opening every archive during a catalog refresh.
+				for _, entry := range z.File {
+					if local.ArchiveImage(entry) {
+						m.PageCount++
+					}
+				}
 				f.Close()
 			}
 		}

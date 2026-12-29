@@ -51,6 +51,8 @@ internal class ReaderState(
     private var wide = false
 
     var foreground by mutableStateOf(false)
+    var layoutScene by mutableStateOf<Scene?>(null)
+        private set
     var scene by mutableStateOf<Scene?>(null)
         private set
     var tools by mutableStateOf(false)
@@ -137,6 +139,7 @@ internal class ReaderState(
     }
 
     private fun submit(action: (suspend () -> Unit)? = null) {
+        if (work?.isActive == true && problem == null) pendingScroll = 0f
         work?.cancel()
         if (action != null) ahead?.cancel()
         loading = false
@@ -166,6 +169,12 @@ internal class ReaderState(
                 if (isActive) {
                     loading = false
                     if (problem != null || preview != null) retainWindow()
+                    // A resize or volume step can finish after finger-up.
+                    // Drain any coalesced movement without waiting for a new touch.
+                    if (problem == null && scene?.strip == true && abs(pendingScroll) >= 1f) {
+                        work = null
+                        scroll(0f)
+                    }
                 }
             }
         }
@@ -191,6 +200,7 @@ internal class ReaderState(
             zoom = 1f
             pan = Offset.Zero
         }
+        layoutScene = next
         scene = next
         replacement = null
         resetDrag()
@@ -345,6 +355,7 @@ internal class ReaderState(
         tools = false
         pendingScroll = 0f
         flush()
+        layoutScene = null
         scene = null
         lastDrawn = null
         failed = null
@@ -383,15 +394,33 @@ internal class ReaderState(
         }
     }
 
+    private fun Scene.clampPan(shift: Offset, scale: Float): Offset {
+        val dx = ((tiles.first().slice.width * scale - bounds.width) / 2).coerceAtLeast(0f)
+        val dy = ((view.imageHeight(pos) * scale - bounds.height) / 2).coerceAtLeast(0f)
+        return Offset(shift.x.coerceIn(-dx, dx), shift.y.coerceIn(-dy, dy))
+    }
+
+    fun panZoomed(delta: Offset, horizontal: Boolean) {
+        val current = scene ?: return
+        // Only the distance beyond the edge turns the page. Reversing the
+        // same drag first pulls the preview back, then pans the image again.
+        val shift = pan + delta + Offset(drag, 0f)
+        pan = current.clampPan(shift, zoom)
+        val excess = shift.x - pan.x
+        if ((horizontal || dragging != 0) && excess != drag) swipe(excess - drag)
+    }
+
     fun zoom(factor: Float, delta: Offset, center: Offset) {
         val current = scene ?: return
         if (current.strip) return
+        if (dragging != 0) {
+            resetDrag()
+            submit { retainWindow() }
+        }
         val next = (zoom * factor).coerceIn(1f, 5f)
         val relative = center - Offset(bounds.width / 2f, bounds.height / 2f)
         val shifted = (pan - relative) * (next / zoom) + relative + delta
-        val dx = ((current.tiles.first().slice.width * next - bounds.width) / 2).coerceAtLeast(0f)
-        val dy = ((current.view.imageHeight(current.pos) * next - bounds.height) / 2).coerceAtLeast(0f)
-        pan = Offset(shifted.x.coerceIn(-dx, dx), shifted.y.coerceIn(-dy, dy))
+        pan = current.clampPan(shifted, next)
         zoom = next
     }
 
@@ -405,8 +434,10 @@ internal class ReaderState(
     }
 
     fun swipe(distance: Float) {
+        if (!foreground || problem != null) return
         val current = scene ?: return
         drag = (drag + distance).coerceIn(-bounds.width.toFloat(), bounds.width.toFloat())
+        if (drag == 0f) return
         val direction = if (drag < 0) 1 else -1
         if (dragging == direction) return
         dragging = direction
@@ -416,7 +447,7 @@ internal class ReaderState(
             val adjacent = next(current.pos, direction)
             currentCoroutineContext().ensureActive()
             if (dragging == direction) preview = adjacent
-            else if (adjacent != null) display(adjacent)
+            else finishSwipe(direction, adjacent, true)
         }
     }
 
@@ -425,23 +456,33 @@ internal class ReaderState(
         if (direction == 0) return
         val target = preview
         val commit = fling || abs(drag) > bounds.width * .26f
-        val current = scene ?: return
         dragging = 0
-        submit {
-            val destination = when {
-                !commit -> null
-                target == null -> next(current.pos, direction)
-                else -> target.also { window.authorize(it) }
-            }
-            currentCoroutineContext().ensureActive()
-            if (destination != null) preview = destination
-            val end = if (destination == null) 0f else -direction * bounds.width.toFloat()
-            animate(drag, end, animationSpec = tween(130)) { value, _ -> drag = value }
-            if (destination == null) {
-                resetDrag()
-                if (commit) edge(direction)
-            } else display(destination)
+        // A fast release can overtake the first page request. Let that
+        // operation finish the turn instead of cancelling it and starting over.
+        if (commit && target == null && work?.isActive == true) return
+        submit { finishSwipe(direction, target, commit, recheck = true) }
+    }
+
+    private suspend fun finishSwipe(direction: Int, target: Scene?, commit: Boolean, recheck: Boolean = false) {
+        currentCoroutineContext().ensureActive()
+        val destination = target.takeIf { commit }
+        if (recheck && destination != null && preview !== destination) {
+            // Retrying a failed release: the old preview has been withdrawn.
+            window.authorize(destination)
+            return display(destination)
         }
+        if (destination != null) preview = destination
+        val end = if (destination == null) 0f else -direction * bounds.width.toFloat()
+        coroutineScope {
+            // Only a preview already authorized for this drag may move during
+            // the final check. Never commit its picture or progress on failure.
+            if (recheck && destination != null) launch { window.authorize(destination) }
+            animate(drag, end, animationSpec = tween(130)) { value, _ -> drag = value }
+        }
+        if (destination == null) {
+            resetDrag()
+            if (commit) edge(direction)
+        } else display(destination)
     }
 
     private fun resetDrag() {
@@ -450,10 +491,22 @@ internal class ReaderState(
         preview = null
     }
 
+    private fun shiftVisible(): Boolean {
+        val move = pendingScroll.toInt()
+        if (move == 0) return true
+        val shifted = scene?.shifted(move) ?: return false
+        if (forward != move.compareTo(0)) ahead?.cancel()
+        forward = move.compareTo(0)
+        scene = shifted
+        pendingScroll -= move
+        return true
+    }
+
     fun scroll(delta: Float) {
-        if (problem != null || blockedGesture == gesture && delta > 0) return
+        if (!foreground || scene?.strip != true || problem != null || blockedGesture == gesture && delta > 0) return
         pendingScroll += delta
-        if (work?.isActive == true) return
+        if (abs(pendingScroll) < 1f || work?.isActive == true) return
+        if (authorizedGesture == gesture && shiftVisible()) return
         submit {
             while (abs(pendingScroll) >= 1f) {
                 val current = scene ?: return@submit
@@ -461,11 +514,21 @@ internal class ReaderState(
                 if (authorizedGesture != id) {
                     window.authorize(current)
                     authorizedGesture = id
+                    if (id != gesture || abs(pendingScroll) < 1f) continue
                 }
+                if (shiftVisible()) continue
                 val move = pendingScroll.toInt()
                 forward = move.compareTo(0)
                 val moved = window.scroll(current, move, tv)
+                // A reversal during loading may have brought the finger back
+                // into the original tiles. Keep those pictures and their playback.
+                currentCoroutineContext().ensureActive()
+                if (gesture == id && pendingScroll.toInt() != move && shiftVisible()) continue
                 display(moved)
+                if (!moved.strip) {
+                    pendingScroll = 0f
+                    break
+                }
                 if (moved.blocked != null && move > 0) {
                     blockedGesture = id
                     pendingScroll = 0f

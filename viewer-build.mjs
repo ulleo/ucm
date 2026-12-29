@@ -15,7 +15,7 @@ const manifestFile = join(dir, manifestName)
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const tools = join(sdk ?? '', 'build-tools', '37.0.0')
 const windows = process.platform === 'win32'
-const notes = '手机和电视均可连接桌面 UCM、浏览书架、阅读已入库漫画。新版桌面与 Viewer 确定排版后即可开读，后续图片尺寸按需获取。确认换包后立即清除旧正文和预取，保留阅读位置。修复内存回收后 GIF 和动态 WebP 停播、条漫短末页已读完仍从前页续读、同屏跨多章时无法滚动、换包重开跳到下一章或跳过坏页时漏读前页末尾的问题。手机刚显示条漫时也能立即滑动，滑动或用音量键滚到底可进入下一普通章。'
+const notes = '手机和电视取消收藏前会显示分组名，选择「保留」或返回可避免误删。手机支持旋转保留阅读位置、放大后滑到边缘翻页、工具栏展开时用音量键翻页。书架支持下拉刷新、侧栏搜索与收藏，单列显示页数和章数。'
 const development = process.env.UCM_RELEASE_TAG === undefined
 
 function sourceDigest() {
