@@ -261,7 +261,7 @@ func TestWebPRestoreRejectsConflictsAndRecoversExactBytes(t *testing.T) {
 }
 
 func TestWebPBatchFailuresPreserveCopiesAndStopOnSystemErrors(t *testing.T) {
-	for _, failure := range []string{"backup", "full", "commit", "offline"} {
+	for _, failure := range []string{"backup", "full", "commit", "receipt", "offline"} {
 		t.Run(failure, func(t *testing.T) {
 			s, p := webPBooks(t, "春", "夏", "秋")
 			if err := os.Rename(p.Download, p.Download+"离线"); err != nil {
@@ -275,6 +275,10 @@ func TestWebPBatchFailuresPreserveCopiesAndStopOnSystemErrors(t *testing.T) {
 				path := filepath.Join(p.Kavita, item.Path)
 				paths = append(paths, path)
 				originals = append(originals, readBytes(t, path))
+			}
+			if failure == "receipt" {
+				editPack(t, s, `CREATE TRIGGER refuse BEFORE INSERT ON config WHEN NEW.key LIKE 'desktop.webp_backup:ehv:2:%'
+ BEGIN SELECT RAISE(IGNORE); END;`)
 			}
 			commits := 0
 			disk := library.PackStorage{
@@ -325,6 +329,27 @@ func TestWebPBatchFailuresPreserveCopiesAndStopOnSystemErrors(t *testing.T) {
 				t.Fatal(again)
 			}
 		})
+	}
+}
+
+func TestWebPBatchDetectsPathClaimedByBackupTrigger(t *testing.T) {
+	s, p := webPBooks(t, "春", "夏")
+	if err := os.Rename(p.Download, p.Download+"离线"); err != nil {
+		t.Fatal(err)
+	}
+	id, inv := webPInventory(t, s)
+	second := filepath.Join(p.Kavita, inv.Items[1].Path)
+	before := readBytes(t, second)
+	editPack(t, s, `CREATE TRIGGER claim AFTER INSERT ON config WHEN NEW.key LIKE 'desktop.webp_backup:ehv:1:%'
+ BEGIN INSERT INTO manga(gid,title,source_path,packed_path,status,created_at,updated_at)
+ SELECT 'ehv:3','占用','',packed_path,'organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP FROM manga WHERE gid='ehv:2'; END;`)
+	backups := t.TempDir()
+	out := runScan(t, s, "webp_convert", func() (string, error) {
+		return s.StartWebPConversion(id, []string{"ehv:1", "ehv:2"}, backups)
+	})
+	r := out.Result
+	if r == nil || r.Success != 1 || r.Failed != 1 || !bytes.Equal(readBytes(t, second), before) {
+		t.Fatal(out, r)
 	}
 }
 

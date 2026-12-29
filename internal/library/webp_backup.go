@@ -180,14 +180,17 @@ func webPBackupKey(gid, before string) string {
 	return "desktop.webp_backup:" + gid + ":" + before
 }
 
-// Bind an independently usable copy to this exact published version. Commit
-// the receipt with the registration. Failed retries cannot replace a receipt.
-func recordWebPBackup(tx *sql.Tx, old webPArchive, after, root string) error {
-	key := webPBackupKey(old.book.GID, old.checksum)
+// Bind an independently usable copy to this exact published version.
+type webPBackupReceipt struct {
+	before, after string
+}
+
+func (r webPBackupReceipt) record(tx *sql.Tx, gid, root, rel string) error {
+	key := webPBackupKey(gid, r.before)
 	result, err := tx.Exec(`INSERT INTO config(key,value,updated_at)
        SELECT ?,`+webPBackupValue+`,m.updated_at FROM manga m WHERE m.gid=?
        ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at`,
-		key, after, root, old.file.rel, old.book.GID)
+		key, r.after, root, rel, gid)
 	if err == nil {
 		if n, err := result.RowsAffected(); err != nil || n != 1 {
 			return errors.New("备份登记失败")

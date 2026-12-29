@@ -76,6 +76,12 @@ func (db *packSession) commitArchive(tx *sql.Tx, job *packJob, root string) erro
 		}
 		expected++
 	}
+	if job.receipt != nil {
+		if err := job.receipt.record(tx, book.GID, root, rel); err != nil {
+			return err
+		}
+		expected++
+	}
 	if err := job.Commit(tx); err != nil {
 		job.stage = "commit"
 		return err

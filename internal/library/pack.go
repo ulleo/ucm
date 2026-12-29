@@ -150,6 +150,7 @@ type packJob struct {
 	stage        string
 
 	replacementCheck func(*sql.Tx) error
+	receipt          *webPBackupReceipt
 }
 
 func (disk packStorage) startPack(db *packSession, p Paths, book cbz.Book) (*packJob, error) {
