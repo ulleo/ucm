@@ -366,13 +366,12 @@ func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err erro
 			return nil, fmt.Errorf("打包期间旧 CBZ 已变化，请核对后重试")
 		}
 	}
-	if j.local != nil || j.source != "" || j.previous != "" {
-		if err := j.verifyOutput(tx); err != nil {
-			return nil, err
-		}
-	}
 	if j.replacementCheck != nil {
 		if err := j.replacementCheck(tx); err != nil {
+			return nil, err
+		}
+	} else if j.local != nil || j.source != "" || j.previous != "" {
+		if err := j.verifyOutput(tx); err != nil {
 			return nil, err
 		}
 	}

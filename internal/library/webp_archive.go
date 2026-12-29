@@ -135,7 +135,8 @@ func (j *packJob) convertWebP(z *zip.Reader, expectedPayload string) (bool, erro
 	}
 	j.result.Pages = j.number
 	actual := j.payload.Fingerprint()
-	j.digest, err = cbz.SetOrigin(out, info.Source, actual, j.book.ComicInfo)
+	j.source = info.Source
+	j.digest, err = cbz.SetOrigin(out, j.source, actual, j.book.ComicInfo)
 	if err != nil {
 		return false, err
 	}
