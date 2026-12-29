@@ -71,7 +71,7 @@ func (v *Viewer) rememberPaths(scope viewerScope, shelf shelfData) error {
 		}
 		var paths map[string]string
 		for _, b := range shelf.books {
-			if b.rel == "" || b.Status != "packed" && r.Removed[scope.pathID(b.rel)] != 0 || r.Paths[b.rel] == b.BookID || scope.pathID(b.rel) == "" {
+			if !shelf.exclusive(b.rel) || b.Status != "packed" && r.Removed[scope.pathID(b.rel)] != 0 || r.Paths[b.rel] == b.BookID || scope.pathID(b.rel) == "" {
 				continue
 			}
 			if paths == nil {
@@ -123,7 +123,7 @@ func (v *Viewer) Reuse(id string) error {
 	}
 	matched := false
 	for _, b := range shelf.books {
-		if b.Status != "packed" || b.rel == "" || old.Paths[b.rel] != b.BookID {
+		if b.Status != "packed" || !shelf.exclusive(b.rel) || old.Paths[b.rel] != b.BookID {
 			continue
 		}
 		edition, err := readSnapshot(v.books, func(db sqliteReader) (viewerEdition, error) {

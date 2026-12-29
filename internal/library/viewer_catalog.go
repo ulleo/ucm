@@ -107,7 +107,7 @@ func (scope viewerScope) readShelf(db sqliteReader) (shelfData, error) {
 	}
 	order, _ := ListOrder{}.orderBy(created)
 	rows, err := db.Query(`SELECT rowid,gid,coalesce(nullif(final_title,''),nullif(title,''),gid),
-  status,`+placement+","+sub+","+chapter+","+registration+`
+  status,coalesce(packed_path,''),`+placement+","+sub+","+chapter+","+registration+`
   FROM manga m ORDER BY `+order, args...)
 	if err != nil {
 		return shelf, err
@@ -115,11 +115,13 @@ func (scope viewerScope) readShelf(db sqliteReader) (shelfData, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var book shelfBook
-		if err := rows.Scan(&book.row, &book.BookID, &book.Title, &book.Status, &book.folder, &book.subtitle, &book.Special, &book.recovered, &book.rel); err != nil {
+		var reserved string
+		if err := rows.Scan(&book.row, &book.BookID, &book.Title, &book.Status, &reserved, &book.folder, &book.subtitle, &book.Special, &book.recovered, &book.rel); err != nil {
 			return shelf, err
 		}
-		if book.rel != "" {
-			shelf.claims[targetKey(book.rel)]++
+		// Keep all reservations, even those registered under an earlier target.
+		if reserved != "" {
+			shelf.claims[targetKey(reserved)]++
 		}
 		book.membership = links[book.BookID]
 		if book.Status == "pending" {
@@ -145,6 +147,10 @@ func groupFor(folder string, pending bool) viewerGroup {
 	}
 }
 
+func (s shelfData) exclusive(rel string) bool {
+	return rel != "" && s.claims[targetKey(rel)] == 1
+}
+
 func (s shelfData) fold(scope viewerScope) *viewerCatalog {
 	result := &viewerCatalog{Library: scope.ViewerLibrary, Cards: []viewerCard{}, Groups: []viewerGroup{groupFor("", true)}}
 	groups := map[string]bool{}
@@ -157,7 +163,7 @@ func (s shelfData) fold(scope viewerScope) *viewerCatalog {
 	for i := range s.books {
 		b := &s.books[i]
 		b.setReadingStatus(scope)
-		if b.rel != "" && s.claims[targetKey(b.rel)] > 1 {
+		if b.rel != "" && !s.exclusive(b.rel) {
 			b.Readable = false
 			b.Reason = "入库登记冲突，请在电脑检查书库。"
 			b.PathID = ""
