@@ -89,6 +89,19 @@ internal class Device(private val context: Context) {
         return PackageIdentity(packageName, code, versionName.orEmpty(), signers.orEmpty().map { it.toCharsString() }.toSet())
     }
 
+    // A successful replacement terminates the old process before its result
+    // callback can delete the APK. A newer or partial download may still be in use.
+    @Suppress("DEPRECATION")
+    fun removeInstalledUpdates() {
+        val directory = File(context.cacheDir, "installer")
+        for (file in directory.listFiles().orEmpty()) {
+            if (!file.isFile || !file.name.startsWith("viewer-") || file.extension != "apk") continue
+            val apk = runCatching { context.packageManager.getPackageArchiveInfo(file.path, 0)?.identity() }
+                .getOrNull() ?: continue
+            if (apk.applicationId == context.packageName && apk.versionCode <= BuildConfig.VERSION_CODE) file.delete()
+        }
+    }
+
     @Suppress("DEPRECATION")
     suspend fun download(connection: Connection, token: String, update: Update): File {
         val directory = File(context.cacheDir, "installer").apply { mkdirs() }
