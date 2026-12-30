@@ -26,16 +26,30 @@ export function nextReleaseCode(previous) {
   return next
 }
 
-// 两个渠道共用构建号。正式版桌面可继续内置上一份正式 APK，
-// 即使后来发过更高构建号的预览包，也不让正式用户重复升级。
-export function viewerVersion(version, date, source, stable, prerelease) {
+function newestViewer(stable, prerelease) {
+  return !stable || prerelease?.versionCode > stable.versionCode ? prerelease : stable
+}
+
+// 桌面单发只看已发布的签名包，不能将当前分支尚未发布的 Android 改动带出去。
+export function publishedViewer(version, stable, prerelease) {
+  releaseVersion('v' + version)
+  const preview = version.includes('-preview.')
+  const latest = preview ? newestViewer(stable, prerelease) : stable
+  if (!latest || (!preview && latest.preview) || !currentProtocol(latest)) {
+    throw new Error('缺少兼容的已发布 Viewer，请先独立发布或使用 with-viewer 联合发布')
+  }
+  return latest
+}
+
+// 两个渠道共用构建号。独立发布时用源码指纹拒绝重复发布。
+export function viewerVersion(version, date, source, stable, prerelease, { joint = false } = {}) {
   const preview = version.includes('-preview.')
   releaseVersion('v' + version)
-  const previous = !stable || prerelease?.versionCode > stable.versionCode ? prerelease : stable
+  const previous = newestViewer(stable, prerelease)
   const last = previous && checkVersion(previous)
   if (last?.day > date) throw new Error('Viewer 打包日期早于上个版本')
   const reusable = preview ? previous : stable
-  if (reusable && reusable.sourceSha256 === source && (!reusable.preview || preview) && currentProtocol(reusable)) return reusable
+  if (!joint && reusable && reusable.sourceSha256 === source && (!reusable.preview || preview) && currentProtocol(reusable)) return reusable
   const sequence = last?.day === date ? last.sequence + 1 : 1
   const versionCode = previous ? nextReleaseCode(previous.versionCode) : 1
   const next = { versionName: `${version}+${date}.${sequence}`, versionCode, preview }

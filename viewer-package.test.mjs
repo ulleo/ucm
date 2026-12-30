@@ -4,8 +4,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, s
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { digest, protocol, viewerVersion, verifyViewer, verifyAndroid, verifyManifest, verifyEmbedded, viewerChecksum, viewerPayload } from './viewer-package.mjs'
-import { releasePlan } from './viewer-release.mjs'
+import { digest, protocol, publishedViewer, viewerVersion, verifyViewer, verifyAndroid, verifyManifest, verifyEmbedded, viewerChecksum, viewerPayload } from './viewer-package.mjs'
+import { releasePlan, viewerMode } from './viewer-release.mjs'
 import { deliverTrial, trialHistory, trialVersion } from './viewer-trial.mjs'
 import { signManifest } from './viewer-build.mjs'
 
@@ -82,9 +82,41 @@ test('Viewer 初次发布显示完整 UCM 版本和打包日期，当天序号�
   assert.deepEqual(viewerVersion('0.2.0-preview.1', '20261228'), preview)
 })
 
-test('只有桌面更新时复用原 APK，保留版本、签名和日期', () => {
-  const previous = { ...protocol, ...preview, sourceSha256: 'same', sha256: 'signed' }
-  assert.deepEqual(viewerVersion('0.2.0-preview.2', '20261229', 'same', previous), previous)
+test('只有桌面附注标签首行为 with-viewer 才联发，轻量标签不读取提交说明', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'ucm-release-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  // 不继承外部仓库、暂存区、签名或钩子配置。
+  const saved = process.env
+  process.env = Object.fromEntries(Object.entries(saved).filter(([key]) => !/^GIT_/i.test(key)))
+  t.after(() => { process.env = saved })
+  process.env.GIT_CONFIG_NOSYSTEM = '1'
+  process.env.GIT_CONFIG_GLOBAL = join(cwd, 'no-global-config')
+  const git = (...args) => execFileSync('git', args, { cwd })
+  git('init', '--template=', '-q')
+  git('config', 'user.name', 'test')
+  git('config', 'user.email', 'test@example.org')
+  git('commit', '--allow-empty', '-qm', 'with-viewer')
+  git('tag', 'v0.2.0')
+  git('tag', '-a', 'v0.2.1', '-m', 'desktop\nwith-viewer')
+  git('tag', '-a', 'v0.2.2-preview.1', '-m', 'with-viewer\nrelease')
+  assert.equal(viewerMode('v0.2.0', cwd), 'published')
+  assert.equal(viewerMode('v0.2.1', cwd), 'published')
+  assert.equal(viewerMode('v0.2.2-preview.1', cwd), 'joint')
+  assert.equal(viewerMode('android-0.2.0-1', cwd), 'standalone')
+  assert.throws(() => viewerMode('v0.2.3', cwd), /找不到发布标签/)
+})
+
+test('桌面单发保留已发布包，渠道或协议不符时不打新包也不回退，联发才分配新号', () => {
+  const stable = { ...protocol, versionName: '0.1.0+20261228.1', versionCode: 2, preview: false, sourceSha256: 'old' }
+  const beta = { ...protocol, ...preview, versionCode: 1000, sourceSha256: 'new' }
+  assert.equal(publishedViewer('0.2.0', stable, beta), stable)
+  assert.equal(publishedViewer('0.2.0-preview.2', stable, beta), beta)
+  assert.equal(publishedViewer('0.2.0-preview.2', stable), stable)
+  assert.throws(() => publishedViewer('0.2.0', undefined, beta), /with-viewer/)
+  assert.throws(() => publishedViewer('0.2.0', { ...stable, connectionMin: 2, connectionMax: 2 }), /with-viewer/)
+  assert.throws(() => publishedViewer('0.2.0-preview.2', stable, { ...beta, readingMax: 2 }), /with-viewer/)
+  assert.deepEqual(viewerVersion('0.2.0', '20261229', 'old', stable, beta, { joint: true }),
+    { versionName: '0.2.0+20261229.1', versionCode: 2000, preview: false })
 })
 
 test('预览包发布后正式桌面仍可复用原正式包，新包按全局最高构建号和当天序号递增', () => {
