@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -77,14 +78,36 @@ func (s *Service) resume() (*Page, error) {
 	return page, err
 }
 
-func (s *Service) savedPaths() (Paths, error) {
+func (s *Service) readProfile() (profile, error) {
 	data, err := os.ReadFile(s.settingsFile)
 	if os.IsNotExist(err) {
-		return Paths{}, nil
+		return profile{}, nil
 	}
 	var saved profile
 	if err != nil || yaml.Unmarshal(data, &saved) != nil || !saved.Desktop || !filepath.IsAbs(saved.Paths.Database) {
-		return Paths{}, errors.New("无法读取桌面设置，不能确认历史下载源。请保留当前文件并从备份恢复 desktop.yaml。")
+		return profile{}, errors.New("无法读取桌面设置，不能确认历史下载源。请保留当前文件并从备份恢复 desktop.yaml。")
+	}
+	return saved, nil
+}
+
+// ViewerUpdateProxy reads the atomically published profile even before login
+// restore or with a read-only library open. Keep it off the Wails service and
+// never resolve the cookie file, touch library paths or wait for a writer.
+func ViewerUpdateProxy(s *Service) (*url.URL, error) {
+	if s == nil || checkSettingsFile(s.settingsFile) != nil {
+		return nil, errors.New("无法读取桌面代理设置。")
+	}
+	saved, err := s.readProfile()
+	if err != nil {
+		return nil, err
+	}
+	return proxyURL(strings.TrimSpace(saved.Paths.Network.Proxy))
+}
+
+func (s *Service) savedPaths() (Paths, error) {
+	saved, err := s.readProfile()
+	if err != nil || !saved.Desktop {
+		return Paths{}, err
 	}
 	s.restore(saved)
 	s.webPBackup = saved.WebPBackup
