@@ -51,7 +51,7 @@
 
 ## 扫描检查与进度估算
 
-[原件 WebP 检查](../../internal/library/source_webp.go)在核对登记后一次取出关联，提交扫描事务后再读原件。按作品并发，按 GID 和阅读页序合并报告。[`OpenPages`、`InspectPage`](../../internal/local/reader.go)沿用阅读范围，最多预读 64 字节，识别为 WebP 且不超过 24 MiB 才从同一流继续读取。完整读取的 ZIP 页校验 CRC。[`CheckWebP`](../../internal/pagecodec/check_webp.go)核对数据块、画布和帧尺寸，按阅读器限制解码，共用转码像素预算。超过播放限制的动画继续核对帧头，安全时解码首帧。原件检查阶段按已完成作品数上报进度。结果和日志的 `source_webp.checked` 包含 `damaged` 页，`unverified` 按未核验的作品或页面计数。未启用时省略整项。见[原件核验测试](../../internal/library/source_webp_test.go)、[按需读取测试](../../internal/local/reader_test.go)和[帧损坏测试](../../internal/pagecodec/check_webp_test.go)。
+[原件 WebP 检查](../../internal/library/source_webp.go)在核对登记后一次取出关联，提交扫描事务后再读原件。按作品并发，按 GID 和阅读页序合并报告。[`OpenPages`、`InspectPage`](../../internal/local/reader.go)沿用阅读范围，最多预读 64 字节，识别为 WebP 且不超过 24 MiB 才从同一流继续读取。完整读取的 ZIP 页校验 CRC。[`CheckWebP`](../../internal/pagecodec/check_webp.go)核对数据块、画布和帧尺寸，在深度扫描预算内解码，共用转码像素预算。动画长边超过 3840、超过 1024 帧或累计画布超过 67,108,864 像素后仍核对帧头，安全时解码首帧。这些限制只影响扫描。原件检查阶段按已完成作品数上报进度。结果和日志的 `source_webp.checked` 包含 `damaged` 页，`unverified` 按未核验的作品或页面计数。未启用时省略整项。见[原件核验测试](../../internal/library/source_webp_test.go)、[按需读取测试](../../internal/local/reader_test.go)和[帧损坏测试](../../internal/pagecodec/check_webp_test.go)。
 
 [任务栏](../../frontend/src/TaskBar.vue)将扫描消息与计数分行，按阶段显示 `current / total`。同步 EhViewer 时先按下载目录计数，再按工作库记录计数。深度扫描的 `total` 仅统计同步的下载目录，`ehv_archives` 和 `local_archives` 分别统计纳入核对的两类登记包，`verified` 仅统计完整通过的包。[书库盘点](../../internal/library/target_inventory.go)在一次遍历中对遇到的 CBZ 单独编号，`total` 为 0 表示总数未知，遇到不可读文件也不重复编号。[目标扫描](../../internal/library/target_scan.go)随后按候选文件、入库登记分别上报当前序号，两者都可能包含未通过核验的项。任务结果中的 `total` 仍为候选文件总数。验证见[目标书库扫描测试](../../internal/library/target_scan_test.go)。
 

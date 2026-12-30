@@ -212,7 +212,7 @@ func TestZeroEXIFOrientationPreservesStoredPixels(t *testing.T) {
 }
 
 func TestFallbackKeepsEveryByte(t *testing.T) {
-	for _, src := range []image.Image{image.NewGray16(image.Rect(0, 0, 2, 2)), image.NewGray(image.Rect(0, 0, 2, 16384)), image.NewGray(image.Rect(0, 0, 5800, 5800))} {
+	for _, src := range []image.Image{image.NewGray16(image.Rect(0, 0, 2, 2)), image.NewGray(image.Rect(0, 0, 2, 16384))} {
 		var in bytes.Buffer
 		if err := png.Encode(&in, src); err != nil {
 			t.Fatal(err)
@@ -367,6 +367,91 @@ func TestGIFCompositionAndLoop(t *testing.T) {
 			continue
 		}
 		checkAnimation(t, in.Bytes(), map[int]int{-1: 1, 0: 0, 2: 3}[loop], []int{50, 100, 200, 400}, []string{"R..", "G..", "RG.", "R.R"})
+	}
+}
+
+func TestGIFFrameRectangles(t *testing.T) {
+	palette := color.Palette{color.Transparent, color.RGBA{R: 255, A: 255}, color.RGBA{G: 255, A: 255}}
+	full := image.Rect(0, 0, 13, 9)
+	frame := func(rect image.Rectangle, index byte) *image.Paletted {
+		f := image.NewPaletted(rect, palette)
+		for i := range f.Pix {
+			f.Pix[i] = index
+		}
+		return f
+	}
+	patch := frame(image.Rect(3, 3, 6, 5), 2)
+	patch.SetColorIndex(4, 4, 0)
+	point := frame(image.Rect(10, 6, 11, 7), 2)
+	var src bytes.Buffer
+	if err := gif.EncodeAll(&src, &gif.GIF{
+		Image: []*image.Paletted{frame(full, 1), patch, point, point, frame(full, 1)},
+		Delay: []int{10, 0, 5, 6, 7}, Disposal: []byte{1, 3, 2, 1, 1}, LoopCount: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	data := convertedWebP(t, src.Bytes())
+	if warning, err := pagecodec.CheckWebP(data); err != nil || warning != "" {
+		t.Fatal(warning, err)
+	}
+	// Restore the patch before drawing the point, then repaint the same point.
+	want := []image.Rectangle{full, image.Rect(2, 2, 6, 5), image.Rect(2, 2, 11, 7), point.Rect, full}
+	for b := data[12:]; len(b) >= 8; {
+		n := int(binary.LittleEndian.Uint32(b[4:]))
+		if string(b[:4]) == "ANMF" {
+			word := func(i int) int { return int(binary.LittleEndian.Uint32(b[i:]) & 0xffffff) }
+			x, y := word(8)*2, word(11)*2
+			got := image.Rect(x, y, x+word(14)+1, y+word(17)+1)
+			if len(want) == 0 || got != want[0] || b[23] != 2 {
+				t.Fatalf("差分区域或替换方式不符：%v，剩余 %v", got, want)
+			}
+			want = want[1:]
+		}
+		b = b[8+n+n%2:]
+	}
+	anim, err := libwebp.DecodeAll(bytes.NewReader(data))
+	if err != nil || len(want) != 0 || !slices.Equal(anim.Delay, []int{100, 0, 50, 60, 70}) {
+		t.Fatal("帧数或时长不符", err)
+	}
+	for i, img := range anim.Image {
+		for y := range full.Dy() {
+			for x := range full.Dx() {
+				wantColor := palette[1]
+				if i == 1 && patch.ColorIndexAt(x, y) == 2 || (i == 2 || i == 3) && image.Pt(x, y).In(point.Rect) {
+					wantColor = palette[2]
+				}
+				if color.RGBAModel.Convert(img.At(x, y)) != wantColor {
+					t.Fatalf("第 %d 帧像素 (%d,%d) 错位", i, x, y)
+				}
+			}
+		}
+	}
+}
+
+func TestGIFLongAnimationKeepsEachFrame(t *testing.T) {
+	palette := color.Palette{color.RGBA{R: 255, A: 255}, color.RGBA{G: 255, A: 255}}
+	red := image.NewPaletted(image.Rect(0, 0, 1, 1), palette)
+	green := image.NewPaletted(red.Rect, palette)
+	green.SetColorIndex(0, 0, 1)
+	const count = 1025
+	anim := gif.GIF{Image: make([]*image.Paletted, count), Delay: make([]int, count), LoopCount: 2}
+	want := make([]string, count)
+	ms := make([]int, count)
+	for i := range count {
+		anim.Image[i], want[i] = red, "R"
+		if i%2 == 0 {
+			anim.Image[i], want[i] = green, "G"
+		}
+		anim.Delay[i] = 1 + i%7
+		ms[i] = 10 * anim.Delay[i]
+	}
+	var data bytes.Buffer
+	if err := gif.EncodeAll(&data, &anim); err != nil {
+		t.Fatal(err)
+	}
+	checkAnimation(t, data.Bytes(), 3, ms, want)
+	if out, err := pagecodec.Convert(data.Bytes()[:data.Len()-1]); err == nil || out.Data != nil {
+		t.Fatal("未拒绝缺少结尾的长动图")
 	}
 }
 

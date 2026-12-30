@@ -10,7 +10,9 @@ import (
 	"image/jpeg"
 	"image/png"
 	"io"
+	"math"
 	"runtime"
+	"runtime/debug"
 	"sync"
 
 	"github.com/gen2brain/avif"
@@ -21,21 +23,27 @@ import (
 	"golang.org/x/image/tiff"
 )
 
-// MaxBytes caps the input buffer. Callers stream larger entries unchanged.
-const MaxBytes = 64 << 20
+// Respect an explicit process memory limit on smaller installations.
+var systemMemory = func() int64 {
+	ram := memory.TotalMemory()
+	if ram == 0 {
+		ram = 4 << 30
+	}
+	return int64(min(ram, uint64(debug.SetMemoryLimit(-1))))
+}()
+
+// MaxBytes bounds a single buffered input and the assembled animation.
+// Keep the queue for ordinary parallel work small even on a large host.
+var MaxBytes = int(min(systemMemory/32, math.MaxUint32))
+
+const QueueBytes = 64 << 20
 
 const maxParallelPages = 6
 
 // The embedded lossless encoder peaked at 89 bytes/pixel on high-noise
-// samples. Keep the limit for accepting a single page independent of the
-// smaller budget for running several encoders at once.
-var maxPixels = func() int {
-	ram := memory.TotalMemory()
-	if ram == 0 {
-		return 8 << 20
-	}
-	return int(min(ram/(6*112), 32<<20))
-}()
+// samples. Allow an isolated large page a third of host memory including
+// source and working surfaces, independent of the normal parallel budget.
+var maxPixels = int(min(systemMemory/(3*112), 16383*16383))
 
 // Parallelism bounds queued inputs and completed pages across all CBZ writers.
 func Parallelism() int {
@@ -52,7 +60,7 @@ type pixelBudget struct {
 	limit, used int
 }
 
-var encoders = pixelBudget{cond: sync.NewCond(&sync.Mutex{}), limit: min(maxPixels/2, 12<<20)}
+var encoders = pixelBudget{cond: sync.NewCond(&sync.Mutex{}), limit: min(maxPixels/4, 12<<20)}
 
 // A full-budget request runs alone. Hold this only while encoding or
 // inspecting pixels, never while waiting for an earlier page to be written.
@@ -150,7 +158,7 @@ var readHeader = map[string]func(io.Reader) (image.Config, error){
 func convert(data []byte, ext string) ([]byte, error) {
 	// Some header decoders may buffer the input, so reserve large files
 	// before inspecting dimensions. Animations also own the whole budget.
-	exclusive := runtime.GOMAXPROCS(0) < 4 || len(data) > MaxBytes/2 ||
+	exclusive := runtime.GOMAXPROCS(0) < 4 || len(data) > QueueBytes/2 ||
 		ext == ".gif" || ext == ".png" && bytes.Contains(data, []byte("acTL"))
 	if exclusive {
 		release := encoders.reserve(encoders.limit)

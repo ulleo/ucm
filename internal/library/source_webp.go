@@ -142,7 +142,7 @@ func (b sourceWebPBook) inspect() (c sourceCheck) {
 			err = errors.New("原件 ZIP 条目 CRC 校验失败")
 		} else if size > imageBytes {
 			err = pagecodec.CheckWebPHeader(data, uint64(size))
-			warning = "超过阅读器的 24 MiB 限制，仅检查文件头"
+			warning = "超过深度扫描的 24 MiB 限制，仅检查文件头"
 		} else {
 			warning, err = pagecodec.CheckWebP(data)
 		}

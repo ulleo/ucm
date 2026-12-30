@@ -33,6 +33,14 @@ func withOrientation(data []byte, orientation byte) []byte {
 	return append(append(bytes.Clone(data[:33]), chunk("eXIf", exif)...), data[33:]...)
 }
 
+func TestViewerRejectsTruncatedPNGWithValidDimensions(t *testing.T) {
+	data := stripPNG(t, 100, 100)[:50]
+	page := pagecodec.ViewerDimensions(bytes.NewReader(data))
+	if page.Width != 100 || page.Part(data, 0) != nil {
+		t.Fatal("截断的 PNG 应保留尺寸且报告坏页")
+	}
+}
+
 func BenchmarkViewerPNGPart(b *testing.B) {
 	for _, orientation := range []byte{1, 6} {
 		w, h, label := 1000, 24000, "portrait"

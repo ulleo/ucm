@@ -52,11 +52,11 @@
 
 ### 日常打包与编码
 
-[设置](../../frontend/src/Settings.vue)将「转换图片为 WebP」映射到 `!paths.disable_webp`，缺省开启。[`Configure`](../../internal/library/setup.go)在保存当前工作库设置时接受变更，按库保存。新建库以之前的开关为初值。单本、目录和全库打包共用 [`writePage`](../../internal/library/webp_page.go)。按[图片后缀](../../internal/cbz/payload.go)确定收录范围，再按[编码特征](../../internal/pagecodec/format.go)识别真实格式。只给图片从 1 起补零编号。已有 WebP 保留原字节。超过 64 MiB 的页流式复制，其他需转换的页调用 [`pagecodec.Convert`](../../internal/pagecodec/convert.go)。完整读入但无法转码的页保留原字节，警告经 `PackResult.Skipped` 或任务结果返回。
+[设置](../../frontend/src/Settings.vue)将「转换图片为 WebP」映射到 `!paths.disable_webp`，缺省开启。[`Configure`](../../internal/library/setup.go)在保存当前工作库设置时接受变更，按库保存。新建库以之前的开关为初值。单本、目录和全库打包共用 [`writePage`](../../internal/library/webp_page.go)。按[图片后缀](../../internal/cbz/payload.go)确定收录范围，再按[编码特征](../../internal/pagecodec/format.go)识别真实格式。只给图片从 1 起补零编号。已有 WebP 保留原字节。超出单页输入预算的页流式复制，其他需转换的页调用 [`pagecodec.Convert`](../../internal/pagecodec/convert.go)。完整读入但无法转码的页保留原字节，警告经 `PackResult.Skipped` 或任务结果返回。
 
 [单本打包](../../frontend/src/PackButton.vue)的主按钮始终调用 `Pack`。右侧箭头展开菜单并提示风险，仅点「强制转换打包」时调用 [`PackForceColor`](../../internal/library/pack.go)。关闭 WebP 时菜单禁用该项并提示如何开启。选项随单本任务传入[逐页写入器](../../internal/library/webp_page.go)，不写入工作库或设置。WebP 关闭或需要缺源重建时拒绝强制请求。每页先按普通规则处理，只有 `errColor` 进入[静图重试](../../internal/pagecodec/force.go)，释放首轮额度后再独占编码预算。成功写入的强制转换页计入 `forced_color_pages`，其他保留页仍显示原因。见[单本操作](../../frontend/src/edit.test.ts)、[原件和入库测试](../../internal/library/webp_pack_test.go)和[强制转换测试](../../internal/pagecodec/force_test.go)。
 
-正文为空、读取不全、解码器检出截断、ZIP 条目或 PNG/APNG 数据块校验失败会让该本失败。遇到尺寸、颜色或动画时长等限制时，[`CopyPNG`](../../internal/pagecodec/png.go) 逐块核对 CRC，检查图像数据、动画帧数和结束块。超过 64 MiB 的 PNG/APNG 边复制边校验，只用 32 KiB 缓冲区，无需解码像素。开启转码时，写包前从 64 字节前缀检查已有 WebP 的首块长度和可见的图像头，未识别到其他格式的 `.webp` 也须通过。已有 WebP 在复制和[旧包盘点](../../internal/library/webp_archive.go)时都检查 RIFF 声明长度。声明长度超出实际大小时，规范编号的旧包也会列为异常。见[回退测试](../../internal/pagecodec/convert_test.go)、[动画测试](../../internal/pagecodec/png_test.go)和[损坏页测试](../../internal/library/webp_batch_test.go)。
+正文为空、读取不全、解码器检出截断、ZIP 条目或 PNG/APNG 数据块校验失败会让该本失败。遇到尺寸、颜色或动画时长等限制时，[`CopyPNG`](../../internal/pagecodec/png.go) 逐块核对 CRC，检查图像数据、动画帧数和结束块。超过单页输入预算的 PNG/APNG 边复制边校验，只用 32 KiB 缓冲区，无需解码像素。开启转码时，写包前从 64 字节前缀检查已有 WebP 的首块长度和可见的图像头，未识别到其他格式的 `.webp` 也须通过。已有 WebP 在复制和[旧包盘点](../../internal/library/webp_archive.go)时都检查 RIFF 声明长度。声明长度超出实际大小时，规范编号的旧包也会列为异常。见[回退测试](../../internal/pagecodec/convert_test.go)、[动画测试](../../internal/pagecodec/png_test.go)和[损坏页测试](../../internal/library/webp_batch_test.go)。
 
 仅对无法识别格式的正文页，[`unknownPage`](../../internal/pagecodec/format.go) 检查开头最多 64 字节和末尾 2 字节。开头全零或以 JPEG 结束标记 `FF D9` 结尾时，整页转换和超限流式复制都返回错误。除文件头缺失或损坏的 `.webp` 外，其他未知格式仍保留原字节并警告。该检查在写入临时包时完成，盘点和备份还原沿用原有核验规则。见[流式打包测试](../../internal/library/webp_pack_test.go)和[全库打包、试转与正式转换测试](../../internal/library/webp_batch_test.go)。
 
@@ -64,7 +64,7 @@
 
 #### 编码质量、方向与色彩
 
-[编码](../../internal/pagecodec/webp.go)采用质量 90、Method 0。JPEG 和支持的 [AVIF、HEIC/HEIF、JXL 静图](../../internal/pagecodec/modern.go)使用有损模式，其余可转码的输入使用无损模式。[元数据处理](../../internal/pagecodec/metadata.go)应用方向并保留支持的 RGB ICC 配置。GIF、APNG [逐帧合成](../../internal/pagecodec/animation.go)，写入完整画布、毫秒时长和播放次数。无法精确表示的时长、无法可靠保留的多帧或色彩格式会回退。
+[编码](../../internal/pagecodec/webp.go)采用质量 90、Method 0。JPEG 和支持的 [AVIF、HEIC/HEIF、JXL 静图](../../internal/pagecodec/modern.go)使用有损模式，其余可转码的输入使用无损模式。[元数据处理](../../internal/pagecodec/metadata.go)应用方向并保留支持的 RGB ICC 配置。多帧 GIF 和 APNG [逐帧合成](../../internal/pagecodec/animation.go)，每个源帧对应一个 ANMF 块，保留毫秒时长和播放次数。首帧覆盖完整画布，后续取源帧矩形与上一帧清除或恢复区域的最小外接矩形。按显示方向把矩形起点向左和向上对齐到偶数坐标，裁出紧凑的像素行后再旋转。写入 ANMF 时将起点坐标除以 2。播放时直接替换整个矩形，包括透明像素，帧间保留画布。用 [TestGIFFrameRectangles](../../internal/pagecodec/convert_test.go) 检查混合帧、奇数偏移和重复帧，用 [TestAPNGCompositionAndPoster](../../internal/pagecodec/png_test.go) 检查镜像与清除。无法精确表示的时长、无法可靠保留的多帧或色彩格式会回退。
 
 阅读、封面、日常打包和旧包转换使用 Go 1.27 的 `image/jpeg`，由标准库按分量独立展开采样并解码熵数据。旧版 Go 会拒绝 Cb、Cr 采样不同的三通道图片。[JPEG 检查](../../internal/pagecodec/jpeg.go)只对这种采样和单本强制重试增加扫描段检查，核对分量与量化表，防止重复扫描或丢弃尾部数据。渐进式页面在使用量化表后再次定义同一张表时，内容相同可继续，表值变化保留原件，无效表报错。Go 1.27 对带重启标记的非对称采样渐进式 JPEG 仍可能丢失同步，遇到该组合保留原图。阅读和转码仍各自检查像素上限。见[两种采样方向和异常输入测试](../../internal/pagecodec/jpeg_test.go)。
 
@@ -82,13 +82,13 @@ JPEG 的 APP1 和 PNG/APNG 的 eXIf 共用 `metadata.tiff`。内嵌 EXIF 的标�
 
 #### 像素上限与并发控制
 
-转码边长最多 16383 像素，画布像素数上限取物理内存字节数除以 `6 × 112` 与 `32 × 1024²` 的较小值，内存未知时取 `8 × 1024²`。[动画转码](../../internal/pagecodec/animation.go)对每帧合成完整画布，最多 1024 帧，画布面积乘以帧数最多 `64 × 1024²` 像素。
+[转码](../../internal/pagecodec/convert.go)以内存总量和 Go 进程内存限制中的较小值为基数，无法获取总量时按 4 GiB 估算。单页输入与动画输出各取基数的 1/32，最多为 32 位无符号数可表示的字节数。WebP 每边最多 16383 像素，独占编码时按每像素 112 字节预留基数的 1/3。[动画转码](../../internal/pagecodec/animation.go)核对循环、帧时长、单帧画布和输出大小。GIF 先检查帧边界，再用全局头和单帧数据分别解码，逐帧合成。APNG 复用单块压缩数据，多块按帧拼接。
 
-[播放](../../internal/pagecodec/preview.go)独立限制为 1024 帧。APNG 和动态 WebP 的累计画布上限为 `64 × 1024²` 像素，原件 WebP 深度扫描沿用动态 WebP 的播放判定。[GIF 结构检查](../../internal/pagecodec/gif.go)累计各帧描述符的矩形面积，播放最多 `96 × 1024²` 像素。WebView 仍可能缓存合成帧，画布面积乘以帧数也受限。画布不超过 `1024²` 像素时上限为 `448 × 1024²`，否则为 `96 × 1024²`。阅读单页限制仍生效。见 [TestGIFPlaybackBudget](../../internal/pagecodec/preview_test.go)。
+[阅读器](../../internal/pagecodec/preview.go)直接播放通过结构检查的动图。深度扫描单独限制逐帧解码的工作量，见[原件检查](workspace.md)。见 [GIF 播放测试](../../internal/pagecodec/preview_test.go)和[动画转码测试](../../internal/pagecodec/convert_test.go)。
 
-[并行转码](../../internal/library/webp_page.go)由日常打包、试转和正式转换共用。单本按顺序读完每个输入，后台只处理独立的图片字节。每本排队和转码中的输入合计最多 64 MiB。所有写入器共用页数限制，结果写入或丢弃后才释放名额。名额不足时先处理本书最早的一页，避免两本互等。前面还有未完成的页时，不超过 2 MiB 的已有 WebP 可以使用同一队列等候写入，避免打断后续转码。其他已有 WebP 仍直接流式复制。附件和流式复制的图片写入前先写完前面的页。见[双本、旧包、警告顺序和失败归属测试](../../internal/library/webp_parallel_test.go)。
+[并行转码](../../internal/library/webp_page.go)由日常打包、试转和正式转换共用。单本按顺序读完每个输入，后台只处理独立的图片字节。每本普通输入队列最多 64 MiB，单页超过这个数时清空前面的队列再独立处理。所有写入器共用页数限制，结果写入或丢弃后才释放名额。名额不足时先处理本书最早的一页，避免两本互等。前面还有未完成的页时，不超过 2 MiB 的已有 WebP 可以使用同一队列等候写入，避免打断后续转码。其他已有 WebP 仍直接流式复制。附件和流式复制的图片写入前先写完前面的页。见[双本、旧包、警告顺序和失败归属测试](../../internal/library/webp_parallel_test.go)。
 
-[编码器](../../internal/pagecodec/convert.go)的并发像素预算取单页像素上限的一半与 `12 × 1024²` 的较小值。每 `2 × 1024²` 像素允许一路，至少一路，最多取 6 与 `GOMAXPROCS` 的较小值。`GOMAXPROCS < 4` 时只用一路。实际编码按画布像素数共享预算，原生 JPEG 每 3 个像素计 1 个单位并向上取整，其余每像素计 1 个单位。动画、输入超过 32 MiB 或单页消耗达到预算时独占。超过并发预算但仍符合单页限制的图片可正常转码。见[像素预算测试](../../internal/pagecodec/budget_test.go)。比较耗时和进程峰值内存时用 `node package.mjs --test`，按场景启动独立进程。Go 的分配统计不包括 C 内存。
+[编码器](../../internal/pagecodec/convert.go)的并发像素预算取单页像素上限的四分之一与 `12 × 1024²` 的较小值。每 `2 × 1024²` 像素允许一路，至少一路，最多取 6 与 `GOMAXPROCS` 的较小值。`GOMAXPROCS < 4` 时只用一路。实际编码按画布像素数共享预算，原生 JPEG 每 3 个像素计 1 个单位并向上取整，其余每像素计 1 个单位。动画、输入超过 32 MiB 或单页消耗达到预算时独占。超过并发预算但仍符合单页限制的图片可正常转码。见[像素预算测试](../../internal/pagecodec/budget_test.go)。比较耗时和进程峰值内存时用 `node package.mjs --test`，按场景启动独立进程。Go 的分配统计不包括 C 内存。
 
 ### 旧包转换与还原
 

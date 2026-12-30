@@ -78,7 +78,7 @@ func (w *pageWriter) writeFile(name string, info fs.FileInfo, src io.Reader, con
 			return fmt.Errorf("第 %d 页 %s：%w", w.number, name, err)
 		}
 	}
-	if ext != ".webp" && size <= pagecodec.MaxBytes {
+	if ext != ".webp" && size <= uint64(pagecodec.MaxBytes) {
 		return w.enqueue(name, info, buffered)
 	}
 	// In mixed archives a small WebP needn't stall the next JPEG. Only
@@ -114,10 +114,10 @@ func (w *pageWriter) writeFile(name string, info fs.FileInfo, src io.Reader, con
 }
 
 func (w *pageWriter) enqueue(name string, info fs.FileInfo, src io.Reader) error {
-	// One writer never queues more input than one maximum-sized page.
+	// A page larger than the normal queue runs without any neighbours.
 	// Retire our own results before blocking on slots held by another book.
 	for len(w.pending) > 0 {
-		if w.inputBytes+sourceSize(info) <= pagecodec.MaxBytes {
+		if w.inputBytes+sourceSize(info) <= pagecodec.QueueBytes {
 			select {
 			case pageSlots <- struct{}{}:
 				return w.start(name, info, src)

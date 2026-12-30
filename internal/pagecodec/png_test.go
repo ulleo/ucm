@@ -71,6 +71,7 @@ func TestAPNGCompositionAndPoster(t *testing.T) {
 	for _, poster := range []bool{false, true} {
 		src := apng(poster)
 		checkAnimation(t, src, 1, []int{20, 30, 40, 50}, []string{"RR.", "RG.", ".R.", ".RG"})
+		checkAnimation(t, withOrientation(src, 2), 1, []int{20, 30, 40, 50}, []string{".RR", ".GR", ".R.", "GR."})
 		src[bytes.LastIndex(src, []byte("fdAT"))+9] ^= 0x20
 		if out, err := pagecodec.Convert(src); err == nil || out.Data != nil {
 			t.Fatal("不得保留 CRC 错误的动画帧")
@@ -78,9 +79,42 @@ func TestAPNGCompositionAndPoster(t *testing.T) {
 	}
 }
 
-func TestAPNGPlaybackBudget(t *testing.T) {
+func TestAPNGLongAnimationKeepsEveryFrameAndSource(t *testing.T) {
+	const count = 1025
+	b := []byte("\x89PNG\r\n\x1a\n")
+	add := func(name string, p []byte) { b = append(b, chunk(name, p)...) }
+	add("IHDR", []byte{0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0})
+	add("acTL", binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, count), 2))
+	add("IDAT", scanline("."))
+	var seq uint32
+	numbered := func(name string, data []byte) {
+		add(name, append(binary.BigEndian.AppendUint32(nil, seq), data...))
+		seq++
+	}
+	want := make([]string, count)
+	ms := make([]int, count)
+	red, green := scanline("R"), scanline("G")
+	for i := range count {
+		numbered("fcTL", []byte{0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 100, 0, 0})
+		ms[i], want[i] = 20, "R"
+		if i == count-1 {
+			numbered("fdAT", green[:3])
+			numbered("fdAT", green[3:])
+			want[i] = "G"
+		} else {
+			numbered("fdAT", red)
+		}
+	}
+	add("IEND", nil)
+	original := bytes.Clone(b)
+	checkAnimation(t, b, 2, ms, want)
+	if !bytes.Equal(b, original) {
+		t.Fatal("拼接 APNG 分块改动了原件")
+	}
+}
+
+func TestAPNGPlaybackKeepsEveryFrame(t *testing.T) {
 	// One transparent poster and tiny updates on a one-megapixel canvas.
-	// APNG counts each composited canvas, even for single-pixel updates.
 	var poster bytes.Buffer
 	w := zlib.NewWriter(&poster)
 	w.Write(make([]byte, (1+4*1024)*1024))
@@ -97,10 +131,8 @@ func TestAPNGPlaybackBudget(t *testing.T) {
 			add("fdAT", append([]byte{0, 0, 0, 2*i + 1}, pixel...))
 		}
 		add("IEND", nil)
-		if count == 65 {
-			firstFrame(t, data, true)
-		} else if p := pagecodec.Preview(data, pagecodec.ReaderSide, 92, true); p == nil || p.Type != "image/png" || !bytes.Equal(p.Data, data) {
-			t.Fatal("达到播放上限的 APNG 应原样返回")
+		if p := pagecodec.Preview(data, pagecodec.ReaderSide, 92, true); p == nil || p.Type != "image/png" || !bytes.Equal(p.Data, data) {
+			t.Fatal("APNG 应保留完整原始动画")
 		}
 	}
 }

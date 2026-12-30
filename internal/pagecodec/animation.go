@@ -11,24 +11,24 @@ import (
 
 var errAnimationLimit = errors.New("动画超出安全转码范围")
 
-const maxConversionFrames = 1024
-
 func checkAnimation(w, h, count, plays int) error {
 	if err := checkSize(w, h); err != nil {
 		return err
 	}
-	// A tiny canvas can still contain an excessive number of tiny frames.
-	if count < 1 || count > maxConversionFrames || w*h > (64<<20)/count || plays < 0 || plays > 65535 {
+	// Only one frame is decoded at a time. Each WebP frame needs at least
+	// an ANMF header (24 bytes) and a VP8L chunk (8 bytes plus payload).
+	if count < 1 || count > MaxBytes/32 || plays < 0 || plays > 65535 {
 		return errAnimationLimit
 	}
 	return nil
 }
 
-// Composite one frame at a time. Writing independent, full-canvas ANMF
-// chunks avoids frame merging and duration rounding in animation encoders.
+// Composite in source coordinates. Keep one ANMF per source frame, including
+// repeated frames, to preserve the original delays and loop count.
 type animation struct {
 	meta   metadata
 	canvas *image.NRGBA
+	redraw image.Rectangle // previous disposal, or the full canvas for the first frame
 	data   []byte
 	count  int
 }
@@ -38,7 +38,7 @@ func (m metadata) animation(w, h, count, plays int) (*animation, error) {
 		return nil, err
 	}
 	rect := image.Rect(0, 0, w, h)
-	a := &animation{meta: m, canvas: image.NewNRGBA(rect), count: count}
+	a := &animation{meta: m, canvas: image.NewNRGBA(rect), redraw: rect, count: count}
 	if count == 1 {
 		return a, nil
 	}
@@ -63,6 +63,34 @@ const (
 	restore
 )
 
+// WebP stores offsets in units of two pixels. Expand toward the displayed
+// origin before rotating the crop, keeping the neighbouring pixels intact.
+func (a *animation) patch(area image.Rectangle) (*image.NRGBA, image.Rectangle) {
+	r := area.Union(a.redraw)
+	o := a.meta.orientation
+	align := func(lo, hi, size int, flipped bool) (start, end, offset int) {
+		if flipped {
+			offset = (size - hi) &^ 1
+			return lo, size - offset, offset
+		}
+		return lo &^ 1, hi, lo &^ 1
+	}
+	var x, y int
+	r.Min.X, r.Max.X, x = align(r.Min.X, r.Max.X, a.canvas.Rect.Dx(), o == 2 || o == 3 || o == 7 || o == 8)
+	r.Min.Y, r.Max.Y, y = align(r.Min.Y, r.Max.Y, a.canvas.Rect.Dy(), o == 3 || o == 4 || o == 6 || o == 7)
+	w, h := r.Dx(), r.Dy()
+	if o >= 5 {
+		x, y, w, h = y, x, h, w
+	}
+	img := a.canvas
+	if r != img.Rect {
+		// The portable encoder expects packed rows, unlike a SubImage view.
+		img = image.NewNRGBA(r)
+		draw.Draw(img, r, a.canvas, r.Min, draw.Src)
+	}
+	return img, image.Rect(x, y, x+w, y+h)
+}
+
 func (a *animation) frame(src image.Image, area image.Rectangle, op draw.Op, dispose disposal, ms int) error {
 	if area.Empty() || !area.In(a.canvas.Rect) || ms < 0 || ms > 0xffffff {
 		return errFrames
@@ -76,7 +104,8 @@ func (a *animation) frame(src image.Image, area image.Rectangle, op draw.Op, dis
 	} else {
 		draw.Draw(a.canvas, area, src, src.Bounds().Min, op)
 	}
-	encoded, err := a.meta.encode(a.canvas, true)
+	img, rect := a.patch(area)
+	encoded, err := a.meta.encode(img, true)
 	if err != nil {
 		return err
 	}
@@ -88,20 +117,23 @@ func (a *animation) frame(src image.Image, area image.Rectangle, op draw.Op, dis
 	if len(encoded) < 20 || string(encoded[12:16]) != "VP8L" {
 		return errFrames
 	}
-	if len(a.data)+len(encoded) > MaxBytes {
+	// Replace the 12-byte RIFF header with a 24-byte ANMF header.
+	if len(a.data)+len(encoded)+12 > MaxBytes {
 		return errAnimationLimit
 	}
-	w, h := a.canvas.Rect.Dx(), a.canvas.Rect.Dy()
-	if a.meta.orientation >= 5 {
-		w, h = h, w
-	}
 	b := binary.LittleEndian.AppendUint32(append(a.data, "ANMF"...), uint32(16+len(encoded)-12))
-	b = append(b, 0, 0, 0, 0, 0, 0)
-	b = append24(b, w-1)
-	b = append24(b, h-1)
+	b = append24(b, rect.Min.X/2)
+	b = append24(b, rect.Min.Y/2)
+	b = append24(b, rect.Dx()-1)
+	b = append24(b, rect.Dy()-1)
 	b = append24(b, ms)
-	a.data = append(append(b, 2), encoded[12:]...) // replace the whole canvas
+	// Replace the entire patch, including transparent pixels. WebP keeps it
+	// on screen until the next patch also repaints any cleared/restored area.
+	a.data = append(append(b, 2), encoded[12:]...)
+	a.redraw = area
 	switch dispose {
+	case retain:
+		a.redraw = image.Rectangle{}
 	case clearArea:
 		draw.Draw(a.canvas, area, image.Transparent, image.Point{}, draw.Src)
 	case restore:

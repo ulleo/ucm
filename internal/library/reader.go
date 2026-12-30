@@ -68,7 +68,7 @@ func (b *Book) Page(ctx context.Context, number int, play bool) (*pagecodec.Disp
 		b.mu.RUnlock()
 		return nil, errors.New("漫画已关闭")
 	}
-	data, err := b.pages.Read(number-1, imageBytes)
+	data, err := b.pages.Read(number-1, int64(pagecodec.MaxBytes))
 	b.mu.RUnlock()
 	if err != nil {
 		return nil, err
