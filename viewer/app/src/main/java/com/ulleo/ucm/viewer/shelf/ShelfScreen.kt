@@ -12,7 +12,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
@@ -20,6 +19,7 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -175,7 +175,6 @@ fun ShelfScreen(
         FavoriteDialogs(favorites, tv)
         BoxWithConstraints(Modifier.fillMaxSize().then(backdrop)) {
             val wide = tv && maxWidth >= 670.dp
-            val showTitle = tv && maxWidth >= 500.dp
             val narrowTag = !state.search?.tags.isNullOrEmpty() && maxWidth < 360.dp
             val detail = state.detail
             if (detail != null) {
@@ -188,18 +187,24 @@ fun ShelfScreen(
                     }
                 }
             } else ShelfDrawers(root.state, tv, !tv && !updateNotice.isNullOrBlank(),
-                ::select, onSettings, favorites, state.tag, ::findTag, toggleNightMode,
+                ::select, onSettings, favorites, state.tag, ::findTag, toggleNightMode, loading, state::resume,
                 random = if (offline || randomChoices.isEmpty()) null else ({ state.openRandom(randomChoices) }),
-            ) { openMenu, openTags ->
+            ) { menuOpen, openMenu ->
+                val showTitle = tv && maxWidth >= 500.dp
                 val columns = if (tv) (if (wide) 6 else 3) else layout
-                val grid = page.grid
+                val roomy = tv && maxWidth >= 670.dp
+                // Narrower covers fit more rows. Near the end the grid must
+                // scroll back to fill the pane. Keep that offset temporary.
+                val grid = if (menuOpen) remember(page.grid) {
+                    LazyGridState(page.grid.firstVisibleItemIndex, page.grid.firstVisibleItemScrollOffset)
+                } else page.grid
                 val pull = key(grid) { rememberPullToRefreshState() }
                 val refresh = if (tv) Modifier else Modifier
                     .pullToRefresh(isRefreshing = loading, state = pull, onRefresh = state::resume)
-                Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = if (wide) 32.dp else 10.dp)
+                Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = if (roomy) 32.dp else 10.dp)
                     .onPreviewKeyEvent {
                         if (it.key != Key.Menu) false else {
-                            if (it.type == KeyEventType.KeyDown) openMenu()
+                            if (it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) openMenu()
                             true
                         }
                     }) {
@@ -212,7 +217,7 @@ fun ShelfScreen(
                         exit = shrinkVertically(tween(140), shrinkTowards = Alignment.Top)) {
                         Row(Modifier.fillMaxWidth().heightIn(min = if (wide) 68.dp else 60.dp),
                             verticalAlignment = Alignment.CenterVertically) {
-                            if (tv) Tool(Symbol.Menu, true, action = openMenu)
+                            if (tv) Tool(Symbol.Menu, true, request = !menuOpen && !loading && state.cards.isEmpty(), action = openMenu)
                             if (showTitle) {
                                 Text(if (state.search != null) "搜索结果" else state.category.label,
                                     Modifier.weight(1f).padding(start = 5.dp), fontWeight = FontWeight.Bold,
@@ -221,13 +226,7 @@ fun ShelfScreen(
                             Box(Modifier.weight(2f).padding(horizontal = if (tv) 12.dp else 4.dp)) {
                                 TagSearchBar(shelf, state, favorites, tv, ::search, ::back, openMenu, !showTitle)
                             }
-                            if (tv) {
-                                Tool(Symbol.Refresh, true, request = !loading && state.cards.isEmpty(),
-                                    loading = loading, action = state::resume)
-                                Box(Modifier.size(48.dp).press(true, action = openTags), contentAlignment = Alignment.Center) {
-                                    Icon(Icons.Filled.Star, "打开收藏标签", tint = colors.primary)
-                                }
-                            } else if (!narrowTag) {
+                            if (!tv && !narrowTag) {
                                 val symbol = when (layout) {
                                     3 -> Symbol.Three
                                     2 -> Symbol.Two
@@ -242,7 +241,7 @@ fun ShelfScreen(
                     }
                     val incomplete = state.catalog?.version.isNullOrEmpty()
                     val note = when {
-                        message.isNotEmpty() -> if (tv) "$message · 请刷新重试" else "$message · 请在顶部下拉刷新"
+                        message.isNotEmpty() -> if (tv) "$message · 请在左侧菜单刷新" else "$message · 请在顶部下拉刷新"
                         loading && incomplete -> "正在整理书目…"
                         remote.library.readOnly -> "工作库只读，暂时只能浏览资料"
                         remote.library.targetId.isBlank() -> "请在电脑上确认目标书库"
@@ -285,14 +284,14 @@ fun ShelfScreen(
                         } else {
                             key(page.grid) {
                                 val scroll = if (tv) Modifier else Modifier.nestedScroll(bar)
-                                Wall(shelf, state, columns, tv, grid, offline, counts, Modifier.fillMaxSize().then(scroll), openMenu, openTags)
+                                Wall(shelf, state, columns, tv, grid, offline, counts, Modifier.fillMaxSize().then(scroll), menuOpen, openMenu)
                             }
                         }
                         if (!tv) PullToRefreshDefaults.Indicator(
                             state = pull, isRefreshing = loading, modifier = Modifier.align(Alignment.TopCenter),
                         )
                     }
-                    if (wide) Hint("←  分类         →  收藏标签         确认  查看详情         返回  上一级", Modifier.padding(10.dp))
+                    if (roomy) Hint("←  打开菜单         确认  查看详情         返回  上一级", Modifier.padding(10.dp))
                 }
             }
         }
@@ -313,11 +312,22 @@ private fun ShelfNotice(text: String) {
 @Composable
 private fun Wall(
     shelf: Shelf, state: Browse, columns: Int, tv: Boolean, grid: LazyGridState, offline: Boolean,
-    counts: PageCounts?, modifier: Modifier, openMenu: () -> Unit, openTags: () -> Unit,
+    counts: PageCounts?, modifier: Modifier, menuOpen: Boolean, openMenu: () -> Unit,
 ) {
-    var restore by remember { mutableStateOf(tv) }
+    // A slow refresh may finish after the menu closes. Follow the card
+    // only if focus is still in the grid, never back out of the toolbar.
+    var inGrid by remember(menuOpen) { mutableStateOf(true) }
+    val wall = if (tv) modifier.onFocusChanged { inGrid = it.hasFocus }.focusGroup() else modifier
+    var restore by remember(menuOpen, state.cards) { mutableStateOf(tv && !menuOpen && inGrid) }
+    // Refresh can move the selected card outside the saved viewport. The
+    // card's focus requester only exists once the grid composes that row.
+    if (restore) LaunchedEffect(grid, state.cards) {
+        val id = state.focus
+        val index = state.cards.indexOfFirst { it.cardId == id }
+        if (index >= 0 && grid.layoutInfo.visibleItemsInfo.none { it.index == index }) grid.scrollToItem(index)
+    }
     val groups = remember(state.catalog) { state.catalog?.groups?.associate { it.groupId to it.name }.orEmpty() }
-    LazyVerticalGrid(GridCells.Fixed(columns), modifier.fillMaxWidth(), state = grid,
+    LazyVerticalGrid(GridCells.Fixed(columns), wall.fillMaxWidth(), state = grid,
         contentPadding = PaddingValues(start = 5.dp, end = 5.dp, top = 5.dp, bottom = 20.dp),
         verticalArrangement = Arrangement.spacedBy(if (tv) 10.dp else if (columns == 1) 8.dp else 12.dp),
         horizontalArrangement = Arrangement.spacedBy(if (tv) 15.dp else 10.dp)) {
@@ -331,9 +341,8 @@ private fun Wall(
             val keys = if (!tv) Modifier else Modifier.onPreviewKeyEvent {
                 when {
                     it.type != KeyEventType.KeyDown -> false
-                    it.key == Key.DirectionLeft && index % columns == 0 -> { openMenu(); true }
-                    it.key == Key.DirectionRight && (index % columns == columns - 1 || index == state.cards.lastIndex) -> {
-                        openTags()
+                    it.key == Key.DirectionLeft && index % columns == 0 -> {
+                        if (it.nativeKeyEvent.repeatCount == 0) openMenu()
                         true
                     }
                     else -> false

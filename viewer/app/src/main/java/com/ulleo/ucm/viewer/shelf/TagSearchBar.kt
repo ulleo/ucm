@@ -1,5 +1,6 @@
 package com.ulleo.ucm.viewer.shelf
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -23,9 +24,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -123,6 +126,7 @@ private fun CombinedSummary(search: ShelfSearch) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SearchInput(
     shelf: Shelf, tv: Boolean, initial: ShelfSearch?, dismiss: () -> Unit, submit: (ShelfSearch) -> Unit,
@@ -160,6 +164,23 @@ private fun SearchInput(
         if (!tv) PhoneDialogBars(darkBackground = true)
         val keyboard = LocalSoftwareKeyboardController.current
         val manager = LocalFocusManager.current
+        val exit = remember { FocusRequester() }
+        val input = LocalInputModeManager.current
+        fun leaveField() {
+            keyboard?.hide()
+            input.requestInputMode(InputMode.Keyboard)
+            if ((query.isEmpty() && selected.isEmpty()) || !manager.moveFocus(FocusDirection.Down)) {
+                exit.requestFocus()
+            }
+        }
+        if (tv) BackHandler(WindowInsets.isImeVisible) { leaveField() }
+        // Back on a button nested inside TextField would otherwise move
+        // focus to its parent editor and reopen the keyboard.
+        val button = if (!tv) Modifier else Modifier.onPreviewKeyEvent {
+            if (it.key != Key.Back) return@onPreviewKeyEvent false
+            if (it.type == KeyEventType.KeyUp) dismiss()
+            true
+        }
         val list = rememberLazyListState()
         LaunchedEffect(Unit) { focus.requestFocus() }
         LaunchedEffect(query, selected) { list.scrollToItem(0) }
@@ -171,22 +192,28 @@ private fun SearchInput(
                 Column {
                     // Single-line editors can consume D-pad Down even when the IME is closed.
                     val navigation = if (!tv) Modifier else Modifier.onPreviewKeyEvent {
-                        if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionDown) {
-                            keyboard?.hide()
-                            manager.moveFocus(FocusDirection.Down)
-                        } else false
+                        if (it.key != Key.DirectionDown) return@onPreviewKeyEvent false
+                        if (it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) leaveField()
+                        true
                     }
                     TextField(text, { text = it }, Modifier.fillMaxWidth().then(navigation).focusRequester(focus),
                         placeholder = { Text("搜索作品名或标签") }, singleLine = true,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { applySearch() }),
-                        leadingIcon = if (tv) null else ({
-                            IconButton(onClick = dismiss) {
+                        keyboardActions = KeyboardActions(onSearch = {
+                            if (tv && query.isEmpty() && selected.isEmpty()) leaveField() else applySearch()
+                        }),
+                        leadingIcon = {
+                            if (tv) {
+                                Box(button.size(48.dp).focusRequester(exit).press(true, action = dismiss),
+                                    contentAlignment = Alignment.Center) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, "退出搜索")
+                                }
+                            } else IconButton(onClick = dismiss) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "退出搜索")
                             }
-                        }),
+                        },
                         trailingIcon = {
-                            if (text.isNotEmpty()) IconButton(onClick = { text = ""; focus.requestFocus() }) {
+                            if (text.isNotEmpty()) IconButton(modifier = button, onClick = { text = ""; focus.requestFocus() }) {
                                 Icon(Icons.Filled.Clear, "清空搜索")
                             }
                         })
