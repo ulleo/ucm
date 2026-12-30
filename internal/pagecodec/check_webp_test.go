@@ -104,21 +104,21 @@ func TestCheckWebPFrames(t *testing.T) {
 	large := bytes.Clone(data)
 	binary.LittleEndian.PutUint16(large[24:], 3840)
 	many := webpRIFF(data[12:first], bytes.Repeat(data[first:], 257))
-	// 68 small updates on a 1024×1024 canvas exceed the WebP playback
-	// budget independently of the frame count and GIF allowance.
+	// Deep scans can stop decoding without limiting playback.
 	pixels := webpRIFF(data[12:first], bytes.Repeat(data[first:], 17))
 	binary.LittleEndian.PutUint16(pixels[24:], 1023)
 	binary.LittleEndian.PutUint16(pixels[27:], 1023)
 	for _, limited := range [][]byte{large, many, pixels} {
-		firstFrame(t, limited, true)
-		if warning, err := pagecodec.CheckWebP(limited); err != nil || !strings.Contains(warning, "首帧") {
-			t.Fatal("超出播放限制应提示首帧", warning, err)
+		checkAnimationPlayback(t, limited, "image/webp")
+		if warning, err := pagecodec.CheckWebP(limited); err != nil || !strings.Contains(warning, "深度扫描") {
+			t.Fatal("超出深度扫描范围应说明未逐帧解码", warning, err)
 		}
 	}
-	// Check rectangles even when the reader would stop after the budget.
+	// Later rectangles must still be checked.
 	many[bytes.LastIndex(many, []byte("ANMF"))+8] = 5
+	firstFrame(t, many, true)
 	if _, err := pagecodec.CheckWebP(many); err == nil {
-		t.Fatal("超过播放限制后仍应核对帧范围")
+		t.Fatal("超过深度扫描范围后仍应核对帧范围")
 	}
 	binary.LittleEndian.PutUint16(large[27:], 6400)
 	if warning, err := pagecodec.CheckWebP(large); err != nil || !strings.Contains(warning, "像素") {

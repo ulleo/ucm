@@ -103,6 +103,16 @@ type pngFrame struct {
 	pixels  []byte
 }
 
+// Keep a single-chunk frame in the input buffer. Clip the capacity so
+// joining a later chunk cannot overwrite the original on fallback.
+func (f *pngFrame) addPixels(p []byte) {
+	if f.pixels == nil {
+		f.pixels = p[:len(p):len(p)]
+	} else {
+		f.pixels = append(f.pixels, p...)
+	}
+}
+
 type pngFile struct {
 	frames        []pngFrame
 	palette       []byte
@@ -245,7 +255,7 @@ chunks:
 			idat = true
 			// IDAT is a separate poster if the first fcTL has not arrived.
 			if seen == 1 {
-				frames[0].pixels = append(frames[0].pixels, p...)
+				frames[0].addPixels(p)
 			} else if seen > 1 {
 				return nil, errFrames
 			}
@@ -257,8 +267,7 @@ chunks:
 			if m == nil && seen > 1 {
 				break
 			}
-			f := &frames[len(frames)-1]
-			f.pixels = append(f.pixels, p[4:]...)
+			frames[len(frames)-1].addPixels(p[4:])
 		case "IEND":
 			if n != 0 {
 				return nil, errInvalidPNG

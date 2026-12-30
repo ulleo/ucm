@@ -322,7 +322,7 @@ func (v *Viewer) verifyRestored(gid string, f *os.File, z *zip.Reader, change st
 	budget := uint64(1 << 30)
 	for _, entry := range z.File {
 		size := entry.UncompressedSize64
-		if size > pagecodec.MaxBytes || size > budget {
+		if size > uint64(pagecodec.MaxBytes) || size > budget {
 			return false
 		}
 		budget -= size
@@ -381,7 +381,7 @@ func (v *Viewer) useViewer(scope viewerScope, req *viewerRequest, route string) 
 		}
 		return map[string]any{"page": req.Page, "part": req.Part, "operation": req.Operation, "packageVersion": s.version, "size": size}, nil
 	}
-	data, err := local.ArchivePages(z).Read(req.Page-1, pagecodec.PreviewBytes)
+	data, err := local.ArchivePages(z).Read(req.Page-1, int64(pagecodec.MaxBytes))
 	if err != nil {
 		return nil, badViewerPage
 	}

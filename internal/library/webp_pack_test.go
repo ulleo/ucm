@@ -632,13 +632,14 @@ func TestWebPRemovalReportsDifferentPackedBytesWithoutClaimingSourceChanged(t *t
 	}
 }
 
-func TestWebPStreamsOversizedPageAndKeepsItsActualFormat(t *testing.T) {
-	// A valid 24-bit all-black BMP larger than 64 MiB, with a wrong suffix.
-	const side = 4800
-	const size = 54 + side*side*3
+func TestWebPLargePageBeyondCodecDimensionsKeepsItsActualFormat(t *testing.T) {
+	smallPageBuffer(t)
+	// Valid BMP beyond both the normal queue and WebP's maximum width.
+	const width, height = 19200, 1200
+	const size = 54 + width*height*3
 	var head [54]byte
 	copy(head[:], "BM")
-	for pos, value := range map[int]uint32{2: size, 10: 54, 14: 40, 18: side, 22: side, 26: 1 | (24 << 16), 34: size - 54} {
+	for pos, value := range map[int]uint32{2: size, 10: 54, 14: 40, 18: width, 22: height, 26: 1 | (24 << 16), 34: size - 54} {
 		binary.LittleEndian.PutUint32(head[pos:], value)
 	}
 	dir := t.TempDir()
@@ -684,16 +685,25 @@ func TestWebPStreamsOversizedPageAndKeepsItsActualFormat(t *testing.T) {
 	}
 }
 
+// Exercise the streaming path independently of the host's physical memory.
+func smallPageBuffer(t *testing.T) {
+	t.Helper()
+	before := pagecodec.MaxBytes
+	t.Cleanup(func() { pagecodec.MaxBytes = before })
+	pagecodec.MaxBytes = 1 << 20
+}
+
 func TestWebPRejectsTruncatedOversizedPNG(t *testing.T) {
-	// A real IHDR followed by a 64 MiB IDAT that ends before its declared size.
+	smallPageBuffer(t)
+	// A real IHDR followed by an IDAT that ends before its declared size.
 	prefix := []byte(coverPNG(t, 1, 1))[:41]
-	binary.BigEndian.PutUint32(prefix[33:], pagecodec.MaxBytes)
+	binary.BigEndian.PutUint32(prefix[33:], uint32(pagecodec.MaxBytes))
 	dir := t.TempDir()
 	name := filepath.Join(dir, "long.jpg")
 	if err := os.WriteFile(name, prefix, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Truncate(name, pagecodec.MaxBytes+1); err != nil {
+	if err := os.Truncate(name, int64(pagecodec.MaxBytes)+1); err != nil {
 		t.Fatal(err)
 	}
 	s, _ := packSetup(t)
@@ -704,6 +714,7 @@ func TestWebPRejectsTruncatedOversizedPNG(t *testing.T) {
 }
 
 func TestWebPRejectsOversizedBadHeader(t *testing.T) {
+	smallPageBuffer(t)
 	dir := t.TempDir()
 	f, err := os.Create(filepath.Join(dir, "bad.jpg"))
 	if err != nil {
@@ -713,7 +724,7 @@ func TestWebPRejectsOversizedBadHeader(t *testing.T) {
 	if _, err := f.Write([]byte("broken")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.WriteAt([]byte{0xff, 0xd9}, pagecodec.MaxBytes-1); err != nil {
+	if _, err := f.WriteAt([]byte{0xff, 0xd9}, int64(pagecodec.MaxBytes)+1); err != nil {
 		t.Fatal(err)
 	}
 	s, _ := packSetup(t)

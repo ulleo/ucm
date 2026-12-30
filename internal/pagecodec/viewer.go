@@ -52,7 +52,7 @@ func ViewerDimensions(src io.Reader) (page ViewerPage) {
 		return page
 	}
 	cfg, err := header(input)
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > previewPixels/cfg.Height {
+	if err != nil || !readerCanvas(cfg.Width, cfg.Height) {
 		return page
 	}
 	var m metadata
@@ -105,8 +105,7 @@ func (m *metadata) viewerPNG(r io.Reader) {
 	}
 }
 
-// Part never converts animated content to a still image. Validate the frame
-// budget before passing the original bytes and their exact playback controls.
+// Validate frame boundaries before passing through the complete animation.
 func (p ViewerPage) Part(data []byte, part int) (out *Display) {
 	if p.Width <= 0 || part < 0 || part >= p.Parts || p != ViewerDimensions(bytes.NewReader(data)) {
 		return nil
@@ -119,8 +118,7 @@ func (p ViewerPage) Part(data []byte, part int) (out *Display) {
 	if p.animated {
 		switch p.ext {
 		case ".gif":
-			n, pixels, err := gifFrames(data, nil)
-			if err != nil || !withinGIFPlaybackBudget(p.Width, p.Height, n, pixels) {
+			if _, err := gifFrames(data, nil); err != nil {
 				return nil
 			}
 			return &Display{Data: data, Type: "image/gif"}
@@ -152,6 +150,10 @@ func (p ViewerPage) Part(data []byte, part int) (out *Display) {
 		src, err = jpeg.Decode(r)
 	case ".png":
 		if p.orientation <= 1 && p.Parts == 1 {
+			// Some Android decoders return a blank bitmap for truncated IDAT.
+			if _, err := CopyPNG(io.Discard, bytes.NewReader(data)); err != nil {
+				return nil
+			}
 			return &Display{Data: data, Type: "image/png"}
 		}
 		src, err = viewerPNGSection(data, rect)
@@ -184,7 +186,7 @@ func (p ViewerPage) Part(data []byte, part int) (out *Display) {
 		src = (&metadata{orientation: p.orientation}).image(src)
 	}
 	var buf bytes.Buffer
-	if png.Encode(&buf, src) != nil || buf.Len() > PreviewBytes {
+	if png.Encode(&buf, src) != nil {
 		return nil
 	}
 	return &Display{Data: buf.Bytes(), Type: "image/png"}

@@ -84,8 +84,8 @@ func CheckWebPHeader(prefix []byte, size uint64) error {
 	}
 }
 
-// CheckWebP validates a complete original without re-encoding. A reader
-// limit leaves a warning even if the container is structurally sound.
+// CheckWebP validates a complete original without re-encoding. Deep scans
+// bound the work spent decoding every frame separately from playback.
 func CheckWebP(data []byte) (warning string, err error) {
 	defer func() {
 		if recover() != nil {
@@ -139,14 +139,11 @@ func CheckWebP(data []byte) (warning string, err error) {
 			if !frame.area.In(image.Rectangle{Max: canvas}) {
 				return "", fmt.Errorf("WebP 第 %d 帧超出画布", count)
 			}
-			// The reader can fall back to the first frame for oversized
-			// animations. Keep inspecting later headers after the budget
-			// is exhausted, without retaining any decoded frame.
-			play := max(canvas.X, canvas.Y) <= ReaderSide && withinPlaybackBudget(canvas.X, canvas.Y, count, playbackPixels)
-			if !play && warning == "" {
-				warning = "WebP 动图超过播放限制，阅读器只能显示首帧"
+			inspect := max(canvas.X, canvas.Y) <= 3840 && count <= 1024 && canvas.X <= (64<<20)/count/canvas.Y
+			if !inspect && warning == "" {
+				warning = "WebP 动图超过深度扫描范围，未逐帧解码全部像素"
 			}
-			decode := (count == 1 || play) && webpPreviewLimit(len(data), canvas) == ""
+			decode := (count == 1 || inspect) && webpPreviewLimit(len(data), canvas) == ""
 			extra, err := checkWebPFrame(frame, decode)
 			if err != nil {
 				return "", fmt.Errorf("第 %d 帧：%w", count, err)
@@ -185,10 +182,10 @@ func webpCanvas(p []byte) image.Point {
 
 func webpPreviewLimit(size int, canvas image.Point) string {
 	if size > PreviewBytes {
-		return "WebP 超过阅读器的 24 MiB 限制，未解码像素"
+		return "WebP 超过深度扫描的 24 MiB 限制，未解码像素"
 	}
 	if canvas.X > previewPixels/canvas.Y {
-		return "WebP 超过阅读器的 2400 万像素限制，未解码像素"
+		return "WebP 超过深度扫描的 2400 万像素限制，未解码像素"
 	}
 	return ""
 }

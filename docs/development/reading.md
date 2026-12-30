@@ -34,9 +34,9 @@
 ### 按页读取
 
 - [OpenBook](../../internal/library/reader.go)与[封面](../../internal/library/cover.go)共享来源定位和 CBZ 归属校验。释放数据库快照后再建[页索引](../../internal/local/reader.go)。目录与 ZIP 按原件范围和自然序枚举当前图片，CBZ 保留包内顺序。浏览不逐页比对导入指纹，单页损坏不切换来源。
-- [页面请求](../../frontend/src/reader.ts)通过 Wails 内置资源处理器读取 `GET /reader-pages/{会话编号}/{页码}`。仅接受当前会话和从 1 开始的有效页码，换书、关窗或切库后旧地址失效。[预览](../../internal/pagecodec/preview.go)和封面共用两路解码，每页最多 24 MiB 和 2400 万像素。静图返回 JPEG，阅读长边最多 3840 像素，封面最多 480 像素。静态 WebP 由 `x/image/webp.Decode` 在解码像素前核对 VP8X 画布和 VP8、VP8L 实际尺寸，[动态 WebP](../../internal/pagecodec/preview_webp.go)逐帧核对。
+- [页面请求](../../frontend/src/reader.ts)通过 Wails 内置资源处理器读取 `GET /reader-pages/{会话编号}/{页码}`。仅接受当前会话和从 1 开始的有效页码，换书、关窗或切库后旧地址失效。[预览](../../internal/pagecodec/preview.go)和封面共用两路解码。正文输入上限与[转换缓冲区](packing.md#像素上限与并发控制)相同，按内存基数的 1/8 为单页预留每像素 16 字节。静图返回 JPEG，仅在长边超过 libjpeg-turbo 可解码的 65500 像素时等比缩放。封面仍限 24 MiB、2400 万像素和输出长边 480 像素。静态 WebP 由 `x/image/webp.Decode` 在解码像素前核对 VP8X 画布和 VP8、VP8L 实际尺寸，[动态 WebP](../../internal/pagecodec/preview_webp.go)逐帧核对。
 - [静态 PNG 预览](../../internal/pagecodec/png.go)检查至首个合法的 `IEND`，将图像重新编码为 JPEG，附加数据不会发往阅读窗口。APNG 仍须在文件末尾结束。转换时如发现尾部数据则保留全部字节，流式复制也须包含尾部。见 [TestPNGTrailingData](../../internal/pagecodec/png_test.go)。
-- GIF、APNG 和动态 WebP 在结构、长边及[播放开销](../../internal/pagecodec/preview.go)检查通过后返回原字节。[ReaderImage](../../frontend/src/ReaderImage.vue)预读静图时可提前解码，预读动图只保留 Blob。仅在当前页创建动图 URL，离页释放，翻回重新播放。WebView 播放失败时请求 `?still=1`。后端用 `X-Ucm-First-Frame: 1` 标记静态首帧，前端显示原因。未能安全取得首帧则按坏页处理。
+- GIF、APNG 和动态 WebP 在结构及[单画布内存](../../internal/pagecodec/preview.go)检查通过后返回原字节，播放不按帧数或累计像素截断。[ReaderImage](../../frontend/src/ReaderImage.vue)预读静图时可提前解码，预读动图只保留 Blob。仅在当前页创建动图 URL，离页释放，翻回重新播放。WebView 播放失败时请求 `?still=1`。后端用 `X-Ucm-First-Frame: 1` 标记静态首帧，前端显示原因。未能安全取得首帧则按坏页处理。
 - [单页阅读组件](../../frontend/src/MangaReader.vue)在当前页加载成功后预读相邻页，拖动进度条只预览页码，松手才跳页。换章回到第 1 页，保留工具栏的隐藏状态，并阻止按键重复和触控板惯性跳过首页。页码常显、页码位置和进度条位置保存在 `localStorage`，存储不可用时仍可在当前窗口调整。
 
 ### 阅读回归验证
@@ -48,7 +48,7 @@
 | 单本与系列封面、只读库跨目录首本、多系列归属和旧库空章号 | [详情与目录树](../../frontend/src/browse.test.ts)、[连读章序](../../internal/library/reader_series_test.go) |
 | 目录边界、ZIP 与 CBZ 页序、按需校验、坏页保留位置和文件归属 | [页索引](../../internal/local/reader_test.go)、[来源选择](../../internal/library/reader_test.go) |
 | 过期地址、换章失败、切库和重复打开 | [会话与资源](../../reader_test.go)、[窗口事件](../../frontend/src/ReaderWindow.test.ts) |
-| 动画在原件和 CBZ 间的格式变化、首帧合成、播放限制和翻回重播 | [预览测试](../../internal/pagecodec/preview_test.go)、[阅读来源](../../internal/library/reader_test.go)、[动图预读与回退](../../frontend/src/MangaReader.test.ts) |
+| 动画在原件和 CBZ 间的格式变化、首帧合成、长动画和翻回重播 | [预览测试](../../internal/pagecodec/preview_test.go)、[阅读来源](../../internal/library/reader_test.go)、[动图预读与回退](../../frontend/src/MangaReader.test.ts) |
 | 两侧单击、横划、跨章首页、跳页、工具栏显隐和四种位置组合 | [翻页与阅读设置](../../frontend/src/MangaReader.test.ts) |
 
 ## 远程阅读开发与验收

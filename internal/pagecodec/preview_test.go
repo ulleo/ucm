@@ -7,6 +7,7 @@ import (
 	"image/color"
 	"image/gif"
 	"image/jpeg"
+	"image/png"
 	"testing"
 
 	"github.com/gen2brain/webp"
@@ -24,6 +25,21 @@ func firstFrame(t *testing.T, data []byte, play bool) image.Image {
 		t.Fatal(err)
 	}
 	return img
+}
+
+func TestLongStillFitsJPEGDecoders(t *testing.T) {
+	var input bytes.Buffer
+	if err := png.Encode(&input, image.NewGray(image.Rect(0, 0, 12, 70000))); err != nil {
+		t.Fatal(err)
+	}
+	page := pagecodec.Preview(input.Bytes(), pagecodec.ReaderSide, 92, true)
+	if page == nil || page.Type != "image/jpeg" {
+		t.Fatal("长图未生成静态预览")
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(page.Data))
+	if err != nil || cfg.Width != 11 || cfg.Height != 65500 {
+		t.Fatal("长图应等比缩放至 JPEG 解码器可显示的尺寸", cfg, err)
+	}
 }
 
 func TestPreviewAPNG(t *testing.T) {
@@ -53,7 +69,7 @@ func TestPreviewAnimatedWebP(t *testing.T) {
 	if r, g, _, _ := img.At(0, 0).RGBA(); r < 50000 || g > 10000 {
 		t.Fatal("WebP 静态封面丢失红色首帧")
 	}
-	// Offset the first update, then exceed the frame budget with tiny updates.
+	// Offset the first update, then repeat the same valid frames.
 	p := bytes.Index(data, []byte("ANMF"))
 	data[24] = 4
 	data[p+8] = 1
@@ -63,7 +79,7 @@ func TestPreviewAnimatedWebP(t *testing.T) {
 	}
 	many := append(bytes.Clone(data[:p]), bytes.Repeat(data[p:], 257)...)
 	binary.LittleEndian.PutUint32(many[4:], uint32(len(many)-8))
-	firstFrame(t, many, true)
+	checkAnimationPlayback(t, many, "image/webp")
 	// A second, inconsistent canvas must not get through the playback checks.
 	secondCanvas := append(bytes.Clone(data), data[12:30]...)
 	binary.LittleEndian.PutUint32(secondCanvas[4:], uint32(len(secondCanvas)-8))
@@ -156,12 +172,26 @@ func TestPreviewGIFBounds(t *testing.T) {
 	huge := bytes.Clone(original)
 	binary.LittleEndian.PutUint16(huge[6:], 65535)
 	binary.LittleEndian.PutUint16(huge[8:], 65535)
-	if p := pagecodec.Preview(huge, 3840, 92, true); p != nil {
-		t.Error("必须先拒绝超出 2400 万像素的画布")
+	if pagecodec.ViewerDimensions(bytes.NewReader(huge)).Width == 0 {
+		if p := pagecodec.Preview(huge, pagecodec.ReaderSide, 92, true); p != nil {
+			t.Error("必须在解码前拒绝超出内存预算的画布")
+		}
+	} else {
+		checkAnimationPlayback(t, huge, "image/gif")
 	}
 }
 
-func TestGIFPlaybackBudget(t *testing.T) {
+func checkAnimationPlayback(t *testing.T, data []byte, mime string) {
+	t.Helper()
+	page := pagecodec.ViewerDimensions(bytes.NewReader(data))
+	for _, p := range []*pagecodec.Display{pagecodec.Preview(data, pagecodec.ReaderSide, 92, true), page.Part(data, 0)} {
+		if p == nil || p.Type != mime || p.FirstFrame || !bytes.Equal(p.Data, data) {
+			t.Fatalf("桌面阅读和 Viewer 都应返回完整的 %s", mime)
+		}
+	}
+}
+
+func TestGIFPlaybackKeepsEveryFrame(t *testing.T) {
 	// Repeat one encoded image block so large logical animations stay cheap.
 	animation := func(canvas, update image.Point, count int) []byte {
 		t.Helper()
@@ -184,24 +214,14 @@ func TestGIFPlaybackBudget(t *testing.T) {
 		animation(image.Pt(720, 650), image.Pt(224, 192), 933),
 		animation(image.Pt(448, 1024), image.Pt(96, 1024), 1024),
 		animation(image.Pt(1024, 1024), image.Pt(1, 1), 97),
-	} {
-		p := pagecodec.Preview(data, pagecodec.ReaderSide, 92, true)
-		if p == nil || p.Type != "image/gif" || p.FirstFrame || !bytes.Equal(p.Data, data) {
-			t.Fatal("播放范围内的 GIF 应原样返回")
-		}
-		firstFrame(t, data, false)
-		out, err := pagecodec.Convert(data)
-		if err != nil || out.Extension != ".gif" || out.Warning != "动画超出安全转码范围" || !bytes.Equal(out.Data, data) {
-			t.Fatalf("超出转码范围时应保留 GIF 和警告，得到 %q %v", out.Warning, err)
-		}
-	}
-	for _, data := range [][]byte{
+		animation(image.Pt(1920, 1080), image.Pt(1920, 1080), 60),
 		animation(image.Pt(448, 1024), image.Pt(97, 1024), 1024), // update pixels
 		animation(image.Pt(449, 1024), image.Pt(1, 1), 1024),     // full canvases
 		animation(image.Pt(1025, 1024), image.Pt(1, 1), 97),      // large canvas
 		animation(image.Pt(4, 4), image.Pt(1, 1), 1025),          // frame count
 		animation(image.Pt(3841, 4), image.Pt(1, 1), 2),          // reader side
 	} {
-		firstFrame(t, data, true)
+		checkAnimationPlayback(t, data, "image/gif")
+		firstFrame(t, data, false)
 	}
 }

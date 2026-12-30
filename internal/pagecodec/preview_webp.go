@@ -101,9 +101,6 @@ func webpFrames(data []byte, canvas image.Rectangle) (first webpFrame, playable 
 		if count == 1 {
 			first = frame
 		}
-		if !withinPlaybackBudget(canvas.Dx(), canvas.Dy(), count, playbackPixels) {
-			return first, false
-		}
 	}
 	return first, animationHeader && count > 0
 }

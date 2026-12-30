@@ -13,29 +13,18 @@ import (
 	"golang.org/x/image/webp"
 )
 
-// Inspect originals with the same limits as the reader and covers.
+// Covers and background inspections run independently of reading.
 const (
-	PreviewBytes   = 24 << 20
-	previewPixels  = 24_000_000
-	ReaderSide     = 3840
-	playbackPixels = 64 << 20 // APNG and animated WebP
+	PreviewBytes  = 24 << 20
+	previewPixels = 24_000_000
+	ReaderSide    = 65500 // JPEG_MAX_DIMENSION in libjpeg-turbo
 )
 
-// The WebView plays the original bytes. Conversion has to encode a full
-// canvas for every frame and uses its own limits in checkAnimation.
-func withinPlaybackBudget(w, h, count, pixels int) bool {
-	return count >= 1 && count <= 1024 && w*h <= pixels/count
-}
-
-func withinGIFPlaybackBudget(w, h, count int, updatePixels int64) bool {
-	const maxUpdatePixels = 96 << 20
-	// Small GIF canvases can contain hundreds of partial updates. Bound
-	// both the pixels in those updates and the cost of full composited frames.
-	canvasLimit := maxUpdatePixels
-	if w*h <= 1<<20 {
-		canvasLimit = 448 << 20
-	}
-	return updatePixels <= maxUpdatePixels && withinPlaybackBudget(w, h, count, canvasLimit)
+// Allow concurrent local and remote reads. Reserve room for the encoded
+// input, copies during transport, and several working buffers per canvas.
+// Playback passes the original animation through without decoding all frames.
+func readerCanvas(w, h int) bool {
+	return w > 0 && h > 0 && int64(w) <= systemMemory/8/16/int64(h)
 }
 
 type Display struct {
@@ -44,9 +33,19 @@ type Display struct {
 	FirstFrame bool
 }
 
-// Preview bounds a single reader page or cover before decoding. Never use
-// image.Decode here: registered codecs may allocate all frames at once.
-func Preview(data []byte, maxSide, quality int, play bool) (result *Display) {
+// Cover retains the fixed thumbnail budget even if the reader budget changes.
+func Cover(data []byte, maxSide, quality int) *Display {
+	return preview(data, maxSide, quality, false, func(w, h int) bool {
+		return w > 0 && h > 0 && w <= previewPixels/h
+	})
+}
+
+func Preview(data []byte, maxSide, quality int, play bool) *Display {
+	return preview(data, maxSide, quality, play, readerCanvas)
+}
+
+// Never use image.Decode here: registered codecs may allocate all frames at once.
+func preview(data []byte, maxSide, quality int, play bool, fits func(int, int) bool) (result *Display) {
 	defer func() {
 		if recover() != nil {
 			result = nil
@@ -63,11 +62,10 @@ func Preview(data []byte, maxSide, quality int, play bool) (result *Display) {
 	}
 	cfg, err := header(bytes.NewReader(data))
 	w, h := cfg.Width, cfg.Height
-	if err != nil || w <= 0 || h <= 0 || w > previewPixels/h {
+	if err != nil || !fits(w, h) {
 		return nil
 	}
 	r := bytes.NewReader(data)
-	play = play && max(w, h) <= maxSide
 	canvas := image.Rect(0, 0, w, h)
 	var src image.Image
 	var firstFrame bool
@@ -89,7 +87,7 @@ func Preview(data []byte, maxSide, quality int, play bool) (result *Display) {
 			src, err = png.Decode(r)
 			break
 		}
-		if play && withinPlaybackBudget(w, h, p.count, playbackPixels) {
+		if play {
 			return &Display{Data: data, Type: "image/png"}
 		}
 		firstFrame = true
@@ -113,9 +111,9 @@ func Preview(data []byte, maxSide, quality int, play bool) (result *Display) {
 			src, err = decodeWebP(r)
 		}
 	case ".gif":
-		count, updatePixels, parseErr := gifFrames(data, nil)
+		count, parseErr := gifFrames(data, nil)
 		firstFrame = count > 1 || parseErr != nil
-		if firstFrame && play && parseErr == nil && withinGIFPlaybackBudget(w, h, count, updatePixels) {
+		if firstFrame && play && parseErr == nil {
 			return &Display{Data: data, Type: "image/gif"}
 		}
 		src, err = gif.Decode(r)

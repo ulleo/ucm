@@ -132,7 +132,7 @@ func (loc imageLocation) openArchive(gid string) (*os.File, *zip.Reader) {
 }
 
 func coverPreview(data []byte) string {
-	preview := pagecodec.Preview(data, coverSide, 85, false)
+	preview := pagecodec.Cover(data, coverSide, 85)
 	if preview == nil {
 		return ""
 	}
