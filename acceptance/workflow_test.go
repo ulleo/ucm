@@ -47,6 +47,7 @@ func TestSwitchAndRestore(t *testing.T) {
 	}
 	launch := os.Getenv("EHV_TEST_LAUNCH") == "1"
 	if launch {
+		prepareWebView(t, home)
 		launchDesktop(t, home)
 	}
 	organize(t, open(), root)
