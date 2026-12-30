@@ -93,6 +93,7 @@ fun ShelfScreen(
     var currentPage by remember(root) { mutableStateOf(root) }
     val page = currentPage
     val state = page.state
+    val randomChoices = remember(root.state.catalog) { root.state.randomChoices() }
     var layout by remember { mutableIntStateOf(device.getInt("layout", 3)) }
     val message = page.message
     val offline = page.offline
@@ -187,7 +188,9 @@ fun ShelfScreen(
                     }
                 }
             } else ShelfDrawers(root.state, tv, !tv && !updateNotice.isNullOrBlank(),
-                ::select, onSettings, favorites, state.tag, ::findTag, toggleNightMode) { openMenu, openTags ->
+                ::select, onSettings, favorites, state.tag, ::findTag, toggleNightMode,
+                random = if (offline || randomChoices.isEmpty()) null else ({ state.openRandom(randomChoices) }),
+            ) { openMenu, openTags ->
                 val columns = if (tv) (if (wide) 6 else 3) else layout
                 val grid = page.grid
                 val pull = key(grid) { rememberPullToRefreshState() }

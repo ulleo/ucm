@@ -33,6 +33,49 @@ class ShelfTest {
     private val two = Member("2", "two")
     private val seasons = Card("series:1", "四季", listOf(one, two), "1", groupIds = listOf("甲", "乙"))
 
+    @Test fun randomChoicesUseWholeWorksFromTheCompleteLibraryOnly() {
+        val root = Browse(history)
+        val readable = rain.copy(members = listOf(rain.members.single().copy(readable = true)))
+        val series = seasons.copy(members = listOf(one, two.copy(readable = true)))
+        val both = seasons.copy(members = seasons.members.map { it.copy(readable = true) })
+        val preview = Catalog("", listOf(readable, series), emptyList())
+        root.show(preview)
+        assertTrue(root.randomChoices().isEmpty())
+        root.show(preview.copy(version = "1", cards = listOf(rain, series)))
+        root.select(Recent)
+        assertTrue(root.cards.isEmpty())
+        assertEquals(listOf(series), root.randomChoices())
+        root.openRandom(root.randomChoices())
+        assertEquals(series, root.detail)
+        root.back()
+        assertEquals(Recent, root.category)
+        assertTrue(root.cards.isEmpty())
+        root.show(preview.copy(version = "2", cards = listOf(readable, both)))
+        assertEquals(listOf(readable, both), root.randomChoices())
+        root.show(preview.copy(version = "3", cards = listOf(rain)))
+        root.openRandom(root.randomChoices())
+        assertNull(root.detail)
+    }
+
+    @Test fun randomDetailReturnsToOriginalFolderOrSearchWithItsFocus() {
+        val root = Browse(history)
+        val readable = rain.copy(members = listOf(rain.members.single().copy(readable = true)))
+        val folder = Group("甲", "春", "folder")
+        root.show(Catalog("v1", listOf(seasons, readable), listOf(folder)))
+        root.select(folder)
+        val results = Browse(history, ShelfSearch("四季"))
+        results.show(Catalog("v2", listOf(seasons), emptyList()))
+        for (page in listOf(root, results)) {
+            page.openRandom(root.randomChoices())
+            assertEquals(readable, page.detail)
+            page.back()
+            assertEquals(listOf(seasons), page.cards)
+            assertEquals(seasons.cardId, page.focus)
+        }
+        assertEquals(folder, root.category)
+        assertEquals("四季", results.search?.query)
+    }
+
     @Test fun pinnedTagSearchIsSeparateFromTheLocalFolderFilter() {
         val first = Group("甲", "作者 A", "folder")
         val other = Group("乙", "社团 AB", "folder")
