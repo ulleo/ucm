@@ -8,6 +8,7 @@ name: Viewer
     paths:
       - 'viewer/**'
       - 'viewer-*'
+      - 'version.mjs'
       - '.github/workflows/viewer*.yml'
 
 permissions:
@@ -15,11 +16,14 @@ permissions:
 
 # 预览版和正式版从同一份已发布记录递增，直到 Release 上传完成再分配下一号。
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'ucm-viewer-release' || github.run_id }}
+  group: >-
+    ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'ucm-viewer-release' ||
+        github.event_name == 'push' && github.run_attempt == '1' && 'ucm-viewer-main' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' && github.run_attempt == '1' }}
 
 jobs:
   viewer:
-    if: github.event.deleted != true
+    if: github.event.deleted != true && (github.event_name != 'push' || github.ref_type != 'tag' || github.event.created)
     uses: ./.github/workflows/viewer-build.yml
     secrets:
       UCM_VIEWER_KEYSTORE_BASE64: ${{ secrets.UCM_VIEWER_KEYSTORE_BASE64 }}

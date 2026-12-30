@@ -528,13 +528,13 @@ node package.mjs --test -count=1 ./...
 
 日常 PR 使用本地验证结果。推送开发分支、创建或更新 PR 都不会自动运行 GitHub Actions。涉及原生依赖、跨平台兼容或构建脚本时，可在 Actions 中选择对应分支，手动运行需要的工作流。
 
-提交进入 `main` 后，[Checks](.github/workflows/checks.yml) 在 Linux 上运行前端测试与构建、Go 测试和静态检查。[Viewer](.github/workflows/viewer.yml) 在 Android 项目、Viewer 脚本或对应工作流变更时验证并构建 APK。只改这些文件及配套 README、docs 时跳过桌面打包。其他改动由 [Desktop](.github/workflows/desktop.yml) 在 macOS 和 Windows 上分别构建应用，验证两次启动、恢复工作库和正常退出。常规测试只使用隔离的合成数据，不启动应用。
+提交进入 `main` 后，[Checks](.github/workflows/checks.yml) 在 Linux 上运行前端测试与构建、Go 测试和静态检查。[Viewer](.github/workflows/viewer.yml) 在 Android 项目、Viewer 脚本或对应工作流变更时验证并构建 APK。只改这些文件及配套 README、docs 时跳过桌面打包。修改两端共用的 `version.mjs` 时两端都验证。其他改动由 [Desktop](.github/workflows/desktop.yml) 在 macOS 和 Windows 上分别构建应用，验证两次启动、恢复工作库和正常退出。桌面和 Viewer 日常构建可并行运行。同一工作流收到新的 `main` 推送时会取消上一次尚未完成的日常构建，手动构建、重跑和标签发布不受日常构建取消策略影响。常规测试只使用隔离的合成数据，不启动应用。
 
 ### 版本与发布
 
 在「设置」底部或启动日志的 `app_start.data.version` 查看完整版本。本地开发、`main` 和手动构建显示 `dev-<7 位提交号>`，有未提交改动时追加 `-dirty`，缺少 Git 信息时显示 `dev`。npm 项目版本固定为 `0.0.0-dev`。
 
-手动运行 Desktop 工作流后可单独下载对应架构的开发版安装包，产物名称包含构建提交号。macOS 先在构建机上验收本机版，再交叉编译另一架构，分别生成并校验 Apple 芯片和 Intel 两份 DMG，减少单次下载量。Windows 仍生成 x64 ZIP。本地 `npm run package` 只构建当前架构的应用。
+手动运行 Desktop 工作流后可单独下载对应架构的开发版安装包，产物名称包含构建提交号。开发包不含 Viewer，需要验证 Android 时单独运行 Viewer 工作流。macOS 先在构建机上验收本机版，再交叉编译另一架构，分别生成并校验 Apple 芯片和 Intel 两份 DMG，减少单次下载量。Windows 仍生成 x64 ZIP。本地 `npm run package` 只构建当前架构的应用。
 
 发布前，确认待发布提交已合入 `main`，该提交的 Checks 和对应的构建工作流已通过，再为它打上新标签并推送。桌面版由 Desktop 构建，使用 `vX.Y.Z-preview.N` 发布预览版，使用 `vX.Y.Z` 发布正式版。应用显示去掉开头 `v` 的版本号。三个版本段均为 0 至 65535 的整数，预览序号为 1 至 9998，各段都不带前导零。
 

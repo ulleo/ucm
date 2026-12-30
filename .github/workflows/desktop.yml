@@ -17,11 +17,15 @@ permissions:
 
 # 预览版和正式版从同一份已发布记录递增，直到 Release 上传完成再分配下一号。
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'ucm-viewer-release' || github.run_id }}
+  group: >-
+    ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'ucm-viewer-release' ||
+        github.event_name == 'push' && github.run_attempt == '1' && 'ucm-desktop-main' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.ref_type == 'branch' && github.run_attempt == '1' }}
 
 jobs:
   viewer:
-    if: github.event.deleted != true
+    # 开发构建不内嵌 APK，Android 变更由独立 Viewer 工作流验证。
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
     uses: ./.github/workflows/viewer-build.yml
     secrets:
       UCM_VIEWER_KEYSTORE_BASE64: ${{ secrets.UCM_VIEWER_KEYSTORE_BASE64 }}
@@ -31,12 +35,17 @@ jobs:
 
   desktop:
     needs: viewer
-    if: github.event.deleted != true
+    # 仅开发构建允许跳过 Viewer。发布缺清单时在版本检查步骤报错。
+    if: >-
+      !cancelled() && github.event.deleted != true &&
+      ((github.event_name == 'push' && github.ref_type == 'tag' && github.event.created &&
+        needs.viewer.result == 'success') ||
+       ((github.event_name != 'push' || github.ref_type != 'tag') && needs.viewer.result == 'skipped'))
     env:
       EXPORT_INSTALLERS: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
       UCM_VIEWER_CERT_SHA256: ${{ vars.UCM_VIEWER_CERT_SHA256 }}
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.event_name != 'push' || github.ref_type != 'tag' }}
       matrix:
         os: [windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
@@ -129,18 +138,21 @@ jobs:
         with:
           name: ucm-macOS-arm64-${{ github.sha }}
           path: build/ucm-macOS-arm64.dmg
+          compression-level: 0
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'macOS'
         with:
           name: ucm-macOS-x64-${{ github.sha }}
           path: build/ucm-macOS-x64.dmg
+          compression-level: 0
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'Windows'
         with:
           name: ucm-Windows-${{ github.sha }}
           path: build/ucm.zip
+          compression-level: 0
           if-no-files-found: error
 
   publish:

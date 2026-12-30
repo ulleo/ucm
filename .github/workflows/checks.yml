@@ -8,15 +8,26 @@ name: Checks
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.event_name == 'push' && github.run_attempt == '1' && 'ucm-checks-main' || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' && github.run_attempt == '1' }}
+
 jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-node@v5
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
+      # Viewer 的清单签名测试在缺少 JAVA_HOME 时会跳过。
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
       - uses: actions/setup-go@v7
         with:
           go-version: '1.27.x'

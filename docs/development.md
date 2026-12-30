@@ -22,7 +22,9 @@
 
 [`appBuild`](../internal/library/activity.go) 为设置和启动日志提供同一个版本，直接运行开发代码时从 Go 构建信息读取提交号和修改状态。打包、双平台验收和标签发布见 [版本与发布](../README.md#版本与发布)。
 
-日常 PR 复用[本地验证结果](../README.md#测试与验证)。`main` 始终运行 [Checks](../.github/workflows/checks.yml)。改动 `viewer/**`、`viewer-*` 或 `.github/workflows/viewer*.yml` 时运行 [Viewer](../.github/workflows/viewer.yml)，改动仅限这些文件、README.md、docs/** 时跳过 [Desktop](../.github/workflows/desktop.yml)。可用 `gh workflow run viewer.yml --ref <分支名>` 手动验证未签名的 Release 构建，Checks、Desktop 同理。Desktop 手动运行会生成不含 Viewer 的开发版安装包。桌面标签匹配 `v[0-9]*`，Viewer 标签匹配 `android-*`，两者都只在新建标签并核对提交已合入 main 后发布。
+日常 PR 复用[本地验证结果](../README.md#测试与验证)。`main` 始终运行 [Checks](../.github/workflows/checks.yml)，显式配置 JDK 21 执行清单签名测试。改动 `viewer/**`、`viewer-*` 或 `.github/workflows/viewer*.yml` 时运行 [Viewer](../.github/workflows/viewer.yml)，改动仅限这些文件、README.md、docs/** 时跳过 [Desktop](../.github/workflows/desktop.yml)。可用 `gh workflow run viewer.yml --ref <分支名>` 手动验证未签名的 Release 构建，Checks、Desktop 同理。Desktop 手动运行会生成不含 Viewer 的开发版安装包。桌面标签匹配 `v[0-9]*`，Viewer 标签匹配 `android-*`，两者都只在新建标签并核对提交已合入 main 后发布。
+
+普通推送和手动 Desktop 跳过内嵌 Viewer 作业，两个桌面平台直接排队，一个平台失败时取消另一平台。混合提交由独立 Viewer 工作流验证 Android，日常构建在同一次 Gradle 调用中运行单元测试、编译设备测试并构建未签名 Release。编译设备测试不等于在模拟器上运行。三个工作流分别取消被后续同类 `main` 推送取代的运行。两端共用的 `version.mjs` 改动会同时触发 Viewer 和 Desktop。手动任务和分支重跑按运行编号隔离。发布前按同一提交核对 Checks 和对应平台工作流，缺少时手动补跑。标签发布仍共用一个并发组，保留完整历史。桌面发布必须先取得已验证的 Viewer 清单，两平台都完成验收才发布。
 
 Windows [启动验收](../acceptance/launch_windows_test.go)两次共用隔离的 `APPDATA/ucm.exe`。主进程退出后 WebView2 仍可能写入数据。测试结束先清理这个目录，再由 Go 清理整个临时目录。仅对目录非空、共享冲突和拒绝访问每 100 毫秒重试，最长 5 秒。持续占用和其他错误仍让验收失败。用 `TestWebViewProfileCleanup` 验证重试边界，用 `EHV_TEST_LAUNCH=1` 下的 `TestSwitchAndRestore` 验证真实启动、退出和恢复。
 

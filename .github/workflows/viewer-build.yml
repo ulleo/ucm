@@ -39,7 +39,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
+          # 只有发布时才要从历史标签中定位上次构建。
+          fetch-depth: ${{ github.event_name == 'push' && github.ref_type == 'tag' && '0' || '1' }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
@@ -72,13 +73,16 @@ jobs:
             jq 'add | map(select(.draft == false)) | sort_by(.published_at,.id) | reverse |
               map({id,tag_name,prerelease})' > build/releases.json
           node viewer-release.mjs
-      - name: 验证 Viewer
+      - name: 验证 Viewer 签名和版本规则
+        run: node --test viewer-package.test.mjs
+      - name: 运行单元测试并编译设备测试，开发构建同时验收未签名的 Release
+        shell: bash
+        env:
+          RELEASE: ${{ steps.history.outcome == 'success' }}
         run: |
-          node --test viewer-package.test.mjs
-          gradle -p viewer :app:testDebugUnitTest
-      - name: 验证未签名的 Release 构建
-        if: steps.history.outcome == 'skipped'
-        run: gradle -p viewer :app:assembleRelease
+          tasks=(:app:testDebugUnitTest :app:compileDebugAndroidTestKotlin)
+          if [[ "$RELEASE" != true ]]; then tasks+=(:app:assembleRelease); fi
+          gradle -p viewer "${tasks[@]}"
       - name: 复用已核验的原包或构建一份新 APK
         id: prepare
         if: steps.history.outcome == 'success'
@@ -104,6 +108,7 @@ jobs:
         if: steps.history.outcome == 'success'
         with:
           name: ucm-viewer-${{ github.sha }}
+          compression-level: 0
           path: |
             build/viewer/ucm-viewer.apk
             build/viewer/ucm-viewer.json
