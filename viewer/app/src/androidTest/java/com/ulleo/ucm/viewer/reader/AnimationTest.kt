@@ -53,7 +53,7 @@ class AnimationTest {
             bitmap.recycle()
         }
         val page = ViewerBytes(encoded.toByteArray(), contentType = "image/jpeg")
-        val picture = checkNotNull(predecode(page, width = 800, available = 8 shl 20))
+        val picture = checkNotNull(predecode(page, width = 800, available = 8 shl 20, size = PageSize(5000, 5000, 1)))
         assertTrue(picture.first.width in 1..1250)
         assertEquals(picture.first.width, picture.first.height)
     }
@@ -75,7 +75,11 @@ class AnimationTest {
         }
     }
 
-    @Test fun visibleAnimationsKeepPlayingAcrossGarbageCollection() = runBlocking {
+    @Test fun visibleAnimationsKeepPlayingAcrossGarbageCollection() = runBlocking { checkPlayback(false) }
+
+    @Test fun cachedPostersStartPlayingWhenVisible() = runBlocking { checkPlayback(true) }
+
+    private suspend fun checkPlayback(cached: Boolean) {
         val test = InstrumentationRegistry.getInstrumentation()
         val intent = Intent(test.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val activity = test.startActivitySync(intent) as MainActivity
@@ -89,8 +93,13 @@ class AnimationTest {
                 val slice = Slice(Position(Book(Member("a"), book), 1), 0, 0, height, width)
                 val data = test.context.assets.open("reader/0.$type").use { it.readBytes() }
                 if (large) enlarged(type, data, width, height)
-                val picture = decode(ViewerBytes(data, contentType = "image/$type"), slice)
-                if (large) {
+                val page = ViewerBytes(data, contentType = "image/$type")
+                val picture = if (cached) checkNotNull(predecode(page, 100, 1 shl 20, slice.pos.size))
+                    else decode(page, slice)
+                if (cached) {
+                    assertTrue(picture.movie == null && picture.replay === page)
+                    assertEquals(100, picture.first.width)
+                } else if (large) {
                     val movie = picture.movie as AnimatedImageDrawable
                     assertEquals(AnimatedImageDrawable.REPEAT_INFINITE, movie.repeatCount)
                     assertTrue(picture.first.height < height && picture.first.width < width)

@@ -190,10 +190,10 @@ internal fun ReaderScreen(
                     if (active) state.shown(frame)
                 }) {
                     for (tile in scene.tiles) key(tile.picture) {
-                        val visible = tile.picture.movie == null || remember(state, scene, tile) {
+                        val visible = !tile.picture.animated || remember(state, scene, tile) {
                             derivedStateOf { state.tileVisible(scene, tile.slice) }
                         }.value
-                        PageTile(tile, active && visible)
+                        PageTile(tile, active && visible, state::recoverPlayback)
                     }
                 }
                 if (preview != null) {
