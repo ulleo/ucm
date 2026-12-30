@@ -743,6 +743,130 @@ class WindowTest {
         }
     }
 
+    @Test fun keysTurnFromFailedPagesBeforeAnyPictureHasLoaded() = runBlocking {
+        for (tv in listOf(false, true)) {
+            val desktop = Desktop(total = 3)
+            var broken = true
+            val remote = object : ViewerRemote by desktop {
+                override suspend fun fetch(path: String, body: String): ViewerBytes {
+                    if (broken) throw ViewerFailure("bad_page", "无法显示这一页")
+                    return desktop.fetch(path, body)
+                }
+            }
+            val marks = mutableListOf<Int>()
+            val state = ReaderState(this, remote, prefs, entry.copy(member = chapters.last()), tv,
+                prefetchAhead = 0) { marks += it.page }
+            fun press(direction: Int) {
+                state.readingKey(direction, true, 0)
+                state.readingKey(direction, false, 0)
+            }
+            try {
+                withTimeout(3000) {
+                    state.volume = !tv
+                    state.resume()
+                    state.resize(IntSize(100, 200))
+                    while (state.problem == null) delay(5)
+                    assertEquals(1, state.page?.page)
+                    assertNull(state.scene)
+                    press(1)
+                    while (state.problem == null || state.page?.page != 2) delay(5)
+                    assertEquals("bad_page", state.problem?.code)
+                    assertNull(state.scene)
+                    assertTrue(marks.isEmpty())
+                    broken = false
+                    press(-1)
+                    while (state.scene == null) delay(5)
+                    assertNull(state.problem)
+                    assertEquals(1, state.scene!!.pos.page)
+                    state.shown(state.scene!!)
+                    assertEquals(listOf(1), marks)
+                }
+            } finally {
+                state.close()
+            }
+        }
+    }
+
+    @Test fun retryKeepsTheChapterReachedFromAPendingPage() = runBlocking {
+        val desktop = Desktop(total = 3)
+        var broken = true
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                val request = JSONObject(body)
+                if (request.getString("session") == "fall") {
+                    if (request.getInt("page") == 1) awaitCancellation()
+                } else if (broken) throw ViewerFailure("offline", "连接已断开")
+                return desktop.fetch(path, body)
+            }
+        }
+        val state = ReaderState(this, remote, prefs, entry.copy(member = chapters.last(), page = 3), true,
+            prefetchAhead = 0) {}
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(100, 200))
+                while (state.scene == null) delay(5)
+                state.jump(1)
+                state.step(-1)
+                while (state.problem == null) delay(5)
+                assertEquals(chapters[1], state.page?.book?.member)
+                broken = false
+                state.retry()
+                while (state.onErrorPage) delay(5)
+                assertEquals(chapters[1], state.page?.book?.member)
+                assertEquals(3, state.page?.page)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun failedDimensionCheckKeepsTheJumpTargetForRetry() = runBlocking {
+        val desktop = Desktop(total = 4, partial = true)
+        val checks = mutableListOf<Int>()
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun post(path: String, body: String): String {
+                if (path == "check") {
+                    checks += JSONObject(body).getInt("page")
+                    if (checks.size == 1) throw ViewerFailure("offline", "连接已断开")
+                    if (checks.size == 2) awaitCancellation()
+                }
+                return desktop.post(path, body)
+            }
+        }
+        val marks = mutableListOf<Int>()
+        val state = ReaderState(this, remote, prefs, entry.copy(member = chapters.last()), false,
+            prefetchAhead = 0) { marks += it.page }
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(100, 200))
+                while (state.scene == null) delay(5)
+                state.shown(state.scene!!)
+                state.jump(4)
+                while (state.problem == null) delay(5)
+                assertEquals("offline", state.problem?.code)
+                assertEquals(4, state.page?.page)
+                assertEquals(listOf(1), marks)
+                state.retry()
+                assertEquals(4, state.page?.page)
+                while (checks.size < 2) delay(5)
+                state.pause()
+                state.resume()
+                assertEquals("offline", state.problem?.code)
+                assertEquals(4, state.page?.page)
+                state.retry()
+                while (state.scene?.pos?.page != 4 && state.problem == null) delay(5)
+                assertNull(state.problem)
+                assertEquals(listOf(4, 4, 4), checks)
+                state.shown(state.scene!!)
+                assertEquals(listOf(1, 4), marks)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
     @Test fun leavingTheLastPlaceholderRejectsItsLateResponse() = runBlocking {
         val desktop = Desktop(total = 4, partial = true)
         val started = CompletableDeferred<Unit>()
@@ -1270,6 +1394,86 @@ class WindowTest {
         }
     }
 
+    @Test fun shortStripEndsBeforeAnOfflineChapter() = runBlocking {
+        val desktop = StripDesktop(listOf(100, 500))
+        var offline = true
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun post(path: String, body: String): String {
+                if (offline && path == "open" && JSONObject(body).getString("bookId") == desktop.members.last().bookId)
+                    throw ViewerFailure("offline", "连接已断开")
+                return desktop.post(path, body)
+            }
+        }
+        val state = ReaderState(this, remote, prefs, ReadingStart("s", desktop.members.first()), true) {}
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null && state.problem == null) delay(5)
+                assertEquals(desktop.members.first(), state.scene?.pos?.book?.member)
+                state.step(1)
+                while (state.problem == null) delay(5)
+                assertEquals("offline", state.problem?.code)
+                assertNull(state.page)
+                offline = false
+                state.retry()
+                while (state.onErrorPage) delay(5)
+                assertEquals(desktop.members.last(), state.page?.book?.member)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun shortStripPageRemainsReadableWhenTheNextPageIsOffline() = runBlocking {
+        val desktop = StripDesktop(listOf(100), pages = 3).apply { failure = "offline" }
+        val state = ReaderState(this, desktop, prefs, ReadingStart("", desktop.members.first()), true) {}
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null && state.problem == null) delay(5)
+                assertEquals(1, state.scene?.pos?.page)
+                assertEquals(2, state.scene?.blocked?.page)
+                state.step(1)
+                while (state.problem == null) delay(5)
+                assertEquals(2, state.page?.page)
+                state.step(-1)
+                while (state.placeholder != null) delay(5)
+                assertNull(state.problem)
+                assertEquals(1, state.page?.page)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun oneStepPastAnAlreadyVisibleStripTailShowsTheFailedPage() = runBlocking {
+        for (tv in listOf(false, true)) {
+            val desktop = StripDesktop(listOf(1000), pages = 3).apply { failure = "bad_page" }
+            val start = ReadingStart("seasons", desktop.members.first(), 1, "image-0", .6f)
+            val state = ReaderState(this, desktop, prefs, start, tv) {}
+            try {
+                withTimeout(3000) {
+                    state.resume()
+                    state.resize(IntSize(100, 400))
+                    while (state.scene == null && state.problem == null) delay(5)
+                    val before = state.scene!!
+                    assertEquals(600, before.offset)
+                    if (tv) state.step(1) else {
+                        state.beginGesture()
+                        state.scroll(40f)
+                    }
+                    while (state.scene === before && state.problem == null) delay(5)
+                    assertEquals("bad_page", state.problem?.code)
+                    assertEquals(2, state.page?.page)
+                }
+            } finally {
+                state.close()
+            }
+        }
+    }
+
     @Test fun stripReadsTheEntireTailBeforeRetryingOrSkippingABadPage() = runBlocking {
         for (tv in listOf(false, true)) {
             for (outcome in listOf("skip", "last", "retry", "busy", "offline")) {
@@ -1300,6 +1504,8 @@ class WindowTest {
                             assertEquals(outcome, state.problem?.code)
                             assertEquals(320, state.scene!!.offset)
                             desktop.failure = null
+                            state.pause()
+                            state.resume()
                             state.retry()
                             while (state.scene!!.offset == 320 && state.problem == null) delay(10)
                             assertNull(state.problem)

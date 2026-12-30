@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -184,6 +185,7 @@ func (v *Viewer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", img.mime)
+		w.Header().Set("Content-Length", strconv.Itoa(len(img.data)))
 		_, _ = w.Write(img.data)
 		return
 	}

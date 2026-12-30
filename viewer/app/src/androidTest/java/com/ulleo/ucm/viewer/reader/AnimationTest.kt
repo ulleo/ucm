@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Rect
+import android.graphics.drawable.Animatable
+import android.graphics.drawable.AnimatedImageDrawable
 import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
@@ -20,6 +22,7 @@ import com.ulleo.ucm.viewer.ViewerLibrary
 import com.ulleo.ucm.viewer.ViewerRemote
 import com.ulleo.ucm.viewer.shelf.Member
 import com.ulleo.ucm.viewer.shelf.ReadingStart
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CompletableDeferred
@@ -41,18 +44,58 @@ class AnimationTest {
     @Test fun gif() = runBlocking { verify("gif") }
     @Test fun webp() = runBlocking { verify("webp") }
 
+    @Test fun staticPageLargerThan24MpxFitsAfterSampling() = runBlocking {
+        val encoded = ByteArrayOutputStream()
+        val bitmap = Bitmap.createBitmap(5000, 5000, Bitmap.Config.RGB_565)
+        try {
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.JPEG, 80, encoded))
+        } finally {
+            bitmap.recycle()
+        }
+        val page = ViewerBytes(encoded.toByteArray(), contentType = "image/jpeg")
+        val picture = checkNotNull(predecode(page, width = 800, available = 8 shl 20))
+        assertTrue(picture.first.width in 1..1250)
+        assertEquals(picture.first.width, picture.first.height)
+    }
+
+    // Enlarge the logical canvas, keeping the three 100x100 patches at its
+    // upper left. This crosses both the frame-buffer and long-side thresholds.
+    private fun enlarged(type: String, data: ByteArray, width: Int, height: Int) {
+        if (type == "gif") {
+            data[6] = width.toByte()
+            data[7] = (width shr 8).toByte()
+            data[8] = height.toByte()
+            data[9] = (height shr 8).toByte()
+        } else {
+            // VP8X stores dimensions minus one in 24-bit little-endian fields.
+            for (i in 0..2) {
+                data[24 + i] = ((width - 1) shr (8 * i)).toByte()
+                data[27 + i] = ((height - 1) shr (8 * i)).toByte()
+            }
+        }
+    }
+
     @Test fun visibleAnimationsKeepPlayingAcrossGarbageCollection() = runBlocking {
         val test = InstrumentationRegistry.getInstrumentation()
         val intent = Intent(test.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val activity = test.startActivitySync(intent) as MainActivity
         try {
-            val book = Session("s", "v", 1, emptyList(), 1, false, listOf(PageSize(100, 100, 1)))
-            val slice = Slice(Position(Book(Member("a"), book), 1), 0, 0, 100, 100)
             val pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
             val main = Handler(Looper.getMainLooper())
-            for (type in listOf("gif", "webp")) {
+            for (large in listOf(false, true)) for (type in listOf("gif", "webp")) {
+                val width = if (large) 512 else 100
+                val height = if (large) 8200 else 100
+                val book = Session("s", "v", 1, emptyList(), 1, false, listOf(PageSize(width, height, 1)))
+                val slice = Slice(Position(Book(Member("a"), book), 1), 0, 0, height, width)
                 val data = test.context.assets.open("reader/0.$type").use { it.readBytes() }
+                if (large) enlarged(type, data, width, height)
                 val picture = decode(ViewerBytes(data, contentType = "image/$type"), slice)
+                if (large) {
+                    val movie = picture.movie as AnimatedImageDrawable
+                    assertEquals(AnimatedImageDrawable.REPEAT_INFINITE, movie.repeatCount)
+                    assertTrue(picture.first.height < height && picture.first.width < width)
+                    assertEquals(picture.first.height, movie.intrinsicHeight)
+                }
                 test.runOnMainSync { activity.setContent { PageTile(Tile(slice, picture), true) } }
                 delay(500)
                 System.gc()
@@ -65,14 +108,15 @@ class AnimationTest {
                         val done = CompletableDeferred<Int>()
                         test.runOnMainSync {
                             val window = activity.window
-                            val x = window.decorView.width / 2
+                            val x = (window.decorView.width - width) / 2 + 50
                             PixelCopy.request(window, Rect(x, 50, x + 1, 51), pixel, { done.complete(it) }, main)
                         }
                         assertEquals(PixelCopy.SUCCESS, done.await())
                         colors += pixel.getPixel(0, 0)
                     }
                 }
-                assertTrue("$type 停播，采样颜色 $colors", colors.containsAll(listOf(Color.RED, Color.GREEN, Color.BLUE)))
+                assertTrue("$width × $height $type 停播，采样颜色 $colors",
+                    colors.containsAll(listOf(Color.RED, Color.GREEN, Color.BLUE)))
             }
         } finally {
             test.runOnMainSync { activity.finish() }
@@ -196,6 +240,7 @@ class AnimationTest {
             val data = assets.open("reader/$plays.$type").use { it.readBytes() }
             val picture = decode(ViewerBytes(data, contentType = "image/$type"), slice)
             val animation = checkNotNull(picture.movie)
+            check(animation is Animatable)
             val frames = mutableListOf<Int>()
             val times = mutableListOf<Long>()
             val screen = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)

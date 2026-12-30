@@ -15,7 +15,7 @@ const manifestFile = join(dir, manifestName)
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const tools = join(sdk ?? '', 'build-tools', '37.0.0')
 const windows = process.platform === 'win32'
-export const notes = '本版手机和电视均需 Android 11 或更高版本。电视左栏与书架并排显示，分组和收藏各有子菜单，设置和刷新固定在底部。作品和分组搜索支持遥控器收起输入法。电视阅读时常显页码，按确认或菜单键打开进度条，左右预选，长按加速，确认跳页。电视也可按册选择自动识别、左右翻页或上下连读，与手机分开记忆。电视优先保留下一页和刚看过的内容，减少顺翻时的重复解码和快速回翻时的等待。'
+export const notes = '修复部分超长图片因分段过多无法打开的问题。手机和电视加载失败时，占位页会显示原因，可重试或继续翻页。大图按设备内存缩放，较大的 GIF 和动态 WebP 也能播放。请配合新版 UCM 使用，以读取过去因文件大小、像素或帧数受限的页面。'
 const development = process.env.UCM_RELEASE_TAG === undefined
 
 export function sourceDigest() {

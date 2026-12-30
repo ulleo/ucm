@@ -17,7 +17,10 @@ import kotlinx.serialization.json.Json
 import org.json.JSONObject
 
 @Serializable
-internal data class PageSize(val width: Int, val height: Int, val parts: Int)
+internal data class PageSize(val width: Int, val height: Int, val parts: Int) {
+    // Every part covers at least one source row. An unreadable page keeps one placeholder.
+    fun validParts() = (width > 0 && parts in 1..height) || (width == 0 && height == 0 && parts == 1)
+}
 
 @Serializable
 internal class Session(
@@ -181,8 +184,9 @@ internal class Reader(
             response.optInt("page") == pos.page && response.optInt("part", -1) == part)
         if (pos.book.sizes[pos.page - 1] == null) {
             val size = response.optJSONObject("size") ?: throw ViewerFailure("invalid", "页面尺寸缺失，请重试")
-            valid(size.optInt("parts") in 1..65536)
-            pos.book.sizes[pos.page - 1] = json.decodeFromString<PageSize>(size.toString())
+            val page = json.decodeFromString<PageSize>(size.toString())
+            valid(page.validParts())
+            pos.book.sizes[pos.page - 1] = page
         }
     }
 
@@ -324,7 +328,7 @@ internal class Reader(
         val response = remote.post("open", body.toString())
         val data = withContext(Dispatchers.Default) { json.decodeFromString<Session>(response) }
         valid(data.session.isNotBlank() && data.packageVersion.isNotBlank() &&
-            data.total > 0 && data.pages.size == data.total && data.pages.all { it == null || it.parts in 1..65536 } &&
+            data.total > 0 && data.pages.size == data.total && data.pages.all { it == null || it.validParts() } &&
             data.members.any { it.bookId == member.bookId && it.pathId == member.pathId })
         if (order.isEmpty()) order = data.members
         val fixed = order.firstOrNull { it.bookId == member.bookId && it.pathId == member.pathId }

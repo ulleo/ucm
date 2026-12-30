@@ -10,6 +10,9 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.SocketPolicy
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okio.Buffer
 import org.json.JSONObject
 import java.io.File
 import java.net.InetSocketAddress
@@ -21,6 +24,17 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ConnectionTest {
+    @Test fun pageTransferUsesHeapAndChecksDeclaredLength() {
+        val bytes = byteArrayOf(1, 2, 3, 4)
+        assertArrayEquals(bytes, bytes.toResponseBody().readPage(16))
+        assertArrayEquals(bytes, Buffer().write(bytes).asResponseBody().readPage(32))
+        assertEquals("bad_page", assertThrows(ViewerFailure::class.java) {
+            bytes.toResponseBody().readPage(12)
+        }.code)
+        assertThrows(ViewerFailure::class.java) { Buffer().write(bytes).asResponseBody(null, 3).readPage(16) }
+        assertThrows(java.io.EOFException::class.java) { Buffer().write(bytes).asResponseBody(null, 5).readPage(32) }
+    }
+
     private fun root() = HeldCertificate.Builder().certificateAuthority(1).commonName("UCM").build()
 
     private fun desktop(ip: String = "127.0.0.1", root: HeldCertificate = root()): MockWebServer {

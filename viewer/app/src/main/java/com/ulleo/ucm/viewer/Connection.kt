@@ -62,6 +62,19 @@ internal fun ResponseBody.readBounded(max: Long): ByteArray {
     return source().readByteArray()
 }
 
+// Two page transfers can overlap. Read directly into the final array when
+// UCM supplies the length, leaving room for decoding and the visible pages.
+internal fun ResponseBody.readPage(heap: Long = Runtime.getRuntime().maxMemory()): ByteArray {
+    val length = contentLength()
+    val available = minOf(heap / 4, Int.MAX_VALUE.toLong())
+    if (length < 0) return readBounded(available / 2)
+    if (length > available) throw ViewerFailure("bad_page", "设备内存不足，无法读取这一页")
+    val bytes = ByteArray(length.toInt())
+    source().readFully(bytes)
+    if (!source().exhausted()) invalid()
+    return bytes
+}
+
 fun Computer.connect() = Connection(this)
 
 class Connection internal constructor(val computer: Computer) {
@@ -237,11 +250,11 @@ class Connection internal constructor(val computer: Computer) {
             require(path == "cover" || path == "tag-icon" || path == "page")
             return read(path, body) {
                 ViewerBytes(
-                    bytes = it.body!!.readBounded(when (path) {
-                        "tag-icon" -> 256L shl 10
-                        "cover" -> 4L shl 20
-                        else -> 64L shl 20
-                    }),
+                    bytes = when (path) {
+                        "tag-icon" -> it.body!!.readBounded(256L shl 10)
+                        "cover" -> it.body!!.readBounded(4L shl 20)
+                        else -> it.body!!.readPage()
+                    },
                     version = it.header("X-Version").orEmpty(),
                     imageId = it.header("X-Image-Id").orEmpty(),
                     operation = it.header("X-Operation").orEmpty(),

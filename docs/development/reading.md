@@ -179,7 +179,9 @@ Viewer 按册解析分组，旧服务或缓存缺少分组时从结构化标签�
 
 **[开册与取页](../../internal/library/viewer_reader.go)及[客户端阅读器](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/reader/)**　`open` 固定包版本并返回章序、总页数、布局和[图像尺寸](../../internal/pagecodec/viewer.go)。v1 新客户端通过 `operation=partial` 请求按需尺寸，`page` 指定落点，`-1` 表示反向过章的末页。桌面先按目录条目计数，再逐页读取图头，长图确定过半或不可能过半时停止，另保证落点尺寸可用。`pages` 中的 `null` 表示未探测，损坏页保留一个区段。后续按页随 `check` 返回 `size`，首次探测后重验当前包，按包版本和文件变更标记缓存尺寸。旧桌面忽略这两个开册参数，旧客户端不请求按需尺寸，两种情况均返回完整表。
 
-图头读取上限 256 KiB，按 PNG 的 `eXIf` 与 JPEG、TIFF 方向计算显示区段，映射回原坐标裁剪后仅旋转该段。常见非交错 8 位灰阶、RGB 及带透明通道的 PNG 用[逐行读取](../../internal/pagecodec/viewer_png.go)，保留两行和目标区段，仍校验整条压缩流。带调色板、`tRNS`、动画或特殊块布局等 PNG 及其余需要裁剪的格式沿用有像素上限的整图解码。
+图头读取上限 256 KiB。静图按显示宽度计算每段行数，目标不超过 4096 行或 4194304 像素，最少一行，再按高度确定段数并均分。手机和电视开册和补查尺寸时只要求每段至少有一行，坏页保留一段。修复了超过 65536 段时客户端拒绝开册或跳页的问题。[可见区段](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/reader/Viewport.kt)通过二分跳过屏幕外和缩放后高度为零的部分，极端长宽比按可滚动的整数坐标等比缩放。按 PNG 的 `eXIf` 与 JPEG、TIFF 方向计算显示区段，映射回原坐标裁剪后仅旋转该段。常见非交错 8 位灰阶、RGB 及带透明通道的 PNG 用[逐行读取](../../internal/pagecodec/viewer_png.go)，保留两行和目标区段，仍校验整条压缩流。带调色板、`tRNS`、动画或特殊块布局等 PNG 及其余需要裁剪的格式沿用有像素上限的整图解码。
+
+单段 PNG 透传前检查至 IEND，避免截断的图片被设备当成空白页。正文响应带长度，[连接层](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/Connection.kt)直接读入目标数组，每次最多使用应用堆上限的 1/4，无长度时为 1/8。大静图按采样后的尺寸解码。普通 GIF 和动态 WebP 沿用原播放器，超过工作画布预算或长边 8192 时由系统播放器缩放，按应用堆为三张原始 RGBA 帧留出空间。
 
 服务端每次 `page` 或 `check` 都重开核验。预开册首次实际取图或复核通过前，仍按新开册门槛让出打包资源。
 
@@ -191,9 +193,9 @@ Viewer 按册解析分组，旧服务或缓存缺少分组时从结构化标签�
 
 用 ReaderCacheTest 限制位图空间，核对下一页复用同一张位图、连翻两页回看无额外前台请求、远页仍可读盘且 30 秒后重新核验。
 
-同一开册会话、版本、页码和区段在成功收取或复核后 30 秒内直接复用，跨章、过期重新核验。切后台、前台报错或后台确认失效时清空正文内存缓存。后台失败不弹窗，前台重新请求仍失败才提示，连接层撤权和切库仍然立即生效。见[缓存与重试测试](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/reader/ReaderCacheTest.kt)。
+同一开册会话、版本、页码和区段在成功收取或复核后 30 秒内直接复用，跨章、过期重新核验。切后台、前台报错或后台确认失效时清空正文内存缓存。预读失败保持静默，前台重新请求仍失败才在占位页提示，连接层撤权和切库仍然立即生效。见[缓存与重试测试](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/reader/ReaderCacheTest.kt)。
 
-前台请求收到 `updated` 时，[阅读状态](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/reader/ReaderState.kt)只保存重开提示与章、页、图像标识和图内位置，立即撤下画面和滑动预览，关闭本次阅读会话并清空预取。重开中途切后台则恢复提示。断网或电脑忙仍保留画面。通常在画面拼好后再关闭离屏会话，保留当前窗口、滑动预览、失败待重试的册及最近两册，允许同屏跨多章。`close` 或闲置 5 分钟使会话失效。见[服务端测试](../../internal/library/viewer_test.go)和[翻页与迟到响应](../../viewer/app/src/test/java/com/ulleo/ucm/viewer/reader/ReaderTest.kt)。
+前台请求收到 `updated` 时，[阅读状态](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/reader/ReaderState.kt)只保存重开提示与章、页、图像标识和图内位置，立即撤下画面和滑动预览，关闭本次阅读会话并清空预取。重开中途切后台则恢复提示。断网或电脑忙时保留上次已核验的场景供重试，前台用灰色占位显示失败原因。通常在画面拼好后再关闭离屏会话，保留当前窗口、滑动预览、失败待重试的册及最近两册，允许同屏跨多章。`close` 或闲置 5 分钟使会话失效。见[服务端测试](../../internal/library/viewer_test.go)和[翻页与迟到响应](../../viewer/app/src/test/java/com/ulleo/ucm/viewer/reader/ReaderTest.kt)。
 
 **[磁盘缓存](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/ShelfCache.kt)与[正文区段](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/reader/PageCache.kt)**　同一登录的书目、详情、封面和正文共用一个实例。按本机「缓存大小」设置缩减额度时先淘汰旧图片，保留当前完整索引。压缩正文连同图片标识和类型按页、区段与包版本校验摘要，临时文件写完才替换。读盘命中后先向电脑发当前会话的 `check`，通过后才解码和复用。注销与缓存读写互斥，旧实例不能在清理后重新写入。见[磁盘回归](../../viewer/app/src/test/java/com/ulleo/ucm/viewer/reader/PageCacheTest.kt)、[内存与重新核验](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/reader/ReaderCacheTest.kt)和[手机及电视容量选择](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/ConnectionPanelTest.kt)。
 
@@ -202,6 +204,8 @@ Viewer 按册解析分组，旧服务或缓存缺少分组时从结构化标签�
 ### 翻页与连读
 
 [清单](../../viewer/app/src/main/AndroidManifest.xml)声明由 MainActivity 处理方向和尺寸变化，保留当前页面并按新视口重排。手机横划直接平移当前页，同册已确认且已解码的邻页在触摸事件内交给界面。未取到时，松手动画独立于取图完成，同册落点先用一屏灰色页码占位。点按两侧和提交进度条跳页直接切换落点。继续翻页取消已越过的请求，保留最后实际显示的 Scene 供回退，迟回不得覆盖新页或写进度。
+
+错误占位和正文互斥。前台先记录补取尺寸的目标页，跨章尚未确定落点时不显示旧页号。保留重试操作及条漫待滚动距离，改为翻页、换章或切换排版时舍弃旧位移。条漫已显示到图底时，再往前滑一次就显示下一页的错误。错误页允许触控、按键和进度条继续翻页，电视确认键重试。用 ReaderToolsTest 检查灰底和进度，用 WindowTest 检查首页失败、跨章重试、图底续读和短条漫回翻。
 
 手机沿用 500 毫秒加载提示延迟，工具栏展开时加载圈跟随顶部页码。收起工具栏且有足够占位时，加载圈放在缺口正中，目标页码放在下方。没有正文时整页居中，仍显示当前页且缺口小于 32 dp 时在当前页码旁显示小圈。
 

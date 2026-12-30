@@ -51,6 +51,24 @@ internal class ReadingWindow(
     var requested: Position? = null
         private set
 
+    // A size check can fail before load gets a chance to set requested.
+    // An unopened chapter has no reliable page number yet.
+    fun beginRequest() {
+        requested = null
+    }
+
+    suspend fun resolve(target: Position): Position {
+        requested = target
+        return reader.jump(target, target.page)
+    }
+
+    suspend fun turn(from: Position, direction: Int): Position? {
+        val page = from.page + direction
+        if (page in 1..from.book.data.total) return resolve(from.copy(page = page))
+        requested = null
+        return reader.turn(from, direction)
+    }
+
     suspend fun close() {
         requested = null
         reader.close()
@@ -72,6 +90,25 @@ internal class ReadingWindow(
         var y = if (strip) -scroll else (view.height - view.imageHeight(page)).coerceAtLeast(0) / 2 - scroll
         var cursor = page
         var boundary: Position? = null
+        suspend fun tail(failure: ViewerFailure, firstTile: Int): Scene {
+            if (!strip || firstTile == 0) throw failure
+            // An initial short page must remain readable even if the next
+            // page is offline. A transient scroll failure keeps its retry offset.
+            val gap = view.height - y
+            // Resuming exactly at the bottom can leave no unread tail. Don't
+            // consume a forward step just to realign the same visible rows.
+            if (previous?.pos == page && previous.view == view &&
+                scroll > previous.offset && scroll - gap <= previous.offset) throw failure
+            if (failure.code != "bad_page" &&
+                (scroll >= gap || failure.code !in setOf("busy", "retry", "offline"))) throw failure
+            // Auto-fill can fail before the next chapter has even opened.
+            // Leave the short last image in place until an explicit turn.
+            val blocked = requested
+            if (blocked == null && offerNext) throw failure
+            val visible = Scene(page, view, scroll, tiles.take(firstTile), blocked = blocked)
+            if (scroll < gap) return visible
+            return load(page, scroll - gap, previous = visible).copy(blocked = blocked)
+        }
         while (y < view.height) {
             currentCoroutineContext().ensureActive()
             requested = cursor
@@ -81,13 +118,7 @@ internal class ReadingWindow(
                 val picture = old?.picture ?: try {
                     reader.picture(slice)
                 } catch (failure: ViewerFailure) {
-                    if (failure.code != "bad_page" || !strip || firstTile == 0) throw failure
-                    // Show the entire preceding tail before the next gesture
-                    // attempts the broken page. Drop partial tiles of that page.
-                    val tail = Scene(page, view, scroll, tiles.take(firstTile), blocked = cursor)
-                    val gap = view.height - y
-                    if (scroll < gap) return tail
-                    return load(page, scroll - gap, previous = tail).copy(blocked = cursor)
+                    return tail(failure, firstTile)
                 }
                 if (tiles.isEmpty() && resume != null && scroll > 0 && resume.imageId != picture.imageId) {
                     return load(page)
@@ -100,7 +131,11 @@ internal class ReadingWindow(
             // an extra chapter lookup on first display or a resize.
             val atEnd = offerNext && cursor.page == cursor.book.data.total
             if (!strip || y > view.height || y == view.height && !atEnd) break
-            val next = reader.turn(cursor, 1)
+            val next = try {
+                turn(cursor, 1)
+            } catch (failure: ViewerFailure) {
+                return tail(failure, tiles.size)
+            }
             if (next == null || viewport(next).layout != Layout.Strip) {
                 boundary = next
                 // At the end of a strip keep the bottom aligned with the screen.
@@ -115,9 +150,9 @@ internal class ReadingWindow(
     }
 
     suspend fun scroll(from: Scene, delta: Int, tv: Boolean): Scene {
-        if (delta > 0 && from.blocked != null) return load(from.blocked)
+        if (delta > 0 && from.blocked != null) return load(resolve(from.blocked))
         if (tv && delta > 0 && from.progress.finished && from.boundary != null) {
-            return reader.turn(from.pos, 1)?.let { load(it) } ?: from.copy(boundary = null)
+            return turn(from.pos, 1)?.let { load(it) } ?: from.copy(boundary = null)
         }
         var page = from.pos
         var top = from.offset + delta
@@ -125,7 +160,7 @@ internal class ReadingWindow(
         if (!from.strip) return load(page, top, previous = from)
         while (top < 0 || top >= view.imageHeight(page)) {
             val direction = if (top < 0) -1 else 1
-            val next = reader.turn(page, direction)
+            val next = turn(page, direction)
             if (next == null || viewport(next).layout != Layout.Strip) {
                 if (next != null && (tv || direction < 0)) return load(next)
                 top = if (direction < 0) 0 else view.bottom(page)
