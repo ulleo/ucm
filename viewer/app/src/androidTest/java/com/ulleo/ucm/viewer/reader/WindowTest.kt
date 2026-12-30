@@ -58,18 +58,24 @@ class WindowTest {
         }
     }
 
-    @Test fun onlyStillPicturesWithinTheRemainingBudgetAreDecodedAhead() = runBlocking {
+    @Test fun stillsAndAnimationPostersShareTheRemainingBudget() = runBlocking {
         val bitmap = Bitmap.createBitmap(100, 100, Bitmap.Config.ARGB_8888)
         val data = ByteArrayOutputStream().apply {
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, this)
             bitmap.recycle()
         }
         val still = ViewerBytes(data.toByteArray(), contentType = "image/png")
-        assertNull(predecode(still, 100, 39_999))
-        assertNotNull(predecode(still, 100, 40_000))
+        val size = PageSize(100, 100, 1)
+        assertNull(predecode(still, 100, 39_999, size))
+        assertNotNull(predecode(still, 100, 40_000, size))
         for (type in listOf("gif", "webp")) {
             val bytes = InstrumentationRegistry.getInstrumentation().context.assets.open("reader/0.$type").use { it.readBytes() }
-            assertNull(predecode(ViewerBytes(bytes, contentType = "image/$type"), 100, 8 shl 20))
+            val page = ViewerBytes(bytes, contentType = "image/$type")
+            assertNull(predecode(page, 100, 39_999, size))
+            val poster = checkNotNull(predecode(page, 100, 40_000, size))
+            assertNull(poster.movie)
+            assertSame(page, poster.replay)
+            assertEquals(android.graphics.Color.RED, poster.first.getPixel(50, 50))
         }
     }
 
@@ -510,6 +516,23 @@ class WindowTest {
             }
         } finally {
             test.runOnMainSync { activity.finish() }
+        }
+    }
+
+    @Test fun retryingTheSecondChapterCannotRestoreAReplacedFirstChapter() = runBlocking {
+        val desktop = StripDesktop(listOf(200, 200))
+        val reader = Reader(desktop, ReadingStart("", desktop.members.first()))
+        val window = ReadingWindow(reader) { Viewport(100, 300, Layout.Strip) }
+        try {
+            val scene = window.load(reader.start())
+            assertTrue(scene.acrossChapters)
+            reader.clearPrepared()
+            desktop.replaced = 0
+            val failure = runCatching { window.reload(scene, scene.tiles.last()) }.exceptionOrNull()
+            assertEquals("updated", (failure as? ViewerFailure)?.code)
+            assertEquals(scene.pos, window.requested)
+        } finally {
+            window.close()
         }
     }
 

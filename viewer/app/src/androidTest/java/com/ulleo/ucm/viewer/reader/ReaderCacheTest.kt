@@ -20,6 +20,176 @@ class ReaderCacheTest {
     private val prefs = InstrumentationRegistry.getInstrumentation().context.getSharedPreferences("reader-cache-test", 0)
     private val entry = ReadingStart("", Member("book", "path", readable = true), page = 3)
 
+    private fun animatedPage(desktop: Desktop, type: String, pages: IntRange = 4..4): ViewerRemote {
+        val assets = InstrumentationRegistry.getInstrumentation().context.assets
+        val data = assets.open("reader/1.$type").use { it.readBytes() }
+        return object : ViewerRemote by desktop {
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                val result = desktop.fetch(path, body)
+                return if (JSONObject(body).getInt("page") in pages) result.copy(bytes = data, contentType = "image/$type")
+                    else result
+            }
+        }
+    }
+
+    @Test fun preparedAnimationNeverExposesThePlaceholderOnEntryOrReturn() = runBlocking {
+        for (type in listOf("gif", "webp")) for (tv in listOf(false, true)) withTimeout(5000) {
+            val desktop = Desktop(null, pageSize = IntSize(100, 100))
+            val state = ReaderState(this, animatedPage(desktop, type), prefs, entry, tv) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, 160))
+                awaitWork()
+                state.shown(state.page(3))
+                awaitWork()
+                desktop.calls.clear()
+                fun press(direction: Int) {
+                    state.readingKey(direction, true, 0)
+                    state.readingKey(direction, false, 0)
+                    assertNull("$type tv=$tv", state.placeholder)
+                }
+                press(1)
+                val first = state.page(4).tiles.single().picture.first
+                press(-1)
+                state.page(3)
+                if (!tv) {
+                    state.beginGesture()
+                    for (distance in listOf(-40f, 60f, -60f)) {
+                        state.swipe(distance)
+                        assertEquals(0f, state.gap, 0f)
+                        if (distance < 0) assertSame(first, state.preview?.tiles?.single()?.picture?.first)
+                    }
+                } else {
+                    press(1)
+                    assertSame(first, state.page(4).tiles.single().picture.first)
+                }
+                assertTrue(desktop.calls.isEmpty())
+            } finally {
+                state.close()
+            }
+        }
+    }
+
+    @Test fun playbackFailureOnlyRetriesTheVisiblePosterAndAllowsRetryOnError() = runBlocking(
+        androidx.compose.ui.platform.AndroidUiDispatcher.Main
+    ) {
+        withTimeout(5000) {
+            val desktop = Desktop(null, pageSize = IntSize(100, 100))
+            val state = ReaderState(this, animatedPage(desktop, "gif"), prefs, entry, false) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, 160))
+                awaitWork()
+                state.shown(state.page(3))
+                awaitWork()
+                state.tapPage(1)
+                val poster = state.page(4).tiles.single().picture
+                state.tapPage(-1)
+                desktop.calls.clear()
+                state.recoverPlayback(poster)
+                awaitWork()
+                state.page(3)
+                assertTrue(desktop.calls.isEmpty())
+                state.tapPage(1)
+                desktop.holdNext = true
+                launch { state.recoverPlayback(poster) }
+                assertEquals(Call("page", 4, false), desktop.pending.await())
+                // A cancelled peek interrupts the transfer but leaves this poster visible.
+                state.beginGesture()
+                state.swipe(12f)
+                state.settle(false)
+                desktop.reply.complete("bad_page")
+                awaitWork()
+                assertEquals(2, desktop.calls.count { it == Call("page", 4, false) })
+                assertEquals("bad_page", state.problem?.code)
+                desktop.holdNext = false
+                state.retry()
+                awaitWork()
+                assertNotNull(state.page(4).tiles.single().picture.movie)
+            } finally {
+                state.close()
+            }
+        }
+    }
+
+    @Test fun restoringOneStripPlayerKeepsTheOtherRunningAndPreservesTheChapterButton() = runBlocking {
+        val desktop = Desktop(null, total = 4, strip = true, pageSize = IntSize(100, 100))
+        val next = Member("next", "next-path", readable = true)
+        val remote = object : ViewerRemote by animatedPage(desktop, "gif", 3..4) {
+            override suspend fun post(path: String, body: String): String {
+                if (path != "open") return desktop.post(path, body)
+                val id = JSONObject(body).getString("bookId")
+                return Json.encodeToString(Session(id, "v", 1, listOf(entry.member, next),
+                    4, id != next.bookId, List(4) { PageSize(100, 100, 1) }))
+            }
+        }
+        val state = ReaderState(this, remote, prefs, entry.copy(page = 2), false) {}
+        try {
+            state.resume()
+            state.resize(IntSize(100, 150))
+            awaitWork()
+            state.shown(checkNotNull(state.scene))
+            awaitWork()
+            state.scroll(150f)
+            awaitWork()
+            assertEquals(next, state.scene?.boundary?.book?.member)
+            val (running, poster) = checkNotNull(state.scene).tiles
+            assertNotNull(running.picture.movie)
+            assertNotNull(poster.picture.replay)
+            desktop.calls.clear()
+            state.recoverPlayback(poster.picture)
+            awaitWork()
+            val after = checkNotNull(state.scene).tiles
+            assertSame(running.picture, after.first().picture)
+            assertNotNull(after.last().picture.movie)
+            assertEquals(next, state.scene?.boundary?.book?.member)
+            assertEquals(listOf(Call("page", 4, false)), desktop.calls)
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun brokenStripPosterKeepsTheReadableTailAndDoesNotBlockReversal() = runBlocking {
+        for (reverse in listOf(false, true)) withTimeout(5000) {
+            val desktop = Desktop(null, strip = true, pageSize = IntSize(100, 100))
+            val state = ReaderState(this, animatedPage(desktop, "gif"), prefs, entry, false) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, 100))
+                awaitWork()
+                state.shown(state.page(3))
+                awaitWork()
+                state.scroll(60f)
+                awaitWork()
+                val poster = checkNotNull(state.scene).tiles.last().picture
+                desktop.holdNext = true
+                launch { state.recoverPlayback(poster) }
+                assertEquals(Call("page", 4, false), desktop.pending.await())
+                if (reverse) {
+                    desktop.holdNext = false
+                    state.scroll(-60f)
+                    while (state.scene?.offset != 0) yield()
+                } else state.scroll(10f)
+                desktop.reply.complete("bad_page")
+                awaitWork()
+                assertEquals(0, state.page(3).offset)
+                if (reverse) assertNull(state.scene?.blocked)
+                else {
+                    assertEquals(4, state.scene?.blocked?.page)
+                    state.scroll(10f)
+                    awaitWork()
+                    state.page(3)
+                    state.beginGesture()
+                    state.scroll(20f)
+                    awaitWork()
+                    assertEquals("bad_page", state.problem?.code)
+                }
+            } finally {
+                state.close()
+            }
+        }
+    }
+
     @Test fun remoteCanPassPendingPagesAndKeepsWidthNavigation() = runBlocking {
         withTimeout(5000) {
             val desktop = Desktop(null)
@@ -193,6 +363,30 @@ class ReaderCacheTest {
                 window.close()
                 dir.deleteRecursively()
             }
+        }
+    }
+
+    @Test fun phonePreparesNextBeforePreviousWhenOnlyOneNeighbourFits() = runBlocking {
+        val budget = minOf(48L shl 20, Runtime.getRuntime().maxMemory() / 6)
+        // Two recent pages and one neighbour fit, a fourth bitmap would displace the third.
+        val side = sqrt(budget * .30 / 4).toInt()
+        val desktop = Desktop(null, pageSize = IntSize(side, side))
+        val state = ReaderState(this, desktop, prefs, entry.copy(page = 1), false) {}
+        try {
+            state.resume()
+            state.resize(IntSize(side, side))
+            awaitWork()
+            val bytes = state.page(1).tiles.single().picture.first.allocationByteCount.toLong()
+            assertTrue(bytes * 3 <= budget && bytes * 4 > budget)
+            state.jump(3)
+            awaitWork()
+            state.shown(state.page(3))
+            awaitWork()
+            state.tapPage(1)
+            assertNull("预读上一页挤掉了下一页", state.placeholder)
+            assertEquals(4, state.scene?.pos?.page)
+        } finally {
+            state.close()
         }
     }
 

@@ -94,15 +94,13 @@ internal class Reader(
 
     // Keep this order local to one pass. A cancelled prefetch must not
     // leave stale priorities on the next page or keep an old book alive.
-    class TvPrefetch(scene: Scene) {
+    class PrefetchOrder(scene: Scene) {
         val visible = scene.tiles.map { it.slice.pos to it.slice.part }
         val neighbours = mutableListOf<Pair<Position, Int>>()
         val further = mutableListOf<Pair<Position, Int>>()
     }
 
-    fun tvPrefetch(scene: Scene) = if (tv) TvPrefetch(scene) else null
-
-    private fun store(key: Pair<Position, Int>, entry: Prepared, order: TvPrefetch? = null) {
+    private fun store(key: Pair<Position, Int>, entry: Prepared, order: PrefetchOrder? = null) {
         if (entry.data.bytes.size > budget) return
         prepared[key] = entry
         if (!tv) return trimPhone()
@@ -213,7 +211,7 @@ internal class Reader(
     }
 
     suspend fun prefetch(pos: Position, part: Int, width: Int = 0, distant: Boolean = false,
-        order: TvPrefetch? = null) {
+        order: PrefetchOrder? = null) {
         val key = pos to part
         if (width > 0) order?.neighbours?.add(key) else if (!distant) order?.further?.add(key)
         if (distant && key !in prepared && pageCache != null) {
@@ -240,17 +238,23 @@ internal class Reader(
                         id in order?.neighbours.orEmpty() -> item.data.bytes.size + item.bitmapBytes
                         else -> 0
                     }
-                } else bitmapBudget -
-                    prepared.values.sumOf { if (it !== entry && it.recent) it.bitmapBytes else 0 }
-                entry.picture = predecode(entry.data, width, available)
-                entry.width = if (tv && entry.picture == null) -1 else width
+                } else bitmapBudget - prepared.entries.sumOf { (id, item) ->
+                    // The previous page must not evict the next page we just prepared.
+                    if (id != key && (item.recent || id in order?.neighbours.orEmpty())) item.bitmapBytes else 0
+                }
+                entry.picture = predecode(entry.data, width, available, pos.size)
+                entry.width = if (entry.picture == null) -1 else width
                 store(key, entry, order)
             } catch (e: ViewerFailure) {
-                prepared.remove(key)
-                pageCache?.discard(pos, part)
+                discard(pos, part)
                 throw e
             }
         }
+    }
+
+    suspend fun discard(pos: Position, part: Int) {
+        prepared.remove(pos to part)
+        pageCache?.discard(pos, part)
     }
 
     suspend fun page(pos: Position, part: Int): ViewerBytes =
@@ -268,16 +272,13 @@ internal class Reader(
         val picture = try {
             decode(entry.data, slice)
         } catch (e: ViewerFailure) {
-            prepared.remove(key)
-            pageCache?.discard(slice.pos, slice.part)
+            discard(slice.pos, slice.part)
             // Retry corrupt cached bytes once, even if disk eviction failed.
             if (hit == null) throw e
             return picture(slice, null)
         }
-        if (picture.movie == null) {
-            entry.picture = picture
-            entry.width = slice.width
-        }
+        entry.picture = picture.forCache(entry.data)
+        entry.width = slice.width
         entry.lastRead = ++readOrder
         store(key, entry)
         return picture

@@ -105,9 +105,7 @@ internal class ReadingWindow(
             // Leave the short last image in place until an explicit turn.
             val blocked = requested
             if (blocked == null && offerNext) throw failure
-            val visible = Scene(page, view, scroll, tiles.take(firstTile), blocked = blocked)
-            if (scroll < gap) return visible
-            return load(page, scroll - gap, previous = visible).copy(blocked = blocked)
+            return alignTail(Scene(page, view, scroll, tiles.take(firstTile), blocked = blocked), gap)
         }
         while (y < view.height) {
             currentCoroutineContext().ensureActive()
@@ -173,6 +171,28 @@ internal class ReadingWindow(
         return load(page, top, previous = from, offerNext = !tv && delta > 0)
     }
 
+    private suspend fun alignTail(visible: Scene, gap: Int): Scene {
+        if (visible.offset < gap) return visible
+        return load(visible.pos, visible.offset - gap, previous = visible).copy(blocked = visible.blocked)
+    }
+
+    // Keep the strip's other players, exact offset and chapter boundary.
+    // A manual retry can happen after the other visible books have expired.
+    suspend fun reload(scene: Scene, tile: Tile): Scene {
+        if (scene.tiles.size > 1) authorize(scene)
+        val slice = tile.slice
+        requested = slice.pos
+        reader.discard(slice.pos, slice.part)
+        val replacement = try {
+            tile.copy(picture = reader.picture(slice))
+        } catch (failure: ViewerFailure) {
+            if (failure.code != "bad_page" || !scene.strip || scene.tiles.first() === tile) throw failure
+            val tail = scene.copy(tiles = scene.tiles.takeWhile { it !== tile }, boundary = null, blocked = slice.pos)
+            return alignTail(tail, scene.view.height - slice.top)
+        }
+        return scene.copy(tiles = scene.tiles.map { if (it === tile) replacement else it })
+    }
+
     suspend fun authorize(scene: Scene) {
         if (reader.ready(scene)) return
         // The tiles in this scene have already passed individual page/part
@@ -186,7 +206,7 @@ internal class ReadingWindow(
 
     suspend fun prepare(scene: Scene, ahead: Int = 3) {
         if (ahead <= 0 || scene.blocked != null) return
-        val order = reader.tvPrefetch(scene)
+        val order = Reader.PrefetchOrder(scene)
         // Page and part numbers define the order, even after a backward jump.
         // Only the immediate successor can open another chapter.
         suspend fun neighbour(edge: Slice, step: Int, distance: Int = 1): Slice? {

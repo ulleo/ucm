@@ -17,6 +17,7 @@ import com.ulleo.ucm.viewer.shelf.ReadingProgress
 import com.ulleo.ucm.viewer.shelf.ReadingStart
 import com.ulleo.ucm.viewer.shelf.registration
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -46,6 +47,7 @@ internal class ReaderState(
     private var bounds = IntSize.Zero
     private var targetSize = IntSize.Zero
     private var work: Job? = null
+    private var restoring: Slice? = null
     private var ahead: Job? = null
     private var message: Job? = null
     private var retryAction: (suspend () -> Unit)? = null
@@ -228,7 +230,7 @@ internal class ReaderState(
 
     private fun submit(
         start: CoroutineStart = CoroutineStart.DEFAULT, cancelPrefetch: Boolean = true,
-        action: (suspend () -> Unit)? = null,
+        playback: Slice? = null, action: (suspend () -> Unit)? = null,
     ) {
         if (turning) {
             clearTurns()
@@ -240,6 +242,7 @@ internal class ReaderState(
         loading = false
         failure = if (placeholder == null) failure?.copy(retrying = true) else null
         window.beginRequest()
+        restoring = playback
         retryAction = action
         work = scope.launch(start = start) {
             // A cancelled loading indicator must not keep work active and
@@ -264,6 +267,7 @@ internal class ReaderState(
             } finally {
                 timer.cancel()
                 if (isActive) {
+                    restoring = null
                     loading = false
                     if (problem != null || preview != null) retainWindow()
                     // A resize or volume step can finish after finger-up.
@@ -646,6 +650,36 @@ internal class ReaderState(
         scope.launch(start = CoroutineStart.UNDISPATCHED) { window.close() }
     }
 
+    // A cached poster can be drawn before the player is ready. If opening
+    // that player fails, retry via the normal foreground decode and error UI.
+    suspend fun recoverPlayback(picture: Picture) {
+        // Do not take over a swipe or a newer foreground request.
+        while (true) {
+            val request = work?.takeIf { it.isActive }
+            if (request != null) {
+                request.join()
+                continue
+            }
+            if (drag != 0f || preview != null) {
+                snapshotFlow { drag == 0f && preview == null }.first { it }
+                continue
+            }
+            val current = scene ?: return
+            val tile = current.tiles.firstOrNull { it.picture === picture } ?: return
+            if (!foreground || onErrorPage || !tileVisible(current, tile.slice)) return
+            submit(playback = tile.slice) {
+                val restored = window.reload(current, tile)
+                if (restored.blocked != null && restored.blocked != current.blocked) stopAtTail()
+                display(restored)
+            }
+            // A cancelled peek can leave the same poster on screen. Only an
+            // interrupted transfer needs another attempt, never a failed one.
+            val retry = work ?: return
+            retry.join()
+            if (!retry.isCancelled) return
+        }
+    }
+
     fun retry() {
         val error = problem ?: return
         val current = scene
@@ -941,11 +975,21 @@ internal class ReaderState(
         return true
     }
 
+    // Don't let the remainder of the same gesture pass a newly broken page.
+    // Still allow the finger to travel back up the strip.
+    private fun stopAtTail() {
+        blockedGesture = gesture
+        pendingScroll = pendingScroll.coerceAtMost(0f)
+    }
+
     fun scroll(delta: Float) {
         val frame = scene ?: return
         if (!foreground || !frame.strip || problem != null || blockedGesture == gesture && delta > 0) return
         if (scrollPlaceholders(frame, delta)) return
         pendingScroll += delta
+        // A poster scrolled fully out of sight no longer owns the foreground
+        // request. Continue the gesture without waiting for that page.
+        if (restoring?.let { !tileVisible(frame, it) } == true) work?.cancel()
         if (abs(pendingScroll) < 1f || work?.isActive == true) return
         if (authorizedGesture == gesture && shiftVisible()) return
         // A new gesture still needs authorization, but it need not interrupt
@@ -986,10 +1030,8 @@ internal class ReaderState(
                     continue
                 }
                 if (!moved.strip) pendingScroll = 0f
-                else if (moved.blocked != null && move > 0) {
-                    blockedGesture = id
-                    pendingScroll = 0f
-                } else pendingScroll -= move
+                else if (moved.blocked != null && move > 0) stopAtTail()
+                else pendingScroll -= move
                 if (tv && moved.progress == current.progress && moved.blocked == current.blocked) {
                     if (move > 0 && moved.boundary != null) display(window.load(moved.boundary))
                     else edge(forward)
