@@ -1,9 +1,13 @@
 package com.ulleo.ucm.viewer
 
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import okhttp3.Call
@@ -35,6 +39,7 @@ data class Session(
 )
 
 internal val protocol = Json { ignoreUnknownKeys = true }
+internal const val identityHint = "无法确认电脑身份，请核对地址和转发目标。电脑身份已变更时，局域网选「重新配对」，外网选「通过内网穿透重新配对」。"
 
 private fun offer() = JSONObject()
     .put("connectionMin", 1).put("connectionMax", 1)
@@ -46,7 +51,7 @@ private fun offline(error: IOException): ViewerFailure {
     val rejected = generateSequence<Throwable>(error) { it.cause }.any {
         it is CertificateException || it is SSLPeerUnverifiedException
     }
-    return if (rejected) ViewerFailure("identity", "无法确认电脑身份，请核对原地址和转发目标。如需重新配对，请在原网络手填电脑地址并点「连接」。")
+    return if (rejected) ViewerFailure("identity", identityHint)
         else ViewerFailure("offline", "无法连接电脑，请检查网络和 UCM 远程阅读服务")
 }
 
@@ -131,6 +136,40 @@ class Connection internal constructor(val computer: Computer) {
 
     suspend fun logout(token: String) = request("logout", "{}", token) { Unit }
 
+    internal suspend fun finishPairing(
+        password: String, deviceName: String, previous: SavedComputer?, commit: suspend (Login) -> Unit,
+    ) {
+        val known = previous?.matches(computer) == true
+        val same = (previous as? Login)?.takeIf { known }
+        val token = login(password, deviceName)
+        try {
+            val next = computer.newLogin(token, session(token))
+            // 同机重置时保留另一条线路。切换时仍须按新身份和当前内网 IP 验证。
+            val backup = previous?.takeIf { known || it.primaryAddress.host == next.primaryAddress.host }?.backupAddress
+            val replacement = next.copy(
+                cacheSlot = same?.cacheSlot ?: next.cacheSlot,
+                backupAddress = next.backupAddress ?: backup?.takeUnless { it == next.primaryAddress },
+            )
+            // 写入一旦开始就等它完成，避免取消时误撤销已保存的新授权。
+            withContext(NonCancellable) { commit(replacement) }
+        } catch (e: Exception) {
+            // 用户在会话核验时返回，仍尝试释放已签发、未保存的新授权。
+            if (token != same?.token) withContext(NonCancellable) { discardGrant(token) }
+            currentCoroutineContext().ensureActive()
+            throw e
+        }
+        // 仅在新登录保存后，向同一身份的电脑注销本机的旧授权。
+        if (same != null && same.token != token) discardGrant(same.token)
+    }
+
+    private suspend fun discardGrant(token: String) {
+        try {
+            logout(token)
+        } catch (_: ViewerFailure) {
+            // 已撤权或离线时不改变本机的登录结果。
+        }
+    }
+
     fun cancel() = client.dispatcher.cancelAll()
 
     fun remote(
@@ -157,7 +196,7 @@ class Connection internal constructor(val computer: Computer) {
                 confirmed = true
             } catch (e: ViewerFailure) {
                 // Only browsing can retry an offline startup. Covers and page loads cannot resume access.
-                if (e.code != "offline" || path !in setOf("catalog", "detail")) throw e
+                if (e.code != "offline" || path !in setOf("catalog", "detail", "tags")) throw e
                 if (!retry) {
                     offline = true
                     throw e
@@ -190,15 +229,19 @@ class Connection internal constructor(val computer: Computer) {
         }
 
         override suspend fun post(path: String, body: String): String {
-            require(path in setOf("catalog", "detail", "open", "check", "close"))
+            require(path in setOf("catalog", "detail", "tags", "open", "check", "close"))
             return read(path, body) { it.body!!.readBounded(16L shl 20).decodeToString() }
         }
 
         override suspend fun fetch(path: String, body: String): ViewerBytes {
-            require(path == "cover" || path == "page")
+            require(path == "cover" || path == "tag-icon" || path == "page")
             return read(path, body) {
                 ViewerBytes(
-                    bytes = it.body!!.readBounded(if (path == "cover") 4L shl 20 else 64L shl 20),
+                    bytes = it.body!!.readBounded(when (path) {
+                        "tag-icon" -> 256L shl 10
+                        "cover" -> 4L shl 20
+                        else -> 64L shl 20
+                    }),
                     version = it.header("X-Version").orEmpty(),
                     imageId = it.header("X-Image-Id").orEmpty(),
                     operation = it.header("X-Operation").orEmpty(),

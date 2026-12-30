@@ -1,38 +1,78 @@
 package com.ulleo.ucm.viewer.shelf
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.List
-import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.edit
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.ulleo.ucm.viewer.CacheSize
 import com.ulleo.ucm.viewer.ViewerFailure
 import com.ulleo.ucm.viewer.ViewerRemote
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
+// Opening a tag from a detail is a new level. Changing the search from the
+// results page replaces just that level and keeps the original return path.
+private class ShelfPage(val state: Browse, val previous: ShelfPage? = null) {
+    var completedRefresh by mutableIntStateOf(-1)
+    var grid by mutableStateOf(LazyGridState())
+    var barVisible by mutableStateOf(true)
+    var position = DetailPosition()
+    var message by mutableStateOf("")
+    var offline by mutableStateOf(false)
+}
+
+// Observe actual grid drags without consuming any of the scroll or fling.
+private class PhoneBar(private val page: ShelfPage, private val threshold: Float) : NestedScrollConnection {
+    private var distance = 0f
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput) return Offset.Zero
+        val dy = consumed.y + available.y.coerceAtLeast(0f)
+        distance = if (page.barVisible) (distance + dy).coerceAtMost(0f) else (distance + dy).coerceAtLeast(0f)
+        if (kotlin.math.abs(distance) >= threshold) {
+            page.barVisible = distance > 0
+            distance = 0f
+        }
+        return Offset.Zero
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updateNotice: String?) {
+fun ShelfScreen(
+    remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updateNotice: String?,
+    budget: Long = CacheSize.Default.bytes(tv), prefetchAhead: Int = 3,
+    toggleNightMode: () -> Unit = {},
+) {
     val context = LocalContext.current
     val device = remember { context.getSharedPreferences("shelf", 0) }
     val reading by produceState<History?>(null, remote) {
@@ -44,104 +84,162 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updat
         }
     }
     val history = reading ?: return
-    val shelf = remember(remote, history, tv) { Shelf(remote, history, (if (tv) 128L else 256L) shl 20) }
-    val state = remember(history) { Browse(history) }
+    val shelf = remember(remote, history) { Shelf(remote, history, budget) }
+    LaunchedEffect(shelf, budget) {
+        withContext(Dispatchers.IO) { shelf.cache.resize(budget) }
+    }
+    val favorites = rememberTagFavorites(remote, device)
+    val root = remember(history) { ShelfPage(Browse(history)) }
+    var currentPage by remember(root) { mutableStateOf(root) }
+    val page = currentPage
+    val state = page.state
     var layout by remember { mutableIntStateOf(device.getInt("layout", 3)) }
-    var reset by remember { mutableIntStateOf(0) }
-    var message by remember(state.refresh) { mutableStateOf("") }
-    var loading by remember(state.refresh) { mutableStateOf(true) }
-    var offline by remember { mutableStateOf(false) }
-    val grid = key(reset) { rememberLazyGridState() }
-    val counts = if (loading) null else remember(shelf, state.refresh) { PageCounts(shelf, message.isNotEmpty()) }
+    val message = page.message
+    val offline = page.offline
+    val request = state.refresh
+    val loading = state.detail == null && page.completedRefresh != request
+    val counts = if (loading) null else remember(shelf, state, request) { PageCounts(shelf, message.isNotEmpty()) }
 
-    LifecycleResumeEffect(state) {
-        state.resume()
+    // Changing filters is navigation, not a return from the background.
+    // Keep completed requests with their page so coming back can reuse it.
+    LifecycleResumeEffect(root) {
+        currentPage.state.resume()
         onPauseOrDispose {}
     }
-    LaunchedEffect(state.refresh) {
-        if (state.refresh == 0) return@LaunchedEffect
+    LaunchedEffect(state, request) {
+        if (request == 0 || request == page.completedRefresh) return@LaunchedEffect
+        if (state.detail != null && (state.search != null || !state.catalog?.version.isNullOrEmpty())) {
+            page.completedRefresh = request
+            return@LaunchedEffect
+        }
+        page.message = ""
         try {
+            // A short preview would clamp a saved grid position to its last row.
+            val preview: (Catalog) -> Unit = { if (page.grid.firstVisibleItemIndex == 0) state.show(it) }
             val current = state.catalog?.takeIf { it.version.isNotEmpty() }
-                ?: shelf.cachedCatalog(state::show)?.also(state::show)
-            state.show(shelf.refresh(current, state::show))
-            offline = false
+                ?: shelf.cachedCatalog(state.search, preview)?.also(state::show)
+            val fresh = shelf.refresh(current, state.search, preview)
+            state.show(fresh)
+            if (state.search == null) {
+                val key = "favorites-" + remote.shelfId()
+                val old = device.getStringSet(key, null).orEmpty()
+                val left = favorites.importGroups(fresh.groups, old)
+                if (old != left) device.edit { putStringSet(key, left) }
+                favorites.refresh(fresh.groups.mapNotNull { it.tag })
+            }
+            page.offline = false
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            offline = e is ViewerFailure && e.code == "offline"
-            message = (e as? ViewerFailure)?.message ?: "暂时无法取得书目"
+            page.offline = e is ViewerFailure && e.code == "offline"
+            page.message = (e as? ViewerFailure)?.message ?: "暂时无法取得书目"
         } finally {
-            if (isActive) loading = false
+            if (isActive) page.completedRefresh = request
         }
     }
 
     fun select(group: Group) {
-        state.select(group)
-        reset++
+        if (root.state.detail != null) root.state.back()
+        root.position = DetailPosition()
+        root.grid = LazyGridState()
+        root.barVisible = true
+        root.state.select(group)
+        if (page !== root && root.state.catalog?.version.isNullOrEmpty()) root.state.resume()
+        currentPage = root
     }
 
-    BackHandler(state.detail != null || state.category != Updates) {
-        if (state.detail != null) state.back() else select(Updates)
+    fun search(query: ShelfSearch) {
+        val previous = if (state.detail == null) page.previous ?: page else page
+        state.leaveForSearch()
+        currentPage = ShelfPage(Browse(history, query).apply { resume() }, previous)
     }
+
+    fun findTag(tag: ShelfTag) = search(ShelfSearch(tag))
+
+    fun back() {
+        when {
+            state.detail != null -> {
+                state.back()
+                page.position = DetailPosition()
+            }
+            page.previous != null -> currentPage = page.previous
+            else -> select(Updates)
+        }
+    }
+    BackHandler(state.detail != null || page.previous != null || state.category != Updates, ::back)
 
     val backdrop = if (tv) Modifier.background(Brush.linearGradient(
         listOf(Color(0xFF142B34), colors.background, Color(0xFF0B1117)))) else Modifier.background(colors.background)
-    CompositionLocalProvider(LocalContentColor provides colors.onBackground) {
+    CompositionLocalProvider(LocalContentColor provides colors.onBackground, LocalIconShelf provides shelf) {
+        FavoriteDialogs(favorites, tv)
         BoxWithConstraints(Modifier.fillMaxSize().then(backdrop)) {
             val wide = tv && maxWidth >= 670.dp
+            val showTitle = tv && maxWidth >= 500.dp
+            val narrowTag = !state.search?.tags.isNullOrEmpty() && maxWidth < 360.dp
             val detail = state.detail
             if (detail != null) {
                 key(detail.cardId) {
-                    Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-                        BookDetail(remote, shelf, detail, tv, wide, offline, state::back)
+                    // The phone detail draws its chapter scrim behind the status bar.
+                    val insets = if (tv) Modifier.systemBarsPadding() else Modifier
+                    Box(Modifier.fillMaxSize().then(insets).imePadding()) {
+                        BookDetail(remote, shelf, detail, tv, wide, offline, prefetchAhead, ::findTag, page.position, ::back,
+                            favorites::refresh)
                     }
                 }
-            } else CategoryDrawer(state, tv, remote, device, !tv && !updateNotice.isNullOrBlank(),
-                ::select, onSettings) { openMenu ->
+            } else ShelfDrawers(root.state, tv, !tv && !updateNotice.isNullOrBlank(),
+                ::select, onSettings, favorites, state.tag, ::findTag, toggleNightMode) { openMenu, openTags ->
                 val columns = if (tv) (if (wide) 6 else 3) else layout
-                val pull = rememberPullToRefreshState()
+                val grid = page.grid
+                val pull = key(grid) { rememberPullToRefreshState() }
                 val refresh = if (tv) Modifier else Modifier
                     .pullToRefresh(isRefreshing = loading, state = pull, onRefresh = state::resume)
-                Column(Modifier.fillMaxSize().systemBarsPadding().then(refresh).padding(horizontal = if (wide) 32.dp else 10.dp)
+                Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = if (wide) 32.dp else 10.dp)
                     .onPreviewKeyEvent {
                         if (it.key != Key.Menu) false else {
                             if (it.type == KeyEventType.KeyDown) openMenu()
                             true
                         }
                     }) {
-                    Row(if (tv) Modifier.height(if (wide) 68.dp else 60.dp) else Modifier.heightIn(min = 54.dp),
-                        verticalAlignment = Alignment.CenterVertically) {
-                        Tool(Symbol.Menu, tv, action = openMenu)
-                        Text(state.category.name, Modifier.weight(1f).padding(start = 5.dp), fontWeight = FontWeight.Bold,
-                            fontSize = if (tv) 21.sp else 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (!tv && state.category.kind.isNotEmpty()) {
-                            IconButton(onClick = { select(Updates) }) {
-                                Icon(Icons.Filled.Clear, "清除筛选", Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+                    val threshold = with(LocalDensity.current) { 8.dp.toPx() }
+                    val bar = remember(grid, threshold) { PhoneBar(page, threshold) }
+                    // Hiding the bar may make the last row fit. Only a reverse
+                    // drag should reveal it again, not the grid's new bounds.
+                    AnimatedVisibility(tv || page.barVisible || !loading && state.cards.isEmpty(),
+                        enter = expandVertically(tween(160), expandFrom = Alignment.Top),
+                        exit = shrinkVertically(tween(140), shrinkTowards = Alignment.Top)) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = if (wide) 68.dp else 60.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            if (tv) Tool(Symbol.Menu, true, action = openMenu)
+                            if (showTitle) {
+                                Text(if (state.search != null) "搜索结果" else state.category.label,
+                                    Modifier.weight(1f).padding(start = 5.dp), fontWeight = FontWeight.Bold,
+                                    fontSize = 21.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                        }
-                        val pulling by remember(pull) { derivedStateOf { pull.distanceFraction > 0f } }
-                        if (loading || !tv && pulling) {
-                            Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                                if (loading) CircularProgressIndicator(Modifier.size(if (tv) 24.dp else 20.dp), strokeWidth = 2.dp)
-                                else CircularProgressIndicator(progress = { pull.distanceFraction.coerceAtMost(1f) },
-                                    modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Box(Modifier.weight(2f).padding(horizontal = if (tv) 12.dp else 4.dp)) {
+                                TagSearchBar(shelf, state, favorites, tv, ::search, ::back, openMenu, !showTitle)
                             }
-                        } else Tool(Symbol.Refresh, tv, request = tv && state.cards.isEmpty(), action = state::resume)
-                        if (!tv) {
-                            val symbol = when (layout) {
-                                3 -> Symbol.Three
-                                2 -> Symbol.Two
-                                else -> Symbol.List
-                            }
-                            Tool(symbol, tv) {
-                                layout = if (layout == 1) 3 else layout - 1
-                                device.edit { putInt("layout", layout) }
+                            if (tv) {
+                                Tool(Symbol.Refresh, true, request = !loading && state.cards.isEmpty(),
+                                    loading = loading, action = state::resume)
+                                Box(Modifier.size(48.dp).press(true, action = openTags), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Filled.Star, "打开收藏标签", tint = colors.primary)
+                                }
+                            } else if (!narrowTag) {
+                                val symbol = when (layout) {
+                                    3 -> Symbol.Three
+                                    2 -> Symbol.Two
+                                    else -> Symbol.List
+                                }
+                                Tool(symbol, tv) {
+                                    layout = if (layout == 1) 3 else layout - 1
+                                    device.edit { putInt("layout", layout) }
+                                }
                             }
                         }
                     }
                     val incomplete = state.catalog?.version.isNullOrEmpty()
                     val note = when {
-                        message.isNotEmpty() -> "$message · 请刷新重试"
+                        message.isNotEmpty() -> if (tv) "$message · 请刷新重试" else "$message · 请在顶部下拉刷新"
                         loading && incomplete -> "正在整理书目…"
                         remote.library.readOnly -> "工作库只读，暂时只能浏览资料"
                         remote.library.targetId.isBlank() -> "请在电脑上确认目标书库"
@@ -157,33 +255,41 @@ fun ShelfScreen(remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updat
                             color = colors.primary, fontSize = 13.sp, lineHeight = 19.sp,
                             maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
-                    if (state.cards.isEmpty()) {
-                        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(24.dp),
-                            verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                            val empty = when {
-                                incomplete -> if (message.isEmpty()) "" else "暂时无法取得完整书目"
-                                state.category == Recent -> "本机还没有阅读记录"
-                                state.category == Updates -> "书库暂无漫画"
-                                else -> "这个分组还没有漫画"
+                    Box(Modifier.weight(1f).fillMaxWidth().then(refresh)) {
+                        if (state.cards.isEmpty()) {
+                            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+                                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                                val empty = when {
+                                    incomplete -> if (message.isEmpty()) "" else "暂时无法取得完整书目"
+                                    state.tag != null -> "没有带此标签的漫画"
+                                    state.search != null -> "没有匹配的作品"
+                                    state.category == Recent -> "本机还没有阅读记录"
+                                    state.category == Updates -> "书库暂无漫画"
+                                    else -> "这个分组还没有漫画"
+                                }
+                                if (!tv && empty.isNotEmpty()) {
+                                    Icon(Icons.AutoMirrored.Filled.List, null, Modifier.size(52.dp)
+                                        .background(colors.primaryContainer, CircleShape).padding(13.dp), tint = colors.primary)
+                                    Spacer(Modifier.height(12.dp))
+                                }
+                                Text(empty, fontSize = if (tv) 18.sp else 16.sp, fontWeight = FontWeight.Bold)
+                                if (tv) TextButton(onClick = openMenu) { Text("打开分类") }
+                                else if (empty.isNotEmpty()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    FilledTonalButton(onClick = openMenu) { Text("打开分类") }
+                                }
                             }
-                            if (!tv && empty.isNotEmpty()) {
-                                Icon(Icons.AutoMirrored.Filled.List, null, Modifier.size(52.dp)
-                                    .background(colors.primaryContainer, CircleShape).padding(13.dp), tint = colors.primary)
-                                Spacer(Modifier.height(12.dp))
-                            }
-                            Text(empty, fontSize = if (tv) 18.sp else 16.sp, fontWeight = FontWeight.Bold)
-                            if (tv) TextButton(onClick = openMenu) { Text("打开分类") }
-                            else if (empty.isNotEmpty()) {
-                                Spacer(Modifier.height(8.dp))
-                                FilledTonalButton(onClick = openMenu) { Text("打开分类") }
+                        } else {
+                            key(page.grid) {
+                                val scroll = if (tv) Modifier else Modifier.nestedScroll(bar)
+                                Wall(shelf, state, columns, tv, grid, offline, counts, Modifier.fillMaxSize().then(scroll), openMenu, openTags)
                             }
                         }
-                    } else {
-                        key(reset) {
-                            Wall(shelf, state, columns, tv, grid, offline, counts, Modifier.weight(1f), openMenu)
-                        }
+                        if (!tv) PullToRefreshDefaults.Indicator(
+                            state = pull, isRefreshing = loading, modifier = Modifier.align(Alignment.TopCenter),
+                        )
                     }
-                    if (wide) Hint("←  分类         确认  查看详情         返回  上一级", Modifier.padding(10.dp))
+                    if (wide) Hint("←  分类         →  收藏标签         确认  查看详情         返回  上一级", Modifier.padding(10.dp))
                 }
             }
         }
@@ -204,7 +310,7 @@ private fun ShelfNotice(text: String) {
 @Composable
 private fun Wall(
     shelf: Shelf, state: Browse, columns: Int, tv: Boolean, grid: LazyGridState, offline: Boolean,
-    counts: PageCounts?, modifier: Modifier, openMenu: () -> Unit,
+    counts: PageCounts?, modifier: Modifier, openMenu: () -> Unit, openTags: () -> Unit,
 ) {
     var restore by remember { mutableStateOf(tv) }
     val groups = remember(state.catalog) { state.catalog?.groups?.associate { it.groupId to it.name }.orEmpty() }
@@ -220,12 +326,20 @@ private fun Wall(
                 else -> ""
             }
             val keys = if (!tv) Modifier else Modifier.onPreviewKeyEvent {
-                if (it.type == KeyEventType.KeyDown && it.key == Key.DirectionLeft && index % columns == 0) {
-                    openMenu()
-                    true
-                } else false
+                when {
+                    it.type != KeyEventType.KeyDown -> false
+                    it.key == Key.DirectionLeft && index % columns == 0 -> { openMenu(); true }
+                    it.key == Key.DirectionRight && (index % columns == columns - 1 || index == state.cards.lastIndex) -> {
+                        openTags()
+                        true
+                    }
+                    else -> false
+                }
             }
-            val open = keys.press(tv, restore && state.focus == book.cardId, onFocus = { restore = false }) { state.open(book) }
+            val open = keys.press(tv, restore && state.focus == book.cardId, onFocus = {
+                restore = false
+                state.focus(book)
+            }) { state.open(book) }
             val title: @Composable () -> Unit = {
                 Text(book.title, if (tv) Modifier.padding(horizontal = 7.dp, vertical = 4.dp) else Modifier,
                     maxLines = if (columns == 1) 2 else 1, overflow = TextOverflow.Ellipsis,

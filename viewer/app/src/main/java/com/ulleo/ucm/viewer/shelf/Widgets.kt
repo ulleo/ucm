@@ -4,6 +4,7 @@ import android.graphics.BitmapFactory
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -64,12 +65,16 @@ internal enum class Symbol(val label: String) {
 }
 
 @Composable
-internal fun Tool(icon: Symbol, tv: Boolean, request: Boolean = false, action: () -> Unit) {
+internal fun Tool(icon: Symbol, tv: Boolean, request: Boolean = false, loading: Boolean = false, action: () -> Unit) {
     val layout = icon == Symbol.Three || icon == Symbol.Two || icon == Symbol.List
     val color = if (tv || layout) colors.primary else colors.onSurface
     Box(Modifier.size(48.dp).padding(if (tv) 3.dp else 0.dp).semantics { contentDescription = icon.label }
-        .press(tv, request, action = action),
+        .press(tv, request) { if (!loading) action() },
         contentAlignment = Alignment.Center) {
+        if (loading) {
+            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+            return@Box
+        }
         if (layout) Spacer(Modifier.size(36.dp).background(colors.primaryContainer, corners))
         Canvas(Modifier.size(if (tv) 24.dp else 22.dp)) {
             val u = size.width / 24f
@@ -117,6 +122,11 @@ internal fun Cover(
     shelf: Shelf, id: String, title: String, offline: Boolean, tv: Boolean, modifier: Modifier,
     badge: String = "", overlay: String = "", revision: Int = 0,
 ) {
+    CoverArt(rememberCover(shelf, id, offline, revision), title, tv, modifier, badge, overlay)
+}
+
+@Composable
+internal fun rememberCover(shelf: Shelf, id: String, offline: Boolean, revision: Int = 0): ImageBitmap? {
     val image by key(shelf, id) {
         produceState<ImageBitmap?>(null, offline, revision) {
             if (id.isBlank()) return@produceState
@@ -136,9 +146,15 @@ internal fun Cover(
             }
         }
     }
+    return image
+}
+
+@Composable
+internal fun CoverArt(
+    art: ImageBitmap?, title: String, tv: Boolean, modifier: Modifier, badge: String = "", overlay: String = "",
+) {
     Box(modifier.aspectRatio(.69f).clip(corners),
         contentAlignment = Alignment.Center) {
-        val art = image
         if (art != null) Image(art, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         else {
             Spacer(Modifier.matchParentSize().background(
@@ -166,4 +182,25 @@ internal fun Cover(
 @Composable
 internal fun Hint(text: String, modifier: Modifier = Modifier) {
     Text(text, modifier, color = colors.onSurfaceVariant, fontSize = 13.sp, lineHeight = 19.sp)
+}
+
+internal val LocalIconShelf = staticCompositionLocalOf<Shelf?> { null }
+
+@Composable
+internal fun TagIcon(tag: ShelfTag) {
+    if (tag.icon.isBlank()) return
+    val shelf = LocalIconShelf.current ?: return
+    val icon by key(shelf, tag.icon) {
+        produceState<ImageBitmap?>(null) {
+            try {
+                value = shelf.tagIcon(tag, ::thumbnail)
+            } catch (_: java.io.IOException) {
+                // The translated label remains usable even when an icon is missing.
+            }
+        }
+    }
+    icon?.let {
+        Image(it, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(4.dp))
+    }
 }

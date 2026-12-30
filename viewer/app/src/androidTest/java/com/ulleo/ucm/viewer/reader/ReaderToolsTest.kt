@@ -140,39 +140,44 @@ class ReaderToolsTest {
         }
     }
 
-    @Test fun holdingVolumeRepeatsWithoutAndroidKeyRepeatsAndStopsOnRelease() = inReader { activity ->
-        fun key(code: Int, action: Int) {
-            test.runOnMainSync { assertTrue(activity.window.superDispatchKeyEvent(KeyEvent(action, code))) }
+    private fun slowSecondPage(ready: CompletableDeferred<Unit>) = object : ViewerRemote by desktop {
+        override suspend fun fetch(path: String, body: String): ViewerBytes {
+            if (JSONObject(body).getInt("page") == 2) ready.await()
+            return desktop.fetch(path, body)
         }
-        key(KeyEvent.KEYCODE_MENU, KeyEvent.ACTION_DOWN)
-        key(KeyEvent.KEYCODE_MENU, KeyEvent.ACTION_UP)
-        click("阅读设置")
-        click("音量键翻页")
-        key(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN)
-        await("2 / 3")
-        await("3 / 3")
-        key(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_UP)
-        assertNotNull(find("音量键翻页"))
-        test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
-        key(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_DOWN)
-        await("2 / 3")
-        key(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_UP)
-        SystemClock.sleep(android.view.ViewConfiguration.getLongPressTimeout() + 400L)
-        assertNotNull(find("2 / 3"))
-        key(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_DOWN)
-        await("1 / 3")
-        key(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_UP)
     }
 
-    @Test fun aSlowVolumeTurnKeepsTheRingBesideTheToolbarPageNumber() {
+    @Test fun holdingVolumeRepeatsWithoutAndroidKeyRepeatsAndStopsOnRelease() {
         val ready = CompletableDeferred<Unit>()
-        val remote = object : ViewerRemote by desktop {
-            override suspend fun fetch(path: String, body: String): ViewerBytes {
-                if (JSONObject(body).getInt("page") == 2) ready.await()
-                return desktop.fetch(path, body)
+        inReader(slowSecondPage(ready)) { activity ->
+            fun key(code: Int, action: Int) {
+                test.runOnMainSync { assertTrue(activity.window.superDispatchKeyEvent(KeyEvent(action, code))) }
             }
+            key(KeyEvent.KEYCODE_MENU, KeyEvent.ACTION_DOWN)
+            key(KeyEvent.KEYCODE_MENU, KeyEvent.ACTION_UP)
+            click("阅读设置")
+            click("音量键翻页")
+            key(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN)
+            await("2 / 3")
+            await("3 / 3")
+            key(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_UP)
+            ready.complete(Unit)
+            assertNotNull(find("音量键翻页"))
+            test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+            key(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_DOWN)
+            await("2 / 3")
+            key(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_UP)
+            SystemClock.sleep(android.view.ViewConfiguration.getLongPressTimeout() + 400L)
+            assertNotNull(find("2 / 3"))
+            key(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_DOWN)
+            await("1 / 3")
+            key(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_UP)
         }
-        inReader(remote) { activity ->
+    }
+
+    @Test fun volumeTurnsShowThePlaceholderAndCanPassItWithToolsOpen() {
+        val ready = CompletableDeferred<Unit>()
+        inReader(slowSecondPage(ready)) { activity ->
             fun key(code: Int) {
                 for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
                     test.runOnMainSync { assertTrue(activity.window.superDispatchKeyEvent(KeyEvent(action, code))) }
@@ -183,10 +188,13 @@ class ReaderToolsTest {
             click("音量键翻页")
             key(KeyEvent.KEYCODE_VOLUME_DOWN)
             val ring = Rect().also { await("正在读取").getBoundsInScreen(it) }
-            val page = Rect().also { await("1 / 3").getBoundsInScreen(it) }
+            val page = Rect().also { await("2 / 3").getBoundsInScreen(it) }
             assertTrue(ring.right <= page.left && ring.centerY() in page.top..page.bottom)
+            key(KeyEvent.KEYCODE_VOLUME_DOWN)
+            await("3 / 3")
             ready.complete(Unit)
-            await("2 / 3")
+            ui.waitForIdle(200, 3000)
+            assertNotNull(find("3 / 3"))
             assertNull(find("正在读取"))
             assertNotNull(find("音量键翻页"))
         }

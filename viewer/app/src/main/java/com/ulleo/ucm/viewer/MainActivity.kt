@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -16,6 +17,7 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
@@ -25,12 +27,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -41,26 +45,32 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        if (canReachLan()) model.start()
         val systemTV = intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER) ||
             intent.component?.className?.endsWith(".TV") == true ||
             resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK == Configuration.UI_MODE_TYPE_TELEVISION ||
             packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+        fun useTV() = when (model.mode) {
+            Mode.Auto -> systemTV
+            Mode.TV -> true
+            Mode.Phone -> false
+        }
+        // AndroidX also reapplies this style on configuration changes. The app
+        // palette can differ from the system theme, e.g. after a rotation.
+        val transparent = android.graphics.Color.TRANSPARENT
+        val style = SystemBarStyle.auto(transparent, transparent) { useTV() || model.nightMode }
+        enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+        if (canReachLan()) model.start()
         setContent {
-            val tv = when (model.mode) {
-                Mode.Auto -> systemTV
-                Mode.TV -> true
-                Mode.Phone -> false
-            }
-            LaunchedEffect(tv) {
+            val tv = useTV()
+            val nightMode = !tv && model.nightMode
+            LaunchedEffect(tv, nightMode) {
                 val bars = WindowCompat.getInsetsController(window, window.decorView)
-                bars.isAppearanceLightStatusBars = !tv
-                bars.isAppearanceLightNavigationBars = !tv
+                bars.isAppearanceLightStatusBars = !tv && !nightMode
+                bars.isAppearanceLightNavigationBars = !tv && !nightMode
                 if (tv) bars.hide(WindowInsetsCompat.Type.systemBars())
                 else bars.show(WindowInsetsCompat.Type.systemBars())
             }
-            ViewerTheme(tv) {
+            ViewerTheme(tv, nightMode) {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                     Viewer(model, tv)
                 }
@@ -88,6 +98,22 @@ private val mobile = lightColorScheme(
     outline = Color(0xFF718683), outlineVariant = Color(0xFFD8E3E0),
 )
 
+private val mobileNight = darkColorScheme(
+    primary = Color(0xFF88CBBD), onPrimary = Color(0xFF123632),
+    primaryContainer = Color(0xFF284C4A), onPrimaryContainer = Color(0xFFC3E8E0),
+    secondary = Color(0xFFA1C8C3), onSecondary = Color(0xFF1D3638),
+    secondaryContainer = Color(0xFF30494C), onSecondaryContainer = Color(0xFFCCE2E0),
+    background = Color(0xFF18282D), surface = Color(0xFF213439),
+    onBackground = Color(0xFFD6E4E5), onSurface = Color(0xFFD6E4E5),
+    surfaceVariant = Color(0xFF2B4045), onSurfaceVariant = Color(0xFFADC1C2),
+    surfaceDim = Color(0xFF18282D), surfaceBright = Color(0xFF374E53),
+    surfaceContainerLowest = Color(0xFF16252A), surfaceContainerLow = Color(0xFF1E3035),
+    surfaceContainer = Color(0xFF23373C), surfaceContainerHigh = Color(0xFF293E43),
+    surfaceContainerHighest = Color(0xFF30474C), surfaceTint = Color(0xFF88CBBD),
+    outline = Color(0xFF819B9E), outlineVariant = Color(0xFF3C5458),
+    error = Color(0xFFE9ACA2), onError = Color(0xFF492724),
+)
+
 private val mobileType = Typography(
     headlineSmall = TextStyle(fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold),
     titleLarge = TextStyle(fontSize = 18.sp, lineHeight = 26.sp, fontWeight = FontWeight.SemiBold),
@@ -100,13 +126,30 @@ private val mobileType = Typography(
     labelMedium = TextStyle(fontSize = 12.sp, lineHeight = 17.sp, fontWeight = FontWeight.Medium),
 )
 
+internal val LocalPhoneNight = staticCompositionLocalOf { false }
+
 @Composable
-internal fun ViewerTheme(tv: Boolean, content: @Composable () -> Unit) {
+internal fun ViewerTheme(tv: Boolean, nightMode: Boolean = false, content: @Composable () -> Unit) {
+    val palette = if (tv) television else if (nightMode) mobileNight else mobile
     MaterialTheme(
-        colorScheme = if (tv) television else mobile,
+        colorScheme = palette,
         typography = if (tv) MaterialTheme.typography else mobileType,
-        content = content,
-    )
+    ) {
+        CompositionLocalProvider(LocalPhoneNight provides (!tv && nightMode),
+            LocalContentColor provides palette.onBackground, content = content)
+    }
+}
+
+// Full-screen Compose dialogs own a separate window and system bar appearance.
+@Composable
+internal fun PhoneDialogBars(darkBackground: Boolean) {
+    val view = LocalView.current
+    val window = (view.parent as? DialogWindowProvider)?.window ?: return
+    LaunchedEffect(window, darkBackground) {
+        val bars = WindowCompat.getInsetsController(window, view)
+        bars.isAppearanceLightStatusBars = !darkBackground
+        bars.isAppearanceLightNavigationBars = !darkBackground
+    }
 }
 
 @Composable
@@ -128,7 +171,8 @@ private fun Viewer(model: ViewerModel, tv: Boolean) {
 
     val shelf = model.remote
     if (permitted && shelf != null) key(shelf) {
-        ShelfScreen(shelf, tv, model::settings, model.update?.notice)
+        ShelfScreen(shelf, tv, model::settings, model.update?.notice, model.cacheSize.bytes(tv), model.prefetchAhead,
+            model::toggleNightMode)
     }
     if (!permitted || model.panel != Panel.Books) {
         val content: @Composable () -> Unit = {
@@ -137,7 +181,10 @@ private fun Viewer(model: ViewerModel, tv: Boolean) {
             }
         }
         if (permitted && shelf != null) {
-            Dialog(onDismissRequest = model::back, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Dialog(onDismissRequest = model::back, properties = DialogProperties(
+                usePlatformDefaultWidth = false, decorFitsSystemWindows = tv,
+            )) {
+                if (!tv) PhoneDialogBars(darkBackground = LocalPhoneNight.current)
                 content()
             }
         } else {
@@ -145,7 +192,9 @@ private fun Viewer(model: ViewerModel, tv: Boolean) {
                 (!tv && model.panel == Panel.Settings) || model.busy)) {
                 model.back()
             }
-            Box(Modifier.fillMaxSize().systemBarsPadding().imePadding()) { content() }
+            // Standalone phone settings paint behind the status bar just like the dialog.
+            val insets = if (permitted && !tv && model.panel == Panel.Settings) Modifier else Modifier.systemBarsPadding()
+            Box(Modifier.fillMaxSize().then(insets).imePadding()) { content() }
         }
     }
 }

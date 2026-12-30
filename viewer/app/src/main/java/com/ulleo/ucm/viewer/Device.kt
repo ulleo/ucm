@@ -9,8 +9,11 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import androidx.core.content.FileProvider
+import com.ulleo.ucm.viewer.shelf.ShelfCache
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.jsonObject
 import java.io.File
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
@@ -21,17 +24,57 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+internal sealed interface SavedComputer {
+    val primaryAddress: Endpoint
+    val backupAddress: Endpoint?
+    val useBackup: Boolean
+    val root: ByteArray
+    val computerName: String
+    val address get() = if (useBackup) checkNotNull(backupAddress) else primaryAddress
+    fun matches(computer: Computer) = root.contentEquals(computer.root.encoded)
+
+    fun encode() = when (this) {
+        is Login -> protocol.encodeToString(this)
+        is RememberedComputer -> protocol.encodeToString(this)
+    }
+
+    companion object {
+        fun decode(text: String): SavedComputer {
+            // 原登录记录沿用原格式，失效后只保留地址和已核对的公开身份。
+            val data = protocol.parseToJsonElement(text).jsonObject
+            return if ("token" in data) protocol.decodeFromJsonElement<Login>(data)
+                else protocol.decodeFromJsonElement<RememberedComputer>(data)
+        }
+    }
+}
+
+@Serializable
+internal data class RememberedComputer(
+    override val primaryAddress: Endpoint,
+    override val backupAddress: Endpoint?,
+    override val useBackup: Boolean,
+    override val root: ByteArray,
+    override val computerName: String,
+) : SavedComputer {
+    suspend fun probeBackup(at: Endpoint): Computer {
+        val peer = probeForwarded(at, primaryAddress)
+        if (at != backupAddress && !matches(peer)) throw ViewerFailure("identity", identityHint)
+        return peer
+    }
+}
+
 @Serializable
 internal data class Login(
-    @SerialName("address") val primaryAddress: Endpoint,
-    val root: ByteArray,
+    @SerialName("address") override val primaryAddress: Endpoint,
+    override val root: ByteArray,
     val token: String,
     val session: Session,
     val cacheSlot: String = UUID.randomUUID().toString(),
-    val backupAddress: Endpoint? = null,
-    val useBackup: Boolean = false,
-) {
-    val address get() = if (useBackup) checkNotNull(backupAddress) else primaryAddress
+    override val backupAddress: Endpoint? = null,
+    override val useBackup: Boolean = false,
+) : SavedComputer {
+    override val computerName get() = session.computerName
+    fun expired() = RememberedComputer(primaryAddress, backupAddress, useBackup, root, computerName)
 
     fun primary(at: Endpoint = primaryAddress) = copy(
         primaryAddress = at, backupAddress = backupAddress?.takeUnless { it == at }, useBackup = false,
@@ -72,10 +115,10 @@ internal class Device(private val context: Context) {
         return generator.generateKey()
     }
 
-    fun save(login: Login) {
+    private fun write(record: SavedComputer) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
-        val bytes = cipher.doFinal(protocol.encodeToString(login).encodeToByteArray())
+        val bytes = cipher.doFinal(record.encode().encodeToByteArray())
         val stream = loginFile.startWrite()
         try {
             stream.write(cipher.iv)
@@ -87,20 +130,44 @@ internal class Device(private val context: Context) {
         }
     }
 
-    fun restore(): Login? {
-        if (!loginFile.baseFile.exists()) return null
+    fun save(login: Login, previous: Login? = null) {
+        write(login)
+        if (previous != null && previous.cacheSlot != login.cacheSlot) ShelfCache.forget(cache(previous))
+    }
+
+    fun expire(remembered: RememberedComputer) {
+        try {
+            write(remembered)
+        } catch (e: Exception) {
+            // 写入地址失败也不能让下次启动恢复已撤销的登录。
+            loginFile.delete()
+            store.deleteEntry(alias)
+            throw e
+        } finally {
+            clearCache()
+        }
+    }
+
+    fun hasSavedComputer() = loginFile.baseFile.exists()
+
+    fun restore(): SavedComputer? {
+        if (!hasSavedComputer()) return null
         val body = loginFile.readFully()
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, body, 0, 12))
-        return protocol.decodeFromString<Login>(cipher.doFinal(body, 12, body.size - 12).decodeToString())
+        return SavedComputer.decode(cipher.doFinal(body, 12, body.size - 12).decodeToString())
     }
 
     fun cache(login: Login) = File(context.cacheDir, "shelf/${login.cacheSlot}")
 
+    private fun clearCache() {
+        ShelfCache.forget(File(context.cacheDir, "shelf"))
+        File(context.cacheDir, "installer").deleteRecursively()
+    }
+
     fun forget() {
         loginFile.delete()
-        File(context.cacheDir, "shelf").deleteRecursively()
-        File(context.cacheDir, "installer").deleteRecursively()
+        clearCache()
         store.deleteEntry(alias)
     }
 

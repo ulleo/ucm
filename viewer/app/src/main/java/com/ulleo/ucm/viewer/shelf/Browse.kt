@@ -1,12 +1,14 @@
 package com.ulleo.ucm.viewer.shelf
 
 import androidx.compose.runtime.*
+import com.ulleo.ucm.viewer.protocol
 
 internal val Updates = Group("updates", "最近更新", "")
 internal val Recent = Group("recent", "最近阅读", "")
 
 // Freeze the displayed order while details and the reader use live progress.
-internal class Browse(private val history: History) {
+internal class Browse(private val history: History, val search: ShelfSearch? = null) {
+    val tag get() = search?.singleTag
     var catalog by mutableStateOf<Catalog?>(null)
         private set
     var category by mutableStateOf(Updates)
@@ -28,7 +30,16 @@ internal class Browse(private val history: History) {
 
     fun show(next: Catalog) {
         val frozen = detail != null && !catalog?.version.isNullOrEmpty()
-        catalog = next.copy(groups = next.groups.filterNot { it.kind == "pending" })
+        // A group derived from an author on an older desktop can include
+        // the image itself. Clean its label without changing the saved ID.
+        catalog = next.copy(groups = next.groups.mapNotNull { group ->
+            when {
+                group.kind == "pending" -> null
+                "![" in group.name -> group.copy(name = cleanTagText(group.name).ifBlank { "未命名分组" })
+                else -> group
+            }
+        })
+        catalog?.groups?.firstOrNull { it.groupId == category.groupId }?.let { category = it }
         if (!frozen) order()
     }
 
@@ -38,11 +49,22 @@ internal class Browse(private val history: History) {
         order()
     }
 
-    fun categories(query: String, favorites: Set<String>): List<Group> {
+    // Shortcuts search the full library. A folder with the same tag stays
+    // separately selectable because it only includes its own group members.
+    fun categories(query: String, shortcuts: List<ShelfTag> = emptyList()): List<Group> {
         val text = query.trim()
-        val matching = catalog?.groups.orEmpty().filter { it.name.contains(text, ignoreCase = true) }
-        val (pinned, others) = matching.partition { it.groupId in favorites }
-        return if (text.isEmpty()) listOf(Updates, Recent) + pinned + others else pinned + others
+        return buildList {
+            if (text.isEmpty()) addAll(listOf(Updates, Recent))
+            for (tag in shortcuts) {
+                if (tag.label.contains(text, true) || tag.key.name.contains(text, true)) {
+                    add(Group("pinned:" + protocol.encodeToString(tag.key), tag.label, "pinned", tag))
+                }
+            }
+            catalog?.groups.orEmpty().filterTo(this) {
+                it.name.contains(text, true) || it.label.contains(text, true) ||
+                    it.tag?.key?.name?.contains(text, true) == true
+            }
+        }
     }
 
     private fun order() {
@@ -55,12 +77,26 @@ internal class Browse(private val history: History) {
         if (cards.none { it.cardId == focus }) focus = cards.firstOrNull()?.cardId.orEmpty()
     }
 
-    fun open(card: Card) {
+    fun focus(card: Card) {
         focus = card.cardId
+    }
+
+    fun open(card: Card) {
+        focus(card)
         detail = card
     }
 
+    // A nested search only needs the selected book until the user backs out
+    // of its detail. Keep the root catalog for the category drawer.
+    fun leaveForSearch() {
+        if (search == null || detail == null) return
+        cards = emptyList()
+        catalog = null
+    }
+
     fun back() {
-        if (detail != null) detail = null else select(Updates)
+        if (detail == null) return select(Updates)
+        detail = null
+        if (catalog == null) resume()
     }
 }

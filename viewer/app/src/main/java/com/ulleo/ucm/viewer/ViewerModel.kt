@@ -3,15 +3,19 @@ package com.ulleo.ucm.viewer
 import android.app.Application
 import android.os.Build
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -19,6 +23,19 @@ import javax.net.ssl.SSLException
 
 internal enum class Mode(val label: String) { Auto("自动"), Phone("手机"), TV("电视") }
 internal enum class Panel { Computers, Confirm, Password, Settings, Books }
+internal val prefetchOptions = listOf(0, 1, 3, 5, 8)
+
+internal enum class CacheSize(private val mib: Int) {
+    Default(0), MiB128(128), MiB256(256), MiB512(512), GiB1(1024), GiB2(2048);
+
+    private fun limit(tv: Boolean) = if (this != Default) mib else if (tv) 128 else 256
+    fun bytes(tv: Boolean) = limit(tv).toLong() shl 20
+    fun label(tv: Boolean) = when {
+        this == Default -> "默认 · ${limit(tv)} MiB"
+        mib >= 1024 -> "${mib / 1024} GiB"
+        else -> "$mib MiB"
+    }
+}
 
 internal class ViewerModel(application: Application) : AndroidViewModel(application) {
     val device = Device(application)
@@ -29,17 +46,28 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
     var checkedLogin by mutableStateOf(false)
         private set
     private var connection: Connection? = null
-    private var computer: Computer? = null
+    private var pairing: Connection? = null
 
     var mode by mutableStateOf(Mode.valueOf(prefs.getString("mode", null) ?: "Auto"))
+        private set
+    var nightMode by mutableStateOf(prefs.getBoolean("nightMode", false))
+        private set
+    var cacheSize by mutableStateOf(prefs.getString("cacheSize", null)?.let { name ->
+        CacheSize.entries.find { it.name == name }
+    } ?: CacheSize.Default)
+        private set
+    var prefetchAhead by mutableIntStateOf(prefs.getInt("prefetchAhead", 3).takeIf { it in prefetchOptions } ?: 3)
         private set
     var panel by mutableStateOf(Panel.Computers)
         private set
     var message by mutableStateOf("")
     var busy by mutableStateOf(false)
         private set
-    var login by mutableStateOf<Login?>(null)
+    var savedComputer by mutableStateOf<SavedComputer?>(null)
         private set
+    var addressForm by mutableStateOf(AddressFormState())
+        private set
+    val login get() = savedComputer as? Login
     var remote by mutableStateOf<ViewerRemote?>(null)
         private set
     var update by mutableStateOf<Update?>(null)
@@ -51,13 +79,29 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
         viewModelScope.launch(Dispatchers.IO) { device.removeInstalledUpdates() }
     }
 
-    val code get() = computer?.code.orEmpty()
-    val computerAddress get() = computer?.address.toString()
-    val forwardedPrimary get() = computer?.takeIf { it.address != it.primaryAddress }?.primaryAddress
+    val code get() = pairing?.computer?.code.orEmpty()
+    val computerAddress get() = pairing?.computer?.address.toString()
+    val forwardedPrimary get() = pairing?.computer?.takeIf { it.address != it.primaryAddress }?.primaryAddress
 
     fun select(mode: Mode) {
         this.mode = mode
         prefs.edit().putString("mode", mode.name).apply()
+    }
+
+    fun toggleNightMode() {
+        nightMode = !nightMode
+        prefs.edit { putBoolean("nightMode", nightMode) }
+    }
+
+    fun selectCacheSize(size: CacheSize) {
+        cacheSize = size
+        prefs.edit { putString("cacheSize", size.name) }
+    }
+
+    fun selectPrefetch(ahead: Int) {
+        require(ahead in prefetchOptions)
+        prefetchAhead = ahead
+        prefs.edit { putInt("prefetchAhead", ahead) }
     }
 
     fun start() {
@@ -73,7 +117,8 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
             } finally {
                 checkedLogin = true
             } ?: return@operate
-            login = saved
+            savedComputer = saved
+            if (saved !is Login) return@operate
             val link = saved.computer().connect()
             val ready = CompletableDeferred<Unit>()
             attach(link, saved, ready)
@@ -96,16 +141,18 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
 
     private fun operate(action: suspend () -> Unit) {
         if (busy) return
+        // 返回会清空 pairing，授权失败归属要按请求发起时的状态判断。
+        val wasPairing = pairing != null
         message = ""
         busy = true
-        job = viewModelScope.launch {
+        job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 action()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 when {
-                    e is ViewerFailure && e.code == "unauthorized" -> forget("登录已失效，请重新登录")
+                    e is ViewerFailure && e.code == "unauthorized" && !wasPairing && login != null -> expireLogin()
                     e is ViewerFailure && e.code == "identity" -> {
                         stopAccess()
                         message = e.message
@@ -114,15 +161,16 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
                         message = "连接协议已更新，请在电脑上导出新版 Viewer 并手动安装"
                     e is ViewerFailure && e.code == "updateUCM" -> message = "请先在电脑上更新 UCM"
                     e is ViewerFailure -> message = e.message
-                    e is SSLException -> message = if (login == null)
+                    e is SSLException -> message = if (savedComputer == null)
                         "无法确认电脑身份，请核对地址、网络和系统时间。使用转发地址时，请选「通过内网穿透配对」。"
-                    else "无法确认电脑身份，请核对地址、网络和系统时间"
+                    else "无法确认电脑身份，请核对地址、网络和系统时间。使用外网入口时，请选「通过内网穿透重新配对」。"
                     else -> message = "操作未完成，请检查电脑地址、远程阅读服务和本机可用空间"
                 }
             } finally {
-                busy = false
+                if (job === coroutineContext[Job]) busy = false
             }
         }
+        job?.start()
     }
 
     private fun stopAccess() {
@@ -130,59 +178,73 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
         connection?.cancel()
         remote = null
         connection = null
-        computer = null
+        pairing = null
         update = null
         installer = null
         panel = Panel.Computers
     }
 
-    fun choose(address: Endpoint) = operate {
-        val peer = probe(address)
-        val saved = login
-        if (saved != null && saved.root.contentEquals(peer.root.encoded)) {
-            resume(saved.primary(peer.address), peer.connect())
-        } else {
-            if (saved != null) {
-                stopAccess()
-                message = "这台电脑的身份与上次不同。请重新核对后再登录。"
-            }
-            computer = peer
-            panel = Panel.Confirm
+    fun choose(address: Endpoint) = operate { chooseComputer(probe(address)) }
+
+    private suspend fun chooseComputer(peer: Computer) {
+        val saved = savedComputer
+        when {
+            saved == null || !saved.matches(peer) -> beginPairing(peer)
+            saved is Login -> resume(saved.primary(peer.address), peer.connect(), selected = true)
+            else -> requestPassword(peer.connect())
         }
     }
 
+    fun pairPrimary() = operate {
+        beginPairing(probe(checkNotNull(savedComputer).primaryAddress))
+    }
+
     fun pairForwarded(external: Endpoint, primary: Endpoint) = operate {
-        check(login == null && panel == Panel.Computers)
-        computer = probeForwarded(external, primary)
+        beginPairing(probeForwarded(external, primary))
+    }
+
+    private fun beginPairing(peer: Computer) {
+        check(panel == Panel.Computers)
+        stopAccess()
+        if (savedComputer?.matches(peer) == false) message = "这台电脑的身份与上次不同。请重新核对后再登录。"
+        pairing = peer.connect()
         panel = Panel.Confirm
     }
 
     fun confirm() = operate {
-        val link = checkNotNull(computer).connect()
+        check(panel == Panel.Confirm)
+        requestPassword(checkNotNull(pairing))
+    }
+
+    private suspend fun requestPassword(link: Connection) {
         link.hello()
-        connection = link
+        pairing = link
         panel = Panel.Password
     }
 
     fun authenticate(password: String) = operate {
-        val link = checkNotNull(connection)
-        val token = link.login(password, Build.MODEL)
-        val session = link.session(token)
-        val next = link.computer.newLogin(token, session)
-        withContext(Dispatchers.IO) {
-            if (login != null) device.forget()
-            device.save(next)
+        check(panel == Panel.Password)
+        val link = checkNotNull(pairing)
+        link.finishPairing(password, Build.MODEL, savedComputer) { next ->
+            saveAddress(next)
+            attach(link, next)
         }
-        attach(link, next)
     }
 
     fun retry() = operate { resume(checkNotNull(login)) }
 
-    fun choosePrimary() = operate { resume(checkNotNull(login).primary()) }
+    fun choosePrimary() = operate {
+        when (val saved = checkNotNull(savedComputer)) {
+            is Login -> resume(saved.primary(), selected = true)
+            is RememberedComputer -> chooseComputer(probe(saved.primaryAddress))
+        }
+    }
 
     fun chooseBackup(address: Endpoint) = operate {
-        // 切换只恢复既有登录，失败后不重新配对或改试其他地址。
-        resume(checkNotNull(login).backup(address))
+        when (val saved = checkNotNull(savedComputer)) {
+            is Login -> resume(saved.backup(address), selected = true)
+            is RememberedComputer -> chooseComputer(saved.probeBackup(address))
+        }
     }
 
     fun removeBackup() = operate {
@@ -190,20 +252,29 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
         if (saved.useBackup || saved.backupAddress == null) return@operate
         val next = saved.copy(backupAddress = null)
         saveAddress(next)
-        login = next
+        savedComputer = next
     }
 
-    private suspend fun resume(saved: Login, link: Connection = saved.computer().connect()) {
-        val next = saved.copy(session = link.session(saved.token))
+    private suspend fun resume(saved: Login, link: Connection = saved.computer().connect(), selected: Boolean = false) {
+        val session = try {
+            link.session(saved.token)
+        } catch (e: ViewerFailure) {
+            if (!selected || e.code != "unauthorized") throw e
+            // 手选的地址刚通过证书核验，可在同一线路改用新密码。成功前仍记住上次的选择。
+            expireLogin()
+            return requestPassword(link)
+        }
+        val next = saved.copy(session = session)
         saveAddress(next)
         attach(link, next)
     }
 
     // 会话通过后，避免用户返回时只更新了磁盘记录。撤权仍可通过 invalidate 终止访问。
     private suspend fun saveAddress(next: Login) {
+        val previous = login
         savingAddress = true
         try {
-            withContext(Dispatchers.IO) { device.save(next) }
+            withContext(Dispatchers.IO) { device.save(next, previous) }
         } finally {
             savingAddress = false
         }
@@ -213,8 +284,9 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
         val reuse = connection === link && remote?.library == saved.session.library
         if (connection !== link) connection?.cancel()
         connection = link
-        computer = link.computer
-        login = saved
+        pairing = null
+        savedComputer = saved
+        addressForm = AddressFormState()
         updateCheck?.cancel()
         clearInstaller()
         update = null
@@ -249,12 +321,13 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
     }
 
     private fun invalidate(reason: String) {
-        job?.cancel()
+        val interrupted = job
+        interrupted?.cancel()
         busy = false
         stopAccess()
         when (reason) {
-            "unauthorized" -> operate { forget("登录已失效，请重新登录") }
-            "identity" -> message = "电脑身份已变化，请重新核对校验码"
+            "unauthorized" -> operate { expireLogin(interrupted) }
+            "identity" -> message = identityHint
             else -> retry()
         }
     }
@@ -271,29 +344,52 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
 
     fun back() {
         message = ""
-        if (busy) {
-            if (!savingAddress) job?.cancel()
-            return
-        }
+        if (savingAddress) return
+        if (busy) job?.cancel()
+        if (pairing != null) return stopAccess()
+        if (busy) return
         panel = when {
-            panel == Panel.Confirm || panel == Panel.Password -> Panel.Computers
             panel == Panel.Computers && connection != null && login != null -> Panel.Settings
             remote != null -> Panel.Books
             else -> Panel.Computers
         }
     }
 
-    private suspend fun forget(note: String) {
+    private suspend fun expireLogin(interrupted: Job? = null) {
+        val remembered = login?.expired() ?: return
         stopAccess()
-        login = null
-        withContext(Dispatchers.IO) { device.forget() }
-        message = note
+        savedComputer = remembered
+        savingAddress = true
+        try {
+            val stored = withContext(NonCancellable + Dispatchers.IO) {
+                // 阅读或检查更新发现撤权时，先等正在写入的旧登录结束，避免其覆盖撤权结果。
+                interrupted?.join()
+                runCatching { device.expire(remembered) }.isSuccess
+            }
+            if (!stored) message = "未能保存电脑地址，请检查本机可用空间"
+        } finally {
+            savingAddress = false
+        }
+    }
+
+    private suspend fun clearConnection() {
+        stopAccess()
+        checkedLogin = true
+        savedComputer = null
+        addressForm = AddressFormState()
+        withContext(NonCancellable + Dispatchers.IO) { device.forget() }
+    }
+
+    fun deleteConnection() = operate {
+        clearConnection()
+        message = "已删除本机连接配置，可以重新配对"
     }
 
     fun logout() = operate {
         val link = login?.computer()?.connect()
         val token = login?.token
-        forget("已退出登录，本机阅读记录已保留")
+        clearConnection()
+        message = if (token == null) "已忘记电脑，本机阅读记录已保留" else "已退出登录，本机阅读记录已保留"
         if (link != null && token != null) {
             try {
                 link.logout(token)

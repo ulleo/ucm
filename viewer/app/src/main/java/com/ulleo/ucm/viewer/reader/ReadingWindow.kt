@@ -149,28 +149,28 @@ internal class ReadingWindow(
         }
     }
 
-    suspend fun prepare(scene: Scene, direction: Int) {
-        if (direction > 0 && scene.blocked != null) return
-        // One background transfer at a time. Decode the immediate neighbours,
-        // then keep compressed data for up to two further parts.
-        suspend fun neighbour(edge: Slice, step: Int, immediate: Boolean): Slice? {
+    suspend fun prepare(scene: Scene, ahead: Int = 3) {
+        if (ahead <= 0 || scene.blocked != null) return
+        // Page and part numbers define the order, even after a backward jump.
+        // Only the immediate successor can open another chapter.
+        suspend fun neighbour(edge: Slice, step: Int, distance: Int = 1): Slice? {
+            val immediate = distance == 1
             val part = edge.part + step
             val next = if (part in 0 until edge.pos.size.parts) edge.copy(part = part) else {
                 val crossing = edge.pos.page + step !in 1..edge.pos.book.data.total
-                if (crossing && (!immediate || step != direction)) return null
+                if (crossing && (!immediate || step < 0)) return null
                 val pos = reader.turn(edge.pos, step, prefetch = true) ?: return null
                 edge.copy(pos = pos, part = if (step > 0) 0 else pos.size.parts - 1)
             }
-            reader.prefetch(next.pos, next.part, if (immediate) viewport(next.pos).imageWidth(next.pos) else 0)
+            reader.prefetch(next.pos, next.part, if (immediate) viewport(next.pos).imageWidth(next.pos) else 0,
+                distant = distance > 3)
             return next.takeIf { it.pos.book === edge.pos.book }
         }
 
         val first = scene.tiles.first().slice
         val last = scene.tiles.last().slice
-        var cursor = neighbour(if (direction > 0) last else first, direction, true)
-        if (direction > 0 || scene.blocked == null) {
-            neighbour(if (direction > 0) first else last, -direction, true)
-        }
-        repeat(2) { cursor = neighbour(cursor ?: return, direction, false) }
+        var cursor = neighbour(last, 1)
+        neighbour(first, -1)
+        for (distance in 2..ahead) cursor = neighbour(cursor ?: return, 1, distance)
     }
 }
