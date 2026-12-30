@@ -189,6 +189,28 @@ class BookDetailTest {
             assertEquals("a", desktop.opens.single().getString("bookId"))
         }
 
+    @Test fun detailsShowOneHeadingPerKindAndKeepTheSelectedTagIdentity() {
+        val member = book.copy(tagDetails = listOf(
+            ShelfTag("character", "spring", "春"), ShelfTag("parody", "spring", "春日"),
+            ShelfTag("character", "winter", "冬"),
+        ), tagGroups = listOf(ShelfTagGroup("character", listOf(0, 2)), ShelfTagGroup("parody", listOf(1))))
+        for (tv in listOf(false, true)) {
+            val position = DetailPosition()
+            show(Card("book:a", "山谷", listOf(member)), tv, position) {
+                test.runOnMainSync { position.main.grid.requestScrollToItem(1) }
+                ui.waitForIdle(350, 3000)
+                fun bounds(name: String) = Rect().also(await(name)::getBoundsInScreen)
+                assertNull(control("角色"))
+                assertNull(control("原作"))
+                assertNull(find("其他标签"))
+                assertTrue(bounds("春").bottom <= bounds("原作").top)
+                assertTrue(bounds("冬").bottom <= bounds("原作").top)
+                click("春日")
+                await("查找 parody:spring")
+            }
+        }
+    }
+
     @Test fun phoneChapterDrawerUsesTheBottomOrRightAndBlocksTheDetail() {
         val density = test.targetContext.resources.displayMetrics.density
         fun button() = Rect().also(requireNotNull(control("开始阅读"))::getBoundsInScreen)

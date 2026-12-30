@@ -26,10 +26,39 @@ type ShelfMetadata struct {
 }
 
 type ShelfBookDetails struct {
-	Language   string     `json:"language"`
-	Category   string     `json:"category"`
-	Notes      string     `json:"notes"`
-	TagDetails []ShelfTag `json:"tagDetails"`
+	Language   string          `json:"language"`
+	Category   string          `json:"category"`
+	Notes      string          `json:"notes"`
+	TagDetails []ShelfTag      `json:"tagDetails"`
+	TagGroups  []ShelfTagGroup `json:"tagGroups"`
+}
+
+// Indexes refer to the same member's TagDetails in association order, starting at zero.
+type ShelfTagGroup struct {
+	Namespace string `json:"namespace"`
+	Indexes   []int  `json:"indexes"`
+}
+
+func shelfTagGroups(tags []ShelfTag) []ShelfTagGroup {
+	order := []string{"artist", "group", "cosplayer", "language", "character", "parody", "male", "female", "other", "tag"}
+	indexes := make(map[string][]int, len(order))
+	for _, ns := range order {
+		indexes[ns] = nil
+	}
+	for i, tag := range tags {
+		ns := tag.Namespace
+		if _, known := indexes[ns]; !known {
+			order = append(order, ns)
+		}
+		indexes[ns] = append(indexes[ns], i)
+	}
+	groups := make([]ShelfTagGroup, 0, min(len(tags), len(indexes)))
+	for _, ns := range order {
+		if ids := indexes[ns]; len(ids) > 0 {
+			groups = append(groups, ShelfTagGroup{Namespace: ns, Indexes: ids})
+		}
+	}
+	return groups
 }
 
 type ShelfTag struct {
@@ -153,7 +182,7 @@ func (b shelfBook) metadata(db sqliteReader, tags bool, query string) (*ShelfMet
 		meta.Series = append(meta.Series, link.name)
 	}
 	if query != "" {
-		meta.ShelfBookDetails = &ShelfBookDetails{TagDetails: []ShelfTag{}}
+		meta.ShelfBookDetails = &ShelfBookDetails{TagDetails: []ShelfTag{}, TagGroups: []ShelfTagGroup{}}
 		if err := db.QueryRow(query, b.BookID).Scan(&meta.Language, &meta.Category, &meta.Notes); err != nil {
 			return nil, err
 		}
@@ -181,6 +210,9 @@ func (b shelfBook) metadata(db sqliteReader, tags bool, query string) (*ShelfMet
 		if slices.Contains(folderNamespaces, tag.Namespace) {
 			meta.Authors = append(meta.Authors, name)
 		}
+	}
+	if meta.ShelfBookDetails != nil && len(meta.TagDetails) > 0 {
+		meta.TagGroups = shelfTagGroups(meta.TagDetails)
 	}
 	return meta, rows.Err()
 }

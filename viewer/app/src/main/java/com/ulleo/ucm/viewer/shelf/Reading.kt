@@ -13,6 +13,7 @@ data class Member(
     val pageCount: Long = 0,
     val language: String = "", val category: String = "", val notes: String = "",
     val tagDetails: List<ShelfTag>? = null,
+    val tagGroups: List<ShelfTagGroup>? = null,
 )
 
 data class ReadingStart(
