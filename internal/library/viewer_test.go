@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"image"
@@ -92,7 +93,10 @@ type viewerMember struct {
 	BookID, PathID, Title, Chapter, Status, Reason, Group, Cover string
 	Readable, Special                                            bool
 	Tags, Authors, Series                                        []string
+	Language, Category, Notes                                    string
+	TagDetails                                                   []viewerTag
 }
+type viewerTag struct{ Namespace, Name, DisplayName, Icon, NameHash string }
 type viewerCard struct {
 	CardID, SeriesID, Title, Cover string
 	GroupIDs                       []string
@@ -170,6 +174,125 @@ func TestViewerReadOnlyCatalogUsesCompleteSeries(t *testing.T) {
 			t.Fatalf("只读时不提供登记或正文 %+v", m)
 		}
 	}
+}
+
+func TestViewerRequestedMetadata(t *testing.T) {
+	s, _ := packSetup(t)
+	editPack(t, s, `
+ UPDATE manga SET language='中文',category='漫画',notes='春日',token='private-marker',url='private-marker',
+ source_path=source_path || '/private-marker',packed_path='Artist/private-marker.cbz';
+ INSERT INTO manga(gid,title,source_path,status,created_at,updated_at,notes) VALUES
+ ('ehv:43','夏','','pending',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP,'夏日');
+ INSERT INTO series(id,name,created_at) VALUES(1,'四季',CURRENT_TIMESTAMP);
+ INSERT INTO manga_series(manga_gid,series_id,chapter) VALUES('ehv:42',1,'1'),('ehv:43',1,'2-3');
+ INSERT INTO tag_definitions(id,namespace,name,display_name,source,created_at,updated_at) VALUES
+ (1,'group','alpha','小组','user',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+ (2,'artist','alpha','![](https://example.invalid/a)甲','user',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+ (3,'cosplayer','beta',NULL,'user',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+ (4,'custom','gamma','丙','user',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+ INSERT INTO tags(manga_gid,tag_def_id,created_at) VALUES
+ ('ehv:42',2,CURRENT_TIMESTAMP),('ehv:42',1,CURRENT_TIMESTAMP),
+ ('ehv:42',3,CURRENT_TIMESTAMP),('ehv:42',4,CURRENT_TIMESTAMP);`)
+	v := viewerAt(t, s, t.TempDir())
+	index := ask(t, v, "catalog", body{"operation": "metadata"}, "")
+	card := index.Cards[0]
+	if m := card.Members[0]; m.Notes != "" || m.TagDetails != nil || m.Language != "" || m.Category != "" {
+		t.Fatal("书目不应返回详情资料", m)
+	}
+	req := body{"epoch": index.Library.Epoch, "cardId": card.CardID}
+	legacy := ask(t, v, "detail", req, "")
+	old := legacy.Card.Members[0]
+	if old.Notes != "" || old.TagDetails != nil || old.Language != "" || old.Category != "" {
+		t.Fatal("普通详情请求不应返回扩展资料", old)
+	}
+	req["operation"], req["version"] = "counts", legacy.Version
+	counts := ask(t, v, "detail", req, "")
+	if counts.Unchanged || len(counts.Card.Members) != 2 {
+		t.Fatal("列表页数不可复用包含图标原文的旧详情", counts)
+	}
+	for _, m := range counts.Card.Members {
+		if m.Tags != nil || m.Authors != nil || m.TagDetails != nil || m.Series != nil || m.Group != "" || m.Notes != "" {
+			t.Fatal("列表统计不应包含作品资料", m)
+		}
+	}
+	req["operation"], req["version"] = "metadata", legacy.Version
+	if w := viewerCall(t, v, "", "detail", req); w.Code != 401 || strings.Contains(w.Body.String(), "春日") {
+		t.Fatal("未登录请求不应取得扩展资料", w)
+	}
+	got := ask(t, v, "detail", req, "")
+	if got.Unchanged || len(got.Card.Members) != 2 {
+		t.Fatal("旧详情版本不能复用为扩展资料", got)
+	}
+	first, second := got.Card.Members[0], got.Card.Members[1]
+	if len(first.TagDetails) != 4 || first.TagDetails[0].Icon == "" || strings.Contains(first.TagDetails[0].Icon, "https") {
+		t.Fatal("图标应仅传来源摘要", first.TagDetails)
+	}
+	want := []viewerTag{
+		{Namespace: "artist", Name: "alpha", DisplayName: "甲", Icon: first.TagDetails[0].Icon},
+		{Namespace: "group", Name: "alpha", DisplayName: "小组"},
+		{Namespace: "cosplayer", Name: "beta"},
+		{Namespace: "custom", Name: "gamma", DisplayName: "丙"},
+	}
+	if first.Language != "中文" || first.Category != "漫画" || first.Notes != "春日" || !slices.Equal(first.TagDetails, want) ||
+		!slices.Equal(first.Tags, []string{"甲", "小组", "beta", "丙"}) || !slices.Equal(first.Authors, first.Tags[:3]) || first.Group != "Artist" ||
+		old.Tags[0] != "![](https://example.invalid/a)甲" || old.Authors[0] != old.Tags[0] {
+		t.Fatal("扩展资料应清理图标并保留标签身份和关联顺序，普通请求仍沿用原字段", first, old)
+	}
+	if second.Chapter != "2-3" || second.Notes != "夏日" || second.TagDetails == nil || len(second.TagDetails) != 0 {
+		t.Fatal("应按册读取资料，缺少标签时返回空数组", second)
+	}
+	req["version"] = got.Version
+	if !ask(t, v, "detail", req, "").Unchanged {
+		t.Fatal("扩展详情版本不稳定")
+	}
+	editPack(t, s, "UPDATE manga SET notes='改后' WHERE gid='ehv:43'")
+	if changed := ask(t, v, "detail", req, ""); changed.Unchanged || changed.Card.Members[1].Notes != "改后" {
+		t.Fatal("备注变更未使扩展详情失效", changed)
+	}
+	req["operation"], req["version"] = "other", legacy.Version
+	if !ask(t, v, "detail", req, "").Unchanged {
+		t.Fatal("备注变更不应影响普通详情版本")
+	}
+}
+
+func TestViewerTagIconRequiresCurrentAssociationAndVersion(t *testing.T) {
+	s, _ := packSetup(t)
+	icon := func(size int) string {
+		return "![private-marker](data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte(coverPNG(t, size, 9))) + ")甲"
+	}
+	editPack(t, s, `INSERT INTO tag_definitions(id,namespace,name,display_name,source,created_at,updated_at)
+ VALUES(1,'artist','alpha',?,'user',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, icon(8))
+	editPack(t, s, "INSERT INTO tags(manga_gid,tag_def_id,created_at) VALUES('ehv:42',1,CURRENT_TIMESTAMP)")
+	v := viewerAt(t, s, t.TempDir())
+	epoch := v.Library().Epoch
+	detail := body{"epoch": epoch, "cardId": "book:ehv:42", "operation": "metadata"}
+	tag := ask(t, v, "detail", detail, "").Card.Members[0].TagDetails[0]
+	if tag.DisplayName != "甲" || len(tag.Icon) != 43 {
+		t.Fatal("内联图标应以摘要代替", tag)
+	}
+	req := body{"epoch": epoch, "tag": body{"namespace": "artist", "name": "alpha"}, "version": tag.Icon}
+	if w := viewerCall(t, v, "", "tag-icon", req); w.Code != 401 {
+		t.Fatal("图标需要登录", w.Code)
+	}
+	for range 2 {
+		w := viewerCall(t, v, "phone", "tag-icon", req)
+		cfg, err := png.DecodeConfig(w.Body)
+		if err != nil || w.Code != 200 || w.Header().Get("Content-Type") != "image/png" || w.Header().Get("X-Version") != tag.Icon ||
+			cfg.Width != 8 || cfg.Height != 9 {
+			t.Fatal("应返回当前小图标", w.Code, w.Header(), cfg, err)
+		}
+	}
+	req["url"] = "https://example.invalid"
+	ask(t, v, "tag-icon", req, "invalid")
+	delete(req, "url")
+	editPack(t, s, "UPDATE tag_definitions SET display_name=?", icon(257))
+	ask(t, v, "tag-icon", req, "unavailable")
+	req["version"] = ask(t, v, "detail", detail, "").Card.Members[0].TagDetails[0].Icon
+	ask(t, v, "tag-icon", req, "unavailable")
+	editPack(t, s, "UPDATE tag_definitions SET display_name=?", icon(8))
+	editPack(t, s, "DELETE FROM tags")
+	req["version"] = tag.Icon
+	ask(t, v, "tag-icon", req, "unavailable")
 }
 
 func TestViewerPaginationPinsCommittedIndex(t *testing.T) {
@@ -257,12 +380,24 @@ func TestViewerDetailRevalidatesPackAndProgressPath(t *testing.T) {
 	if !d.Card.Members[0].Readable || d.Card.Members[0].Group != "Artist" || d.Card.Members[0].PathID != m.PathID {
 		t.Fatal("详情应验证当前包", d)
 	}
+	countReq := body{"epoch": got.Library.Epoch, "cardId": card.CardID, "operation": "counts"}
+	counts := ask(t, v, "detail", countReq, "")
+	if c := counts.Card.Members[0]; c.PageCount != 2 || c.BookID != m.BookID || c.PathID != m.PathID || c.Status != m.Status || !c.Readable {
+		t.Fatal("列表统计应提供登记信息和实际页数", c)
+	}
+	countReq["version"] = counts.Version
+	if !ask(t, v, "detail", countReq, "").Unchanged {
+		t.Fatal("列表页数版本不稳定")
+	}
 	req["version"] = d.Version
 	if !ask(t, v, "detail", req, "").Unchanged {
 		t.Fatal("详情版本不稳定")
 	}
 	if err := os.Rename(path, path+".bak"); err != nil {
 		t.Fatal(err)
+	}
+	if missing := ask(t, v, "detail", countReq, ""); missing.Unchanged || missing.Card.Members[0].PageCount != 0 {
+		t.Fatal("缺包应使列表页数失效", missing)
 	}
 	missing := ask(t, v, "detail", req, "").Card.Members[0]
 	if missing.PageCount != 0 || missing.Readable || missing.Reason == "" || missing.PathID != m.PathID {
@@ -917,7 +1052,7 @@ func BenchmarkViewerCatalog(b *testing.B) {
 }
 
 func TestViewerBasicReadOnlyCopy(t *testing.T) {
-	path := database(t, schema+`; INSERT INTO manga(gid,title,status,updated_at) VALUES ('ehv:9','雨','packed',CURRENT_TIMESTAMP)`)
+	path := database(t, schema+`; INSERT INTO manga(gid,title,status,updated_at,language) VALUES ('ehv:9','雨','packed',CURRENT_TIMESTAMP,'中文')`)
 	s := library.New(func() (string, error) { return path, nil })
 	v := viewerAt(t, s, t.TempDir())
 	ask(t, v, "catalog", body{}, "no_library")
@@ -931,6 +1066,10 @@ func TestViewerBasicReadOnlyCopy(t *testing.T) {
 	detail := ask(t, v, "detail", body{"epoch": got.Library.Epoch, "cardId": got.Cards[0].CardID}, "")
 	if len(detail.Card.Members) != 1 || detail.Card.Members[0].Readable {
 		t.Fatal(detail)
+	}
+	req := body{"epoch": got.Library.Epoch, "cardId": got.Cards[0].CardID, "operation": "metadata"}
+	if m := ask(t, v, "detail", req, "").Card.Members[0]; m.Language != "中文" || m.Notes != "" || m.TagDetails == nil || m.Readable {
+		t.Fatal("缺少备注列和标签表的只读库仍应返回已有资料", m)
 	}
 	ask(t, v, "open", body{"epoch": got.Library.Epoch, "pathId": "fake", "bookId": "ehv:9"}, "unavailable")
 }

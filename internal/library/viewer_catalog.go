@@ -4,37 +4,40 @@ import (
 	"cmp"
 	"crypto/rand"
 	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-type viewerMember struct {
-	BookID   string `json:"bookId"`
-	PathID   string `json:"pathId"`
-	Title    string `json:"title"`
-	Chapter  string `json:"chapter"`
-	Special  bool   `json:"special"`
-	Status   string `json:"status"`
-	Readable bool   `json:"readable"`
-	Reason   string `json:"reason"`
-	*viewerMetadata
+type ShelfMember struct {
+	BookID    string `json:"bookId"`
+	PathID    string `json:"pathId"`
+	Title     string `json:"title"`
+	Chapter   string `json:"chapter"`
+	Special   bool   `json:"special"`
+	Status    string `json:"status"`
+	Readable  bool   `json:"readable"`
+	Reason    string `json:"reason"`
+	PageCount int    `json:"pageCount,omitempty"`
+	*ShelfMetadata
 }
 
-type viewerCard struct {
-	CardID   string         `json:"cardId"`
-	SeriesID string         `json:"seriesId"`
-	Title    string         `json:"title"`
-	Cover    string         `json:"cover"`
-	GroupIDs []string       `json:"groupIds"`
-	Members  []viewerMember `json:"members"`
+type ShelfCard struct {
+	CardID   string        `json:"cardId"`
+	SeriesID string        `json:"seriesId"`
+	Title    string        `json:"title"`
+	Cover    string        `json:"cover"`
+	GroupIDs []string      `json:"groupIds"`
+	Members  []ShelfMember `json:"members"`
 }
 
-type viewerGroup struct {
-	ID   string `json:"groupId"`
-	Name string `json:"name"`
-	Kind string `json:"kind"`
+type ShelfGroup struct {
+	ID   string    `json:"groupId"`
+	Name string    `json:"name"`
+	Kind string    `json:"kind"`
+	Tag  *ShelfTag `json:"tag,omitempty"`
 }
 
 type viewerCatalog struct {
@@ -45,14 +48,14 @@ type viewerCatalog struct {
 	SnapshotID string          `json:"snapshotId"`
 	Cursor     string          `json:"cursor"`
 	Unchanged  bool            `json:"unchanged"`
-	Groups     []viewerGroup   `json:"groups"`
-	Cards      []viewerCard    `json:"cards"`
+	ShelfCatalog
 }
 
 type shelfBook struct {
-	viewerMember
+	ShelfMember
 	row                         int64
 	folder, subtitle, recovered string
+	authors                     []Tag
 	membership                  []seriesEntry
 	rel                         string
 }
@@ -157,26 +160,58 @@ func (scope viewerScope) readShelf(db sqliteReader) (shelfData, error) {
 			shelf.claims[targetKey(reserved)]++
 		}
 		book.membership = links[book.BookID]
+		book.authors = authors[book.BookID].authors
 		if book.Status == "pending" {
 			book.folder = "_unknown"
 		} else if book.folder == "" {
-			book.folder = authorFolder(authors[book.BookID].authors)
+			book.folder = authorFolder(book.authors)
 		}
 		shelf.books = append(shelf.books, book)
 	}
 	return shelf, rows.Err()
 }
 
-func groupFor(folder string, pending bool) viewerGroup {
+func groupFor(folder string, pending bool) ShelfGroup {
 	switch {
 	case pending:
-		return viewerGroup{"pending", "待整理", "pending"}
+		return ShelfGroup{ID: "pending", Name: "待整理", Kind: "pending"}
 	case folder == "_unknown":
-		return viewerGroup{"unknown", "未分组", "unknown"}
+		return ShelfGroup{ID: "unknown", Name: "未分组", Kind: "unknown"}
 	case folder == "多作者":
-		return viewerGroup{"multiple", folder, "multiple"}
+		return ShelfGroup{ID: "multiple", Name: folder, Kind: "multiple"}
 	default:
-		return viewerGroup{"folder:" + viewerDigest([]byte(folder)), folder, "folder"}
+		// A computed folder can be an author's original tag name.
+		label := folder
+		if hasTagPicture(folder) {
+			label = cmp.Or(viewerTagText(folder), "未命名分组")
+		}
+		return ShelfGroup{ID: "folder:" + viewerDigest([]byte(folder)), Name: label, Kind: "folder"}
+	}
+}
+
+// Match raw folder names before stripping pictures. A present nil entry
+// means multiple identities matched and keeps later books from choosing one.
+type shelfGroupTags map[string]*Tag
+
+func (matches shelfGroupTags) add(folder string, authors []Tag) {
+	for i := range authors {
+		t := &authors[i]
+		if strings.TrimSpace(t.Name) == "" {
+			continue
+		}
+		if folder != t.Name && folder != t.DisplayName && folder != tagFolder(*t) {
+			// Saved translations may be older than the tag dictionary.
+			prefix, ok := strings.CutSuffix(folder, " ("+t.Name+")")
+			if !ok || strings.TrimSpace(prefix) == "" {
+				continue
+			}
+		}
+		if prior, seen := matches[folder]; !seen {
+			matches[folder] = t
+		} else if prior == nil || prior.Namespace != t.Namespace || prior.Name != t.Name {
+			matches[folder] = nil
+			return
+		}
 	}
 }
 
@@ -184,9 +219,10 @@ func (s shelfData) exclusive(rel string) bool {
 	return rel != "" && s.claims[targetKey(rel)] == 1
 }
 
-func (s shelfData) fold(scope viewerScope) *viewerCatalog {
-	result := &viewerCatalog{Library: scope.ViewerLibrary, Cards: []viewerCard{}, Groups: []viewerGroup{groupFor("", true)}}
+func (s shelfData) fold(scope viewerScope) *ShelfCatalog {
+	result := &ShelfCatalog{Cards: []ShelfCard{}, Groups: []ShelfGroup{groupFor("", true)}}
 	groups := map[string]bool{}
+	tags := shelfGroupTags{}
 	series := map[int]int{}
 	type link struct {
 		book  *shelfBook
@@ -203,9 +239,10 @@ func (s shelfData) fold(scope viewerScope) *viewerCatalog {
 		}
 		if b.Status != "pending" {
 			groups[b.folder] = true
+			tags.add(b.folder, b.authors)
 		}
 		if len(b.membership) == 0 {
-			result.Cards = append(result.Cards, viewerCard{CardID: "book:" + b.BookID, Title: b.Title, GroupIDs: []string{groupFor(b.folder, b.Status == "pending").ID}, Members: []viewerMember{b.viewerMember}, Cover: b.BookID})
+			result.Cards = append(result.Cards, ShelfCard{CardID: "book:" + b.BookID, Title: b.Title, GroupIDs: []string{groupFor(b.folder, b.Status == "pending").ID}, Members: []ShelfMember{b.ShelfMember}, Cover: b.BookID})
 			continue
 		}
 		slices.SortFunc(b.membership, func(a, b seriesEntry) int { return cmp.Or(strings.Compare(a.name, b.name), cmp.Compare(a.id, b.id)) })
@@ -218,7 +255,7 @@ func (s shelfData) fold(scope viewerScope) *viewerCatalog {
 				index = len(result.Cards)
 				series[entry.id] = index
 				id := s.seriesID(entry.id)
-				result.Cards = append(result.Cards, viewerCard{CardID: "series:" + id, SeriesID: id, Title: entry.name})
+				result.Cards = append(result.Cards, ShelfCard{CardID: "series:" + id, SeriesID: id, Title: entry.name})
 			}
 			byCard[index] = append(byCard[index], link{b, entry})
 		}
@@ -232,20 +269,25 @@ func (s shelfData) fold(scope viewerScope) *viewerCatalog {
 			delete(groups, name)
 		}
 	}
-	start := len(result.Groups)
-	for name := range groups {
-		result.Groups = append(result.Groups, groupFor(name, false))
+	// Keep the desktop folder order even when stripping an image changes a label.
+	for _, name := range slices.Sorted(maps.Keys(groups)) {
+		group := groupFor(name, false)
+		if t := tags[name]; t != nil {
+			tag := ShelfTag{DisplayName: t.DisplayName}
+			tag.Namespace, tag.Name = t.Namespace, t.Name
+			group.Tag = new(tag.cleaned())
+		}
+		result.Groups = append(result.Groups, group)
 	}
-	slices.SortFunc(result.Groups[start:], func(a, b viewerGroup) int { return strings.Compare(a.Name, b.Name) })
 	for i, links := range byCard {
 		card := &result.Cards[i]
 		slices.SortFunc(links, func(a, b link) int { return cmp.Compare(a.entry.rank, b.entry.rank) })
 		var keys []chapterKey
 		var books []readingChapter
-		members := map[string]viewerMember{}
+		members := map[string]ShelfMember{}
 		for _, l := range links {
 			b := l.book
-			m := b.viewerMember
+			m := b.ShelfMember
 			if l.entry.chapter != nil {
 				m.Chapter = *l.entry.chapter
 			}
@@ -282,7 +324,7 @@ func (s viewerSnapshot) batch(start int) *viewerCatalog {
 	end := min(start+catalogBatch, len(result.Cards))
 	if start > 0 {
 		result.Removed = []viewerRemoval{}
-		result.Groups = []viewerGroup{}
+		result.Groups = []ShelfGroup{}
 	}
 	if end < len(result.Cards) {
 		result.Cursor = result.SnapshotID + "." + strconv.Itoa(end)
@@ -292,6 +334,14 @@ func (s viewerSnapshot) batch(start int) *viewerCatalog {
 }
 
 func (v *Viewer) catalog(scope viewerScope, req viewerRequest) (*viewerCatalog, *viewerError) {
+	if req.Tag != nil {
+		// The original quick search accepts just one tag. Combined
+		// searches always use the array, even with a single selected tag.
+		if req.Tags != nil || strings.TrimSpace(req.Query) != "" {
+			return nil, invalidRequest
+		}
+		req.Tags = []ShelfTagKey{*req.Tag}
+	}
 	if req.Cursor != "" {
 		id, offset, _ := strings.Cut(req.Cursor, ".")
 		start, err := strconv.Atoi(offset)
@@ -308,13 +358,13 @@ func (v *Viewer) catalog(scope viewerScope, req viewerRequest) (*viewerCatalog, 
 		}
 		return nil, expiredViewer
 	}
-	shelf, err := readSnapshot(v.books, scope.readShelf)
-	if err != nil {
-		return nil, retryViewer
+	index, books, problem := v.shelf(scope).list(ShelfFilter{Query: req.Query, Tags: req.Tags})
+	if problem != nil {
+		return nil, problem
 	}
-	result := shelf.fold(scope)
+	result := &viewerCatalog{Library: scope.ViewerLibrary, ShelfCatalog: *index}
 	v.mu.Lock()
-	if err := v.rememberPathsLocked(scope, shelf.books); err != nil {
+	if err := v.rememberPathsLocked(scope, books); err != nil {
 		v.mu.Unlock()
 		return nil, retryViewer
 	}
@@ -324,8 +374,8 @@ func (v *Viewer) catalog(scope viewerScope, req viewerRequest) (*viewerCatalog, 
 	result.Version = viewerDigest(encoded)
 	if result.Version == req.Version {
 		result.Unchanged = true
-		result.Groups = []viewerGroup{}
-		result.Cards = []viewerCard{}
+		result.Groups = []ShelfGroup{}
+		result.Cards = []ShelfCard{}
 		return result, nil
 	}
 	result.SnapshotID = rand.Text()

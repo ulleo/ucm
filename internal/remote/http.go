@@ -148,7 +148,7 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		reply(w, 200, struct{}{})
 	case "/v1/update/info", "/v1/update/apk":
 		s.update(w, r)
-	case "/v1/catalog", "/v1/detail", "/v1/cover", "/v1/open", "/v1/page", "/v1/check", "/v1/close":
+	case "/v1/catalog", "/v1/detail", "/v1/tags", "/v1/tag-icon", "/v1/cover", "/v1/open", "/v1/page", "/v1/check", "/v1/close":
 		s.mu.Lock()
 		code := a.compatibility
 		s.mu.Unlock()

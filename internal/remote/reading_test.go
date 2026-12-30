@@ -28,6 +28,24 @@ func TestRemoteRevocationAfterPagePrefetch(t *testing.T) {
 	tv := v.login(t, "电视")
 	scope := v.post(t, "session", phone, protocols, 200)["library"].(map[string]any)
 	epoch := scope["epoch"].(string)
+	query := fmt.Sprintf(`{"epoch":%q,"query":"雨"}`, epoch)
+	tag := fmt.Sprintf(`{"epoch":%q,"tag":{"namespace":"artist","name":"合成作者"}}`, epoch)
+	rejectSearch := func(token string) {
+		t.Helper()
+		for _, req := range []struct{ path, body string }{
+			{"catalog", query}, {"catalog", tag}, {"tags", query}, {"tag-icon", tag},
+		} {
+			if got := v.post(t, req.path, token, req.body, 401); got["code"] != "unauthorized" || got["cards"] != nil || got["tags"] != nil {
+				t.Fatal("未授权设备不应取得搜索结果或图标", req.path, got)
+			}
+		}
+	}
+	rejectSearch("")
+	if got := v.post(t, "catalog", phone, query, 200); len(got["cards"].([]any)) != 1 {
+		t.Fatal("已登录设备无法搜索标题", got)
+	}
+	v.post(t, "catalog", phone, tag, 200)
+	v.post(t, "tags", phone, query, 200)
 	catalog := v.post(t, "catalog", phone, fmt.Sprintf(`{"epoch":%q}`, epoch), 200)
 	card := catalog["cards"].([]any)[0].(map[string]any)
 	detail := v.post(t, "detail", phone, fmt.Sprintf(`{"epoch":%q,"cardId":%q}`, epoch, card["cardId"]), 200)
@@ -68,6 +86,8 @@ func TestRemoteRevocationAfterPagePrefetch(t *testing.T) {
 	if _, err := s.RemoveDevice(device.ID); err != nil {
 		t.Fatal(err)
 	}
+	rejectSearch(phone)
+	v.post(t, "tags", tv, query, 200)
 	for _, path := range []string{"check", "page"} {
 		if got := v.post(t, path, phone, check, 401); got["code"] != "unauthorized" || got["size"] != nil {
 			t.Fatal("撤权后仍能使用原阅读会话", got)
