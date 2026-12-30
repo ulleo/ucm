@@ -27,7 +27,7 @@ ucm 可以将本地图片目录、ZIP 和 EhViewer 下载的漫画放在同一�
 | macOS 13 及以上，Apple 芯片 | `ucm-v…-macOS-arm64.dmg` | 打开镜像，将 `ucm.app` 拖入「应用程序」。 |
 | macOS 13 及以上，Intel 处理器 | `ucm-v…-macOS-x64.dmg` | 打开镜像，将 `ucm.app` 拖入「应用程序」。 |
 | Windows x64 | `ucm-v…-windows-x64.zip` | 解压后运行 `ucm.exe`，需要 WebView2。 |
-| Android 8.0 及以上的手机、电视或盒子 | `ucm-viewer-<版本号>.apk` | 两端安装同一份 [ucm Viewer](#手机和电视远程阅读)，也可从配套桌面版离线导出。 |
+| Android 11 及以上的手机、电视或盒子 | `ucm-viewer-<版本号>.apk` | 两端安装同一份 [ucm Viewer](#手机和电视远程阅读)，也可从配套桌面版离线导出。 |
 
 在苹果菜单打开「关于本机」。芯片为 Apple M 系列时选 `arm64`，处理器为 Intel 时选 `x64`。只需下载对应的一份。旧版本若仅提供 `macOS-universal.dmg`，两种 Mac 都可使用。
 

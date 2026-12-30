@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
-import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
@@ -171,11 +170,9 @@ internal class Device(private val context: Context) {
         store.deleteEntry(alias)
     }
 
-    @Suppress("DEPRECATION")
     private fun PackageInfo.identity(): PackageIdentity {
-        val signers = if (Build.VERSION.SDK_INT >= 28) signingInfo?.apkContentsSigners else signatures
-        val code = if (Build.VERSION.SDK_INT >= 28) longVersionCode else versionCode.toLong()
-        return PackageIdentity(packageName, code, versionName.orEmpty(), signers.orEmpty().map { it.toCharsString() }.toSet())
+        val signers = signingInfo?.apkContentsSigners.orEmpty().map { it.toCharsString() }.toSet()
+        return PackageIdentity(packageName, longVersionCode, versionName.orEmpty(), signers)
     }
 
     // A successful replacement terminates the old process before its result
@@ -195,7 +192,7 @@ internal class Device(private val context: Context) {
     suspend fun download(connection: Connection, token: String, update: Update): File {
         val directory = File(context.cacheDir, "installer").apply { mkdirs() }
         val apk = File.createTempFile("viewer-", ".apk", directory)
-        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val flags = PackageManager.GET_SIGNING_CERTIFICATES
         val installed = context.packageManager.getPackageInfo(context.packageName, flags).identity()
         connection.download(token, update, apk, installed) {
             context.packageManager.getPackageArchiveInfo(it.absolutePath, flags)?.identity()

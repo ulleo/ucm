@@ -15,7 +15,7 @@ const manifestFile = join(dir, manifestName)
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const tools = join(sdk ?? '', 'build-tools', '37.0.0')
 const windows = process.platform === 'win32'
-export const notes = '手机和电视在电脑改密后保留原地址和备用地址，选中线路即可用新密码登录。电脑身份变更后，可从局域网或内网穿透重新配对。手机离线时也能删除连接配置，保留阅读记录和收藏。手机和电视可按标题、标签原名或译名搜索，支持多个标签组合筛选。点标签快搜后用＋收藏，在书架右侧管理。单本分栏展示资料，系列汇总去重，章节缩略图查看详情，文字直接阅读。手机左侧菜单可切换夜间模式和搜索分组，左滑打开收藏。详情用封面铺满背景，竖屏从底部选章，横屏左侧固定封面，右侧查看资料、阅读和选章。请配套更新电脑端 UCM 以显示完整资料和标签图标。慢网下滑动、音量键、进度条和遥控器翻页可先到占位页，缓存和预加载可调。'
+export const notes = '本版手机和电视均需 Android 11 或更高版本。电视左栏与书架并排显示，分组和收藏各有子菜单，设置和刷新固定在底部。作品和分组搜索支持遥控器收起输入法。电视阅读时常显页码，按确认或菜单键打开进度条，左右预选，长按加速，确认跳页。电视也可按册选择自动识别、左右翻页或上下连读，与手机分开记忆。电视优先保留下一页和刚看过的内容，减少顺翻时的重复解码和快速回翻时的等待。'
 const development = process.env.UCM_RELEASE_TAG === undefined
 
 export function sourceDigest() {
