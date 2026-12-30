@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   allowNetwork, checkViewerUpdate, exportAPK, remoteState, removeDevice, retry, reuse,
-  setBackground, setColorTrayIcon, setEnabled, setPassword, setViewerProxy, setViewerTrials, type RemoteNetwork, type RemoteState,
+  setBackground, setColorTrayIcon, setEnabled, setPassword, setPort, setViewerProxy, setViewerTrials, type RemoteNetwork, type RemoteState,
 } from './remote'
 import monoIcon from '../tray.svg'
 
@@ -38,9 +38,40 @@ function listeningPort(network: RemoteNetwork) {
 const networks = computed(() => state.value?.networks.map(n => ({ ...n, port: listeningPort(n) })) ?? [])
 const servicePorts = computed(() => {
   const listening = networks.value.filter(n => n.port)
-  // When a port is occupied, only the affected interface moves to another port.
+  // In automatic mode an occupied port can move just one interface to another port.
   return listening.every(n => n.port === listening[0].port) ? listening.slice(0, 1) : listening
 })
+
+const portMode = ref('auto')
+const portText = ref('')
+// A failed status poll temporarily clears state. Keep the draft until the saved port changes.
+const fixedPort = computed<number>(last => state.value?.fixedPort ?? last ?? 0)
+watch(fixedPort, fixed => {
+  portMode.value = fixed ? 'manual' : 'auto'
+  portText.value = fixed ? String(fixed) : ''
+})
+
+function selectPortMode() {
+  if (portMode.value === 'manual') {
+    const current = servicePorts.value.length === 1 ? servicePorts.value[0].port : undefined
+    portText.value = String(fixedPort.value || current || '')
+  }
+}
+
+const selectedPort = computed(() => {
+  if (portMode.value === 'auto') return 0
+  const value = Number(portText.value)
+  if (/^\d+$/.test(portText.value) && value > 0 && value <= 65535) return value
+})
+const portToApply = computed(() => busy.value || selectedPort.value === fixedPort.value ? undefined : selectedPort.value)
+
+async function savePort() {
+  const port = portToApply.value
+  if (port === undefined) return
+  serviceChange.value = '正在应用端口…'
+  await apply(() => setPort(port))
+  serviceChange.value = ''
+}
 
 let request = 0
 let timer: ReturnType<typeof setTimeout>
@@ -181,6 +212,30 @@ onBeforeUnmount(() => {
             <template v-else>尚未监听</template>
           </dd>
         </dl>
+        <div class="space-y-2">
+          <div class="flex flex-wrap items-center gap-3">
+            <label for="port-mode">端口设置</label>
+            <select id="port-mode" v-model="portMode" :disabled="busy" class="rounded-lg border border-slate-300 px-2 py-1.5"
+                    @change="selectPortMode">
+              <option value="auto">自动分配</option>
+              <option value="manual">手动指定</option>
+            </select>
+            <input v-if="portMode === 'manual'" v-model.trim="portText" inputmode="numeric" placeholder="1–65535"
+                   aria-label="端口号" aria-describedby="port-hint" :aria-invalid="selectedPort === undefined"
+                   class="w-28 rounded-lg border border-slate-300 px-3 py-1.5 outline-teal-700"
+                   :disabled="busy" @keydown.enter.prevent="savePort">
+            <button type="button" class="secondary" :disabled="portToApply === undefined"
+                    @click="savePort">应用端口</button>
+            <span v-if="selectedPort !== fixedPort" class="text-slate-600">
+              {{ fixedPort ? '当前固定为 ' + fixedPort : '当前为自动分配' }}
+            </span>
+          </div>
+          <p v-if="portMode === 'manual'" id="port-hint" :class="selectedPort === undefined ? 'text-amber-800' : 'hint'">
+            <template v-if="selectedPort === undefined">请输入 1 到 65535 之间的整数。</template>
+            <template v-else-if="!state.enabled || networks.every(n => n.mode === 'deny')">先保存端口，开启服务并允许网络后才会检查占用。</template>
+            <template v-else>所有允许的网络使用同一端口。端口被占用时不会自动更换。</template>
+          </p>
+        </div>
         <div v-if="state.code" class="rounded-lg bg-teal-50 px-4 py-3 text-teal-950">
           校验码 <code class="ml-2 select-text font-semibold">{{ state.code }}</code>
           <p class="mt-1 text-teal-800">首次连接时，请先确认两端校验码一致，再在 Viewer 输入密码。</p>

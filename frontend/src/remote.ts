@@ -12,6 +12,7 @@ export interface RemoteNetwork {
 
 export interface RemoteState {
   enabled: boolean
+  fixedPort: number
   background: boolean
   colorTrayIcon: boolean
   loginStart: boolean
@@ -34,6 +35,7 @@ export interface RemoteState {
 
 export const remoteState = (): Promise<RemoteState> => Call.ByName(remote + '.State')
 export const setEnabled = (enabled: boolean): Promise<RemoteState> => Call.ByName(remote + '.SetEnabled', enabled)
+export const setPort = (port: number): Promise<RemoteState> => Call.ByName(remote + '.SetPort', port)
 export const setBackground = (background: boolean, loginStart: boolean): Promise<RemoteState> =>
   Call.ByName(remote + '.SetBackground', background, loginStart)
 export const setColorTrayIcon = (color: boolean): Promise<RemoteState> => Call.ByName(remote + '.SetColorTrayIcon', color)
