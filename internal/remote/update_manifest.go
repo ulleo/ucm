@@ -35,14 +35,26 @@ func validRelease(version string) bool {
 }
 
 func (p Package) validVersion() bool {
+	return p.validChannelVersion(false)
+}
+
+func (p Package) validChannelVersion(trial bool) bool {
 	version, build, _ := strings.Cut(p.VersionName, "+")
+	if trial {
+		var ok bool
+		version, ok = strings.CutSuffix(version, "-dev")
+		if !ok || p.Preview || p.VersionCode%1000 == 0 {
+			return false
+		}
+	}
 	fields := buildPattern.FindStringSubmatch(build)
 	if !validRelease(version) || p.Preview != strings.Contains(version, "-preview.") || fields == nil {
 		return false
 	}
 	_, err := time.Parse("20060102", fields[1])
 	sequence, parseErr := strconv.Atoi(fields[2])
-	return err == nil && parseErr == nil && sequence <= p.VersionCode && p.VersionCode <= 2100000000
+	return err == nil && parseErr == nil && (trial || sequence <= p.VersionCode) &&
+		p.VersionCode >= 1 && p.VersionCode <= 2100000000
 }
 
 // Keep in sync with viewerPayload in viewer-package.mjs. All fields except
@@ -54,10 +66,14 @@ func (m viewerManifest) payload() []byte {
 }
 
 func signedPackage(manifest []byte, pin string, preview bool) *Package {
+	return verifiedPackage(manifest, pin, preview, false)
+}
+
+func verifiedPackage(manifest []byte, pin string, preview, trial bool) *Package {
 	var m viewerManifest
 	if len(manifest) > library.MaxViewerManifestSize || json.Unmarshal(manifest, &m) != nil ||
 		m.CertificateSHA256 != pin || viewerDigest(m.Certificate) != pin ||
-		m.ApplicationID != "com.ulleo.ucm.viewer" || !m.validVersion() || m.Preview && !preview ||
+		m.ApplicationID != "com.ulleo.ucm.viewer" || !m.validChannelVersion(trial) || m.Preview && !preview ||
 		m.Size < 1 || m.Size > library.MaxViewerAPKSize || !hashPattern.MatchString(m.SHA256) ||
 		!hashPattern.MatchString(m.SourceSHA256) || strings.TrimSpace(m.Notes) == "" ||
 		m.ConnectionMin < 1 || m.ReadingMin < 1 || !m.compatible() {

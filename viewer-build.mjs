@@ -15,10 +15,10 @@ const manifestFile = join(dir, manifestName)
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const tools = join(sdk ?? '', 'build-tools', '37.0.0')
 const windows = process.platform === 'win32'
-const notes = '手机和电视提前加载相邻几页，短时复用已确认的内容。预加载失败时等翻到该页再试。手机横划时已加载的邻页直接显示，等待较久才显示页码，加载圈随占位移动。条漫松手后会惯性滑动，按住即停。优化分类抽屉，按住音量键可连续翻页。首连、书架、详情和设置统一字号与间距，阅读设置移到右下角。普通更新改在侧栏「设置」旁用圆点提示。'
+export const notes = '手机和电视均可在应用内识别并安装 UCM 提供的本机试用版。首次接收需在新版 UCM 开启「提供本机试用版」。'
 const development = process.env.UCM_RELEASE_TAG === undefined
 
-function sourceDigest() {
+export function sourceDigest() {
   // 指纹只包括安装包的输入，忽略测试、文档、构建缓存和本机 SDK 配置。
   const files = ['settings.gradle.kts', 'gradle.properties', 'app/build.gradle.kts']
   for (const file of readdirSync('viewer/app/src/main', { recursive: true, withFileTypes: true })) {
@@ -80,17 +80,29 @@ function previousPackage(channel) {
   return info
 }
 
+// 本机试用从标准输入首行读口令，公开发布仍从签名步骤的环境读取。
+export function signManifest(info, key, local) {
+  const payload = viewerPayload(info)
+  const newline = local?.password.at(-1) === 10 ? '' : '\n'
+  const input = local ? Buffer.concat([local.password, Buffer.from(newline), payload]) : payload
+  const args = ['viewer-sign.java', key]
+  if (local) args.push(local.alias)
+  try {
+    const output = execFileSync('java', args, { input, encoding: 'utf8' })
+    const [certificate, signature] = output.trim().split(/\r?\n/)
+    return { ...info, certificate, signature }
+  } finally {
+    input.fill(0)
+  }
+}
+
 function finish(file, info, key) {
   const apk = readFileSync(file)
   const certificate = inspect(file, info)
   info.certificateSha256 = certificate
   info.size = apk.length
   info.sha256 = digest(apk)
-  if (key) {
-    const output = execFileSync('java', ['viewer-sign.java', key], { input: viewerPayload(info), encoding: 'utf8' })
-    const [certificate, signature] = output.trim().split(/\r?\n/)
-    Object.assign(info, { certificate, signature })
-  }
+  if (key) info = signManifest(info, key)
   verifyViewer(apk, info, certificate, { development })
   writeFileSync(apkFile, apk)
   writeFileSync(manifestFile, JSON.stringify(info, null, 2) + '\n')

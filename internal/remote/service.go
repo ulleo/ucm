@@ -18,6 +18,7 @@ import (
 
 type Options struct {
 	StateDir        string
+	TrialDir        string
 	Books           *library.Service
 	ComputerName    string
 	Version         string
@@ -49,11 +50,14 @@ type State struct {
 	CanCheckUpdate bool                    `json:"canCheckUpdate"`
 	CheckingUpdate bool                    `json:"checkingUpdate"`
 	UpdateStatus   string                  `json:"updateStatus"`
+	ViewerTrials   bool                    `json:"viewerTrials"`
+	TrialStatus    string                  `json:"trialStatus"`
 	Bindings       []library.ViewerBinding `json:"bindings"`
 }
 
 type config struct {
 	Background, LoginStart bool
+	ViewerTrials           bool `json:"viewerTrials"`
 	Enabled                bool
 	Salt, Verifier         []byte
 	Root, Sealed           []byte
@@ -94,7 +98,9 @@ func New(options Options) *Service {
 		}
 		return s
 	}
+	s.updates.trial.dir = options.TrialDir
 	s.updates.init(options, s.settings)
+	s.updates.setTrials(s.cfg.ViewerTrials && s.failure == nil)
 	for _, grant := range s.cfg.Grants {
 		s.authorize(grant)
 	}
@@ -171,6 +177,7 @@ func (s *Service) save(next config) error {
 }
 
 func (s *Service) State() State {
+	s.updates.refreshTrial()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.state()
@@ -199,6 +206,7 @@ func (s *Service) Retry() (State, error) {
 		s.identity = nil
 		s.failure = s.load()
 		s.updates.attach(s.settings)
+		s.updates.setTrials(s.cfg.ViewerTrials && s.failure == nil)
 		for _, g := range s.cfg.Grants {
 			s.authorize(g)
 		}
@@ -216,6 +224,7 @@ func (s *Service) Retry() (State, error) {
 func (s *Service) state() State {
 	out := State{Enabled: s.cfg.Enabled, HasPassword: len(s.cfg.Verifier) != 0, Status: "已关闭", ComputerName: s.options.ComputerName, Code: checksum(s.cfg.Root)}
 	out.Background, out.LoginStart = s.cfg.Background, s.cfg.LoginStart
+	out.ViewerTrials = s.cfg.ViewerTrials
 	out.Networks = s.refresh()
 	s.updates.state(&out)
 	out.Bindings = []library.ViewerBinding{}

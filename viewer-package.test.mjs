@@ -1,15 +1,33 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { digest, protocol, viewerVersion, verifyViewer, verifyAndroid, verifyManifest, verifyEmbedded, viewerChecksum, viewerPayload } from './viewer-package.mjs'
 import { releasePlan } from './viewer-release.mjs'
+import { deliverTrial, trialHistory, trialVersion } from './viewer-trial.mjs'
+import { signManifest } from './viewer-build.mjs'
 
 const history = [
   'unrelated-tag', 'android-0.2.0-preview.1-2', 'android-0.1.0-4', 'v0.2.0-preview.1', 'v0.1.0', 'v0.0.9',
 ].map(tag_name => ({ tag_name, prerelease: tag_name.includes('-preview.') }))
+
+test('试用包只读取发布流程认可的两渠道最新清单，拒绝错误标签、渠道或独立版本', () => {
+  const stable = { versionName: '0.1.0+20261230.1', preview: false }
+  const beta = { versionName: '0.2.0-preview.1+20261230.2', preview: true }
+  const invalid = ['android-0.1.0', 'v0.1.0-1'].map(tag_name => ({ tag_name, prerelease: false }))
+  const tags = []
+  assert.deepEqual(trialHistory([...invalid, ...history], tag => {
+    tags.push(tag)
+    return tag.includes('-preview.') ? beta : stable
+  }), [beta, stable])
+  assert.deepEqual(tags, ['android-0.2.0-preview.1-2', 'android-0.1.0-4'])
+  assert.throws(() => trialHistory([{ ...history[1], prerelease: false }], () => beta), /渠道/)
+  assert.throws(() => trialHistory(history, () => stable), /清单/)
+  assert.throws(() => trialHistory(history.slice(4), () => beta), /清单/)
+  assert.deepEqual(trialHistory(history.slice(3), () => stable), [stable, stable])
+})
 
 test('四次旧桌面预览不含 Viewer，首发、独立更新和下次桌面复用连续衔接', () => {
   const releases = [4, 3, 2, 1].map(n => ({ tag_name: 'v0.1.0-preview.' + n, prerelease: true }))
@@ -25,14 +43,14 @@ test('四次旧桌面预览不含 Viewer，首发、独立更新和下次桌面�
   const update = plan('android-0.1.0-1')
   assert.equal(update.stable, 'v0.1.0')
   assert.equal(update.preview, '')
-  const two = { ...protocol, ...viewerVersion(update.desktop.slice(1), '20261230', 'b', one), sourceSha256: 'b' }
-  assert.equal(two.versionCode, 2)
-  assert.equal(two.versionName, '0.1.0+20261230.2')
+  const two = { ...protocol, versionName: '0.1.0+20261230.2', versionCode: 2, preview: false, sourceSha256: 'b' }
   releases.unshift({ tag_name: 'android-0.1.0-1', prerelease: false })
   const desktop = plan('v0.1.1')
   assert.equal(desktop.stable, 'android-0.1.0-1')
   assert.equal(desktop.previousDesktop, 'v0.1.0')
   assert.equal(viewerVersion(desktop.desktop.slice(1), '20261231', 'b', two), two)
+  assert.deepEqual(viewerVersion('0.1.0', '20261230', 'c', two),
+    { versionName: '0.1.0+20261230.3', versionCode: 1000, preview: false })
 })
 
 test('Android 发布只借同渠道当前桌面版本，两个渠道分别保留最新 Viewer，不混入桌面版历史', () => {
@@ -76,21 +94,28 @@ test('预览包发布后正式桌面仍可复用原正式包，新包按全局�
   assert.equal(next('0.1.1', 'a'), stable)
   assert.equal(next('0.2.0-preview.2', 'b'), beta)
   const promoted = next('0.2.0', 'b')
-  assert.deepEqual(promoted, { versionName: '0.2.0+20261228.3', versionCode: 44, preview: false })
+  assert.deepEqual(promoted, { versionName: '0.2.0+20261228.3', versionCode: 1000, preview: false })
   const newest = { ...protocol, ...promoted, sourceSha256: 'b' }
   assert.equal(viewerVersion('0.2.1-preview.1', '20261229', 'b', newest, beta), newest)
-  assert.equal(viewerVersion('0.2.1-preview.1', '20261229', 'a', newest, beta).versionCode, 45)
+  assert.equal(viewerVersion('0.2.1-preview.1', '20261229', 'a', newest, beta).versionCode, 2000)
 })
 
 test('同日预览包转正式必须重签，日序号不随桌面版本重置', () => {
   assert.deepEqual(viewerVersion('0.2.0', '20261228', 'same', { ...preview, sourceSha256: 'same' }),
-    { versionName: '0.2.0+20261228.2', versionCode: 2, preview: false })
+    { versionName: '0.2.0+20261228.2', versionCode: 1000, preview: false })
 })
 
 test('次日从正式版发新版预览包，日序号归一，构建号继续递增', () => {
   const previous = { versionName: '0.2.0+20261228.3', versionCode: 42, preview: false, sourceSha256: 'old' }
   assert.deepEqual(viewerVersion('0.2.1-preview.1', '20261229', 'new', previous),
-    { versionName: '0.2.1-preview.1+20261229.1', versionCode: 43, preview: true })
+    { versionName: '0.2.1-preview.1+20261229.1', versionCode: 1000, preview: true })
+})
+
+test('内部调试构建号仍从本地旧包逐次加一', () => {
+  const first = viewerVersion('dev', '20261229', 'a')
+  assert.equal(first.versionCode, 1)
+  assert.deepEqual(viewerVersion('dev', '20261229', 'b', first),
+    { versionName: 'dev+20261229.2', versionCode: 2, preview: false })
 })
 
 test('拒绝日期倒退、非法日期、预览标记不符或构建号溢出，不能从头计数', () => {
@@ -123,7 +148,7 @@ test('APK 与已核验的构建清单和发布证书一致方可封装，等长�
   assert.throws(() => check(bytes, info, 'b'.repeat(64)), /证书/)
 })
 
-test('用临时证书验证清单签名覆盖版本、更新说明和源码指纹', { skip: !process.env.JAVA_HOME }, t => {
+function testSigner(t) {
   const dir = mkdtempSync(join(tmpdir(), 'viewer-signature-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const key = join(dir, 'test.p12')
@@ -139,17 +164,108 @@ test('用临时证书验证清单签名覆盖版本、更新说明和源码指�
     const [certificate, signature] = output.trim().split(/\r?\n/)
     return { ...manifest, certificate, signature }
   }
+  return { sign, signed, key, dir }
+}
+
+test('用临时证书验证清单签名覆盖版本、更新说明和源码指纹', { skip: !process.env.JAVA_HOME }, t => {
+  const { sign, signed } = testSigner(t)
   const original = sign(signed)
+  const stable = sign({ ...signed, versionName: '0.1.0+20261228.1', preview: false })
+  const beta = sign({ ...signed, versionCode: 2 })
+  const trial = (...items) => trialVersion(items, signed.certificateSha256, '20261230', 3)
+  assert.deepEqual(trial(stable), { versionName: '0.1.0-dev+20261230.3', versionCode: 2 })
+  assert.equal(trial(beta, stable).versionCode, 3)
+  assert.equal(trial(stable, beta).versionCode, 3)
+  assert.ok(viewerVersion('0.2.0', '20261230', 'new', stable, beta).versionCode > trial(beta, stable).versionCode)
+  assert.throws(() => trial(), /发布/)
+  assert.throws(() => trial(stable, { ...beta, versionCode: 900 }), /签名/)
+  assert.throws(() => trialVersion([stable], signer, '20261230', 1), /证书/)
   const check = edits => verifyViewer(Buffer.from('abc'), { ...original, ...edits }, signed.certificateSha256)
   const previous = sign({ ...signed, readingMax: 2 })
   const verify = history => verifyViewer(Buffer.from('abc'), previous, signed.certificateSha256, { history })
   verify(true)
   assert.throws(() => verify(false), /清单无效/)
-  assert.equal(viewerVersion('0.2.0-preview.2', '20261230', previous.sourceSha256, null, previous).versionCode, 2)
+  assert.equal(viewerVersion('0.2.0-preview.2', '20261230', previous.sourceSha256, null, previous).versionCode, 1000)
   check()
   for (const edits of [{ versionCode: 2 }, { notes: '变更' }, { sourceSha256: signer }, { certificate: '' }, { signature: '' }]) {
     assert.throws(() => check(edits), /清单签名/)
   }
+})
+
+test('试用构建在两次发布之间递增，独占投放并验证清单，失败仍可用旧包', { skip: !process.env.JAVA_HOME }, t => {
+  const { sign, signed, key, dir } = testSigner(t)
+  const pin = signed.certificateSha256
+  const stable = sign({ ...signed, versionName: '0.1.0+20261228.2', versionCode: 2, preview: false })
+  const ctx = { project: dir, home: dir, pin, history: [stable], date: '20261230' }
+  const store = join(dir, '.config/ucm/viewer-trial')
+  const current = join(store, 'current.json')
+  const local = { password: Buffer.from('test-only\n'), alias: 'test' }
+  const build = version => {
+    const apk = Buffer.from('包 ' + version.versionCode)
+    const manifest = signManifest({ ...signed, ...version, preview: false, notes: '本机试用版\n手机和电视',
+      size: apk.length, sha256: digest(apk) }, key, local)
+    return { apk, manifest }
+  }
+  const first = deliverTrial(ctx, version => {
+    assert.deepEqual(version, { versionName: '0.1.0-dev+20261230.1', versionCode: 3 })
+    assert.throws(() => deliverTrial(ctx, build), { code: 'EEXIST' })
+    assert.equal(existsSync(current), false)
+    return build(version)
+  })
+  const previous = JSON.parse(readFileSync(current))
+  const bytes = readFileSync(join(dir, first))
+  assert.deepEqual(readFileSync(join(store, previous.sha256 + '.apk')), bytes)
+  verifyViewer(bytes, previous, pin, { trial: true })
+  assert.throws(() => verifyViewer(bytes, previous, pin), /发布标签/)
+  assert.throws(() => deliverTrial(ctx, () => ({ apk: bytes, manifest: { ...previous, versionCode: 4 } })), /签名/)
+  assert.deepEqual(JSON.parse(readFileSync(current)), previous)
+  rmSync(join(dir, first))
+  deliverTrial(ctx, version => {
+    assert.deepEqual(version, { versionName: '0.1.0-dev+20261230.2', versionCode: 4 })
+    assert.deepEqual(JSON.parse(readFileSync(current)), previous)
+    return build(version)
+  })
+  const latest = JSON.parse(readFileSync(current))
+  assert.equal(latest.versionCode, 4)
+  assert.throws(() => deliverTrial(ctx, version => {
+    writeFileSync(join(dir, 'build/viewer-trial/ucm-viewer-' + version.versionName + '.apk'), '已有文件')
+    return build(version)
+  }), { code: 'EEXIST' })
+  assert.deepEqual(JSON.parse(readFileSync(current)), latest)
+  const last = sign({ ...latest, versionCode: 999 })
+  assert.throws(() => trialVersion([stable], pin, '20261231', 1, last), /用尽/)
+  const published = sign({ ...stable, versionCode: 1000 })
+  assert.deepEqual(trialVersion([published], pin, '20261231', 1, last),
+    { versionName: '0.1.0-dev+20261231.1', versionCode: 1001 })
+  assert.throws(() => trialVersion([published], pin, '20261231', 1, published), /试用版本/)
+  assert.throws(() => trialVersion([stable], pin, '20261231', 1, { ...latest, versionCode: 3 }), /签名/)
+})
+
+test('试用投放拒绝链接、无关清单和构建期间替换的目录', { skip: process.platform === 'win32' || !process.env.JAVA_HOME }, t => {
+  const { sign, signed, dir } = testSigner(t)
+  const history = [sign(signed)]
+  const ctx = { project: dir, home: dir, pin: signed.certificateSha256, history, date: '20261230' }
+  const other = join(dir, 'other')
+  const store = join(dir, '.config/ucm/viewer-trial')
+  const current = join(store, 'current.json')
+  mkdirSync(other)
+  symlinkSync(other, join(dir, '.config'))
+  assert.throws(() => deliverTrial(ctx, assert.fail), /链接/)
+  assert.equal(existsSync(join(other, 'ucm')), false)
+  rmSync(join(dir, '.config'))
+  mkdirSync(store, { recursive: true })
+  symlinkSync(join(other, 'no-file'), current)
+  assert.throws(() => deliverTrial(ctx, assert.fail), /清单/)
+  rmSync(current)
+  writeFileSync(current, 'null')
+  assert.throws(() => deliverTrial(ctx, assert.fail), /证书/)
+  assert.equal(readFileSync(current, 'utf8'), 'null')
+  rmSync(current)
+  assert.throws(() => deliverTrial(ctx, () => {
+    renameSync(store, store + '.saved')
+    symlinkSync(other, store)
+  }), /链接/)
+  assert.equal(existsSync(join(other, 'current.json')), false)
 })
 
 test('核验 Android SDK 查出的签名人、应用标识、版本和调试标记，拒绝错误签名或调试包冒充发布包', () => {

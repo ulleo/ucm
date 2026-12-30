@@ -13,6 +13,7 @@ const off = {
   enabled: false, hasPassword: false, running: false, status: '已关闭', computerName: '书房电脑',
   code: '', networks: [], devices: [], apk: null, bindings: [],
   canCheckUpdate: false, checkingUpdate: false, updateStatus: '',
+  viewerTrials: false, trialStatus: '',
 }
 let panel: VueWrapper
 
@@ -248,6 +249,39 @@ it('停服保存失败立即重读真实状态，无网络时可重试，未打�
 })
 
 const apk = { versionName: '0.2.0-preview.1+20261228.1', preview: true, notes: '手机和电视均已更新' }
+const trialLabel = '提供本机试用版'
+
+it('本机试用版开关独立于 GitHub 检查结果，切换时显示电脑实际提供的版本', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const initial = { ...active, canCheckUpdate: true, apk, updateStatus: '没有可用的兼容新版' }
+  const trial = { versionName: '0.2.0-dev+20261230.1', preview: false, notes: '试用说明' }
+  await open(initial)
+  const trials = toggle(trialLabel)
+  expect(trials.element.checked).toBe(false)
+  invoke.mockResolvedValueOnce({ ...initial, viewerTrials: true, trialStatus: '等待本机试用包，当前提供公开版。' })
+  await trials.setValue(true)
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(remote + 'SetViewerTrials', true)
+  expect(trials.element.checked).toBe(true)
+  expect(panel.text()).toContain('等待本机试用包')
+  expect(panel.text()).toContain(apk.versionName)
+  expect(panel.text()).not.toContain('（试用版）')
+  invoke.mockResolvedValueOnce({ ...initial, viewerTrials: true, apk: trial, trialStatus: '正在提供本机试用版。' })
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(panel.text()).toContain(initial.updateStatus)
+  expect(panel.text()).toContain('正在提供本机试用版')
+  expect(panel.text()).toContain(trial.versionName)
+  expect(panel.text()).toContain('（试用版）')
+  expect(panel.text()).toContain(trial.notes)
+  invoke.mockResolvedValueOnce(initial)
+  await trials.setValue(false)
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(remote + 'SetViewerTrials', false)
+  expect(trials.element.checked).toBe(false)
+  expect(panel.text()).toContain(apk.versionName)
+  expect(panel.text()).not.toContain('正在提供本机试用版')
+  expect(panel.text()).not.toContain('（试用版）')
+})
 
 it('服务关闭时可核对 Viewer 版本和预览说明，取消导出不误报成功，可选新路径导出', async () => {
   await open({ ...off, canCheckUpdate: true, apk })
@@ -314,6 +348,7 @@ it('自动检查失败时仍能导出已有包和手动重试', async () => {
 it('开发版可导出调试 APK，不显示联网检查入口', async () => {
   await open({ ...off, apk: { versionName: 'dev+20261229.1', preview: false, notes: '本地调试' } })
   expect(panel.text()).not.toContain('检查更新')
+  expect(panel.text()).not.toContain(trialLabel)
   expect(button('导出 APK').element.matches(':disabled')).toBe(false)
 })
 

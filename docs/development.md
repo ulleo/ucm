@@ -40,10 +40,18 @@ npm run package
 
 第一行验证独立工程并生成调试 APK。第二行单独准备 `build/viewer/ucm-viewer.apk` 和 `ucm-viewer.json`。只需带 APK 的桌面版时，装好 npm 依赖后直接运行第三行即可。[打包入口](../package.mjs)检测到 SDK 的 37.0.0 签名工具和 Gradle 后自动准备调试包，通过 [`viewer_apk` 构建标签](../viewer_apk.go)嵌入两份文件。未检测到时构建无 APK 的本地桌面版，忽略旧产物。`npm run dev`、`node package.mjs --test ./...` 和普通 Go 构建都不要求 Android 工具，也不含 APK。
 
-调试包与发布包都使用 `com.ulleo.ucm.viewer`，签名不同，不能互相覆盖。开发版计数只沿用当前构建目录的旧包。发布前按以下规则检查。
+**给用户试用时**，在维护者的 Mac 上运行 `node viewer-trial.mjs`，由已开启「提供本机试用版」的 UCM 分发。需要手动安装时使用本次核验通过的 `build/viewer-trial/ucm-viewer-*.apk`。不要交付上面三个命令产生的调试 APK。调试包与发布包都使用 `com.ulleo.ucm.viewer`，签名不同，不能互相覆盖。
 
-1. **签名**　在 GitHub Actions 仓库变量 `UCM_VIEWER_CERT_SHA256` 填固定发布证书的 SHA-256 十六进制指纹。仓库 Secrets 使用 `UCM_VIEWER_KEYSTORE_BASE64` 保存签名库的 Base64，`UCM_VIEWER_KEY_ALIAS` 保存别名，`UCM_VIEWER_STORE_PASSWORD` 和 `UCM_VIEWER_KEY_PASSWORD` 分别保存库和密钥密码。长期保管原密钥，签名材料不入库。只有新标签需要新包时，独立的 `node viewer-build.mjs sign` 步骤才使用密钥。`main` 和手动构建用调试签名。
-2. **版本**　改动 Viewer 时同步更新[构建脚本](../viewer-build.mjs)的 `notes`，写明影响手机、电视或两端。随桌面新打包用本次桌面版本，独立发布用[同渠道最近发布的桌面版本](../viewer-release.mjs)，该版必须已包含 Viewer，标签示例见[版本与发布](../README.md#版本与发布)。[版本判定](../viewer-package.mjs)去掉前缀 `v`，追加北京时间 `+YYYYMMDD.日序号`。同日从 1 递增。预览和正式、独立和随附共用从 1 递增的 Android `versionCode`，仅新包加一。
+[试用包入口](../viewer-trial.mjs)通过已登录的 GitHub CLI 获取仓库配置的发布证书指纹，核验正式和预览渠道的最近一份签名清单。试用版取两个公开渠道和本机上份已签清单的最高构建号加一，版本名如 `0.1.0-dev+20261230.2`。北京时间的日序号同时参考当前工作区和本机试用清单。试用包不进入桌面安装包、公开更新缓存或 GitHub Release。
+
+签名前先构建非调试的 Release APK 并校验包名和版本。使用本机已有的发布密钥库和登录钥匙串，口令通过标准输入交给 JDK 和 Android SDK 签名工具。核对证书指纹和成品签名后才输出 APK。缺少发布历史、签名材料或授权时停止交付，不新建密钥或改发调试包。构建时独占 `~/.config/ucm/viewer-trial/.building`，若异常中断，应先确认没有试用构建在运行，再清理遗留的空锁目录。签名 APK 以摘要命名，最后原子替换同目录的 `current.json`。此前的 APK 保留供已开始的读取使用。
+
+[桌面选包](../internal/remote/update_trial.go)在设置页查询、导出和已登录设备检查或下载时读取本机试用清单。只接受发布证书签名、协议兼容且名称含 `-dev+` 的试用包，核对长度和摘要后才纳入选包。公开渠道独立检查和缓存。运行 `node --test viewer-package.test.mjs`、`go test -race ./internal/remote -run 'Trial|Proxy|ViewerUpdate'`，再用隔离模拟器从公开包经 Viewer 检查、下载、系统确认安装、重启核对版本和登录。
+
+**公开发布**按以下规则检查。
+
+1. **签名**　在 GitHub Actions 仓库变量 `UCM_VIEWER_CERT_SHA256` 填固定发布证书的 SHA-256 十六进制指纹。仓库 Secrets 使用 `UCM_VIEWER_KEYSTORE_BASE64` 保存签名库的 Base64，`UCM_VIEWER_KEY_ALIAS` 保存别名，`UCM_VIEWER_STORE_PASSWORD` 和 `UCM_VIEWER_KEY_PASSWORD` 分别保存库和密钥密码。长期保管原密钥，签名材料不入库。在 Actions 中，只有新标签需要新包时，独立的 `node viewer-build.mjs sign` 步骤才使用密钥。`main` 和手动工作流用调试签名。
+2. **版本**　改动 Viewer 时同步更新[构建脚本](../viewer-build.mjs)的 `notes`，写明影响手机、电视或两端。随桌面新打包用本次桌面版本，独立发布用[同渠道最近发布的桌面版本](../viewer-release.mjs)，该版必须已包含 Viewer，标签示例见[版本与发布](../README.md#版本与发布)。[版本判定](../viewer-package.mjs)去掉前缀 `v`，追加北京时间 `+YYYYMMDD.日序号`。同日从 1 递增。公开渠道共用 Android `versionCode`。已发布的 1、2 可继续复用。新公开包取严格大于上次最高构建号的最小整千数，试用包只能占用中间的号码。当前可用试用号为 3 至 999，下一份公开新包为 1000。号段耗尽则拒绝构建。调试包仍单独加一。
 3. **复用**　两个工作流共用[验证和签名作业](../.github/workflows/viewer-build.yml)和发布并发组。按实际发布时间和 Release ID 倒序分别取正式和预览最新一份已发布 Viewer，跳过没有 Android 工程的旧桌面标签。核对 APK、签名清单和 `SHA256SUMS.txt`。旧清单的协议区间必须有效，只有复用时才须与当前范围一致。正式版看上次正式包，预览版看两者中构建号较高的包。若 `viewer/app/src/main`、构建配置、更新说明和协议范围均未变，桌面构建复用原签名包、清单和版本，独立发布拒绝重复发包。预览 APK 转正式必须重打。新包按两个渠道最高构建号和对应日期、日序号递增。
 4. **一致性**　Linux 作业安装 Android 平台 37.0 和两版 Build Tools，Windows、macOS 作业安装校验用的 Build Tools 37.0.0，均指定 JDK 21。Linux 作业提供唯一一套 APK 和清单，产物名为 `ucm-viewer-<提交号>`。桌面作业核对上游清单摘要，用 `apksigner` 和 `aapt2` 校验签名、包名和版本，再核对长度、摘要及协议。完成应用签名或资源写入后比对内嵌字节。发布前再核对上次发布未变、独立文件摘要相同。独立发布只为 APK 和清单生成两条校验记录，使用 `--latest=false`。桌面版生成说明时按渠道查找上一桌面标签。缺件、缺发布证书或任一核对失败均停止发布。验证见[版本与验包测试](../viewer-package.test.mjs)。
 5. **清单签名**　新包通过 Android 工具核验后，用[同一签名库](../viewer-sign.java)对 `viewerPayload` 的 UTF-8 字节签名。清单附带 Base64 的 DER 证书和签名，支持 SHA256withRSA 和 SHA256withECDSA。从首版起，发布历史、桌面封装、网络下载和缓存都只接受[签过的清单](../internal/remote/update_manifest.go)，证书指纹必须等于内嵌包经构建核实的指纹。开发版不检查 GitHub。
