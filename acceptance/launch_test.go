@@ -19,8 +19,7 @@ func launchDesktop(t *testing.T, home string) {
 	check(t, err)
 	app := exec.Command(binary)
 	app.Dir = home
-	app.Env = append(app.Environ(), "CFFIXED_USER_HOME="+home, "TMPDIR="+home,
-		"WEBVIEW2_USER_DATA_FOLDER="+filepath.Join(home, "webview"))
+	app.Env = append(app.Environ(), "CFFIXED_USER_HOME="+home, "TMPDIR="+home)
 	log, err := os.Create(filepath.Join(home, "stderr.log"))
 	check(t, err)
 	defer log.Close()

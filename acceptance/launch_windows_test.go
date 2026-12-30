@@ -1,9 +1,12 @@
 package acceptance_test
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 	"unsafe"
 
@@ -12,6 +15,58 @@ import (
 
 func desktopExecutable(_ *testing.T) string {
 	return `..\build\ucm.exe`
+}
+
+func prepareWebView(t *testing.T, home string) {
+	// Wails uses APPDATA/<exe name> even when it ignores WebView2 overrides.
+	// Both launches share this profile. Clean it before t.TempDir removes home.
+	profile := filepath.Join(home, filepath.Base(desktopExecutable(t)))
+	t.Setenv("WEBVIEW2_USER_DATA_FOLDER", profile)
+	t.Cleanup(func() {
+		check(t, removeWebViewProfile(func() error { return os.RemoveAll(profile) }))
+	})
+}
+
+func removeWebViewProfile(remove func() error) error {
+	// The browser process can still flush files after ucm.exe exits.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := remove()
+		if err == nil || !time.Now().Before(deadline) {
+			return err
+		}
+		if !errors.Is(err, windows.ERROR_DIR_NOT_EMPTY) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION) &&
+			!errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			return err
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func TestWebViewProfileCleanup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		busy := []error{windows.ERROR_DIR_NOT_EMPTY, windows.ERROR_SHARING_VIOLATION, windows.ERROR_ACCESS_DENIED}
+		attempts := 0
+		err := removeWebViewProfile(func() error {
+			attempts++
+			if attempts > len(busy) {
+				return nil
+			}
+			return &os.PathError{Op: "unlinkat", Err: busy[attempts-1]}
+		})
+		if err != nil || attempts != len(busy)+1 {
+			t.Fatalf("临时占用解除后应清理成功，尝试 %d 次，错误 %v", attempts, err)
+		}
+		start := time.Now()
+		err = removeWebViewProfile(func() error { return windows.ERROR_INVALID_NAME })
+		if err != windows.ERROR_INVALID_NAME || time.Since(start) != 0 {
+			t.Fatal("非占用错误应立即返回")
+		}
+		err = removeWebViewProfile(func() error { return windows.ERROR_DIR_NOT_EMPTY })
+		if err != windows.ERROR_DIR_NOT_EMPTY || time.Since(start) != 5*time.Second {
+			t.Fatal("持续占用应限时返回原错误")
+		}
+	})
 }
 
 func checkPackageVersion(t *testing.T, version, short, build string) {

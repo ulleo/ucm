@@ -24,6 +24,8 @@
 
 日常 PR 复用[本地验证结果](../README.md#测试与验证)。`main` 始终运行 [Checks](../.github/workflows/checks.yml)。改动 `viewer/**`、`viewer-*` 或 `.github/workflows/viewer*.yml` 时运行 [Viewer](../.github/workflows/viewer.yml)，改动仅限这些文件、README.md、docs/** 时跳过 [Desktop](../.github/workflows/desktop.yml)。可用 `gh workflow run viewer.yml --ref <分支名>` 手动验证未签名的 Release 构建，Checks、Desktop 同理。Desktop 手动运行会生成不含 Viewer 的开发版安装包。桌面标签匹配 `v[0-9]*`，Viewer 标签匹配 `android-*`，两者都只在新建标签并核对提交已合入 main 后发布。
 
+Windows [启动验收](../acceptance/launch_windows_test.go)两次共用隔离的 `APPDATA/ucm.exe`。主进程退出后 WebView2 仍可能写入数据。测试结束先清理这个目录，再由 Go 清理整个临时目录。仅对目录非空、共享冲突和拒绝访问每 100 毫秒重试，最长 5 秒。持续占用和其他错误仍让验收失败。用 `TestWebViewProfileCleanup` 验证重试边界，用 `EHV_TEST_LAUNCH=1` 下的 `TestSwitchAndRestore` 验证真实启动、退出和恢复。
+
 手动构建和标签构建按架构输出 macOS 镜像。启动与重开测试只运行构建机的原生架构。`package.mjs` 总是写入 `build/ucm.app`，因此先把验收过的应用封装成 DMG，再复用前端产物交叉编译。两份应用分别用 `lipo -archs` 核对唯一架构（`arm64` 对应 Apple 芯片，Go 的 `amd64` 对应 Intel 的 `x86_64` 和文件名中的 `x64`），用 `codesign --verify --strict` 校验签名，再用 `hdiutil verify` 校验各自的镜像。发布前检查两份 DMG 和 Windows ZIP 均非空，连同带版本号和固定名称的两份相同 Viewer APK 及更新清单生成六条 SHA-256 校验记录。
 
 ### Viewer 构建与签名

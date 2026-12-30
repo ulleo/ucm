@@ -15,6 +15,8 @@ import (
 
 const appBundle = "../build/ucm.app"
 
+func prepareWebView(*testing.T, string) {}
+
 func bundleInfo(t *testing.T, key string) string {
 	t.Helper()
 	value, err := exec.Command("plutil", "-extract", key, "raw", "-o", "-", filepath.Join(appBundle, "Contents", "Info.plist")).Output()
