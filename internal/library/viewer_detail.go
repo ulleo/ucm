@@ -15,14 +15,27 @@ import (
 	"github.com/ulleo/ucm/internal/safepath"
 )
 
-type viewerMetadata struct {
-	PageCount int      `json:"pageCount,omitempty"`
-	Subtitle  string   `json:"subtitle"`
-	Group     string   `json:"group"`
-	Tags      []string `json:"tags"`
-	Authors   []string `json:"authors"`
-	Series    []string `json:"series"`
-	Cover     string   `json:"cover"`
+type ShelfMetadata struct {
+	Subtitle string   `json:"subtitle"`
+	Group    string   `json:"group"`
+	Tags     []string `json:"tags"`
+	Authors  []string `json:"authors"`
+	Series   []string `json:"series"`
+	Cover    string   `json:"cover"`
+	*ShelfBookDetails
+}
+
+type ShelfBookDetails struct {
+	Language   string     `json:"language"`
+	Category   string     `json:"category"`
+	Notes      string     `json:"notes"`
+	TagDetails []ShelfTag `json:"tagDetails"`
+}
+
+type ShelfTag struct {
+	ShelfTagKey
+	DisplayName string `json:"displayName"`
+	Icon        string `json:"icon,omitempty"`
 }
 
 func (s viewerScope) pathID(rel string) string {
@@ -113,14 +126,37 @@ func (e *viewerEdition) open(scope viewerScope) (*os.File, *zip.Reader, *viewerE
 }
 
 type viewerSelection struct {
-	card     viewerCard
+	card     ShelfCard
 	editions map[string]viewerEdition
 }
 
-func (b shelfBook) metadata(db sqliteReader, tags bool) (*viewerMetadata, error) {
-	meta := &viewerMetadata{Subtitle: b.subtitle, Cover: b.BookID, Group: groupFor(b.folder, b.Status == "pending").Name, Tags: []string{}, Authors: []string{}, Series: []string{}}
+// Resolve optional columns once per card. Minimal read-only copies can lack notes.
+func viewerMetadataQuery(db sqliteReader) (string, error) {
+	var language, category, notes bool
+	if err := db.QueryRow(`SELECT count(*) FILTER(WHERE lower(name)='language'),
+ count(*) FILTER(WHERE lower(name)='category'), count(*) FILTER(WHERE lower(name)='notes')
+ FROM pragma_table_info('manga')`).Scan(&language, &category, &notes); err != nil {
+		return "", err
+	}
+	field := func(name string, present bool) string {
+		if !present {
+			return "''"
+		}
+		return "coalesce(" + name + ",'')"
+	}
+	return "SELECT " + field("language", language) + "," + field("category", category) + "," + field("notes", notes) + " FROM manga WHERE gid=?", nil
+}
+
+func (b shelfBook) metadata(db sqliteReader, tags bool, query string) (*ShelfMetadata, error) {
+	meta := &ShelfMetadata{Subtitle: b.subtitle, Cover: b.BookID, Group: groupFor(b.folder, b.Status == "pending").Name, Tags: []string{}, Authors: []string{}, Series: []string{}}
 	for _, link := range b.membership {
 		meta.Series = append(meta.Series, link.name)
+	}
+	if query != "" {
+		meta.ShelfBookDetails = &ShelfBookDetails{TagDetails: []ShelfTag{}}
+		if err := db.QueryRow(query, b.BookID).Scan(&meta.Language, &meta.Category, &meta.Notes); err != nil {
+			return nil, err
+		}
 	}
 	if !tags {
 		return meta, nil
@@ -132,21 +168,35 @@ func (b shelfBook) metadata(db sqliteReader, tags bool) (*viewerMetadata, error)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var ns, raw, display string
-		if err := rows.Scan(&ns, &raw, &display); err != nil {
+		var tag ShelfTag
+		if err := rows.Scan(&tag.Namespace, &tag.Name, &tag.DisplayName); err != nil {
 			return nil, err
 		}
-		name := cmp.Or(display, raw)
+		if meta.ShelfBookDetails != nil {
+			tag = tag.cleaned()
+			meta.TagDetails = append(meta.TagDetails, tag)
+		}
+		name := cmp.Or(tag.DisplayName, tag.Name)
 		meta.Tags = append(meta.Tags, name)
-		if slices.Contains(folderNamespaces, ns) {
+		if slices.Contains(folderNamespaces, tag.Namespace) {
 			meta.Authors = append(meta.Authors, name)
 		}
 	}
 	return meta, rows.Err()
 }
 
-func (v *Viewer) selectCard(scope viewerScope, id string, detail bool) (viewerSelection, *viewerError) {
-	result, err := readSnapshot(v.books, func(db sqliteReader) (viewerSelection, error) {
+type shelfFields int
+
+const (
+	shelfRegistration shelfFields = iota
+	shelfCounts
+	shelfLegacy
+	shelfFull
+)
+
+func (s *Shelf) selectCard(id string, fields shelfFields) (viewerSelection, *viewerError) {
+	scope := s.scope
+	result, err := readSnapshot(s.books, func(db sqliteReader) (viewerSelection, error) {
 		var sel viewerSelection
 		shelf, err := scope.readShelf(db)
 		if err != nil {
@@ -168,11 +218,20 @@ func (v *Viewer) selectCard(scope viewerScope, id string, detail bool) (viewerSe
 				break
 			}
 		}
+		// Only explicit metadata requests may include notes. Counts reuse
+		// the card and pack checks without sending metadata or tag images.
+		var query string
+		if fields == shelfFull {
+			query, err = viewerMetadataQuery(db)
+			if err != nil {
+				return sel, err
+			}
+		}
 		sel.editions = map[string]viewerEdition{}
 		for i := range sel.card.Members {
 			m := &sel.card.Members[i]
-			if detail {
-				m.viewerMetadata, err = books[m.BookID].metadata(db, shelf.hasTags)
+			if fields == shelfFull || fields == shelfLegacy {
+				m.ShelfMetadata, err = books[m.BookID].metadata(db, shelf.hasTags, query)
 				if err != nil {
 					return sel, err
 				}
@@ -196,29 +255,35 @@ func (v *Viewer) selectCard(scope viewerScope, id string, detail bool) (viewerSe
 	return result, nil
 }
 
-func (v *Viewer) replacingCard(card viewerCard) bool {
+func (v *Viewer) replacingCard(card ShelfCard) bool {
+	if v == nil {
+		return false
+	}
 	gid := v.replacing.Load()
-	return gid != nil && slices.ContainsFunc(card.Members, func(m viewerMember) bool { return m.BookID == *gid })
+	return gid != nil && slices.ContainsFunc(card.Members, func(m ShelfMember) bool { return m.BookID == *gid })
 }
 
-func (v *Viewer) detail(scope viewerScope, req viewerRequest) (any, *viewerError) {
-	sel, problem := v.selectCard(scope, req.CardID, true)
+func (s *Shelf) detail(cardID string, fields shelfFields, publisher *Viewer) (*ShelfCard, *viewerError) {
+	sel, problem := s.selectCard(cardID, fields)
 	if problem != nil {
 		return nil, problem
 	}
 	// Detail requests carry only a card ID. Never cache a missing or
 	// multiply linked file observed between backup and publication.
-	before := v.replacements.Load()
-	if v.replacingCard(sel.card) {
+	var before uint64
+	if publisher != nil {
+		before = publisher.replacements.Load()
+	}
+	if publisher.replacingCard(sel.card) {
 		return nil, busyViewer
 	}
 	for i := range sel.card.Members {
 		m := &sel.card.Members[i]
 		if e, ok := sel.editions[m.BookID]; ok {
-			f, z, problem := e.open(scope)
+			f, z, problem := e.open(s.scope)
 			if problem != nil {
 				// An entire replacement can fit inside open().
-				if problem == retryViewer || before != v.replacements.Load() {
+				if problem == retryViewer || publisher != nil && before != publisher.replacements.Load() {
 					return nil, retryViewer
 				}
 				m.Readable = false
@@ -235,14 +300,29 @@ func (v *Viewer) detail(scope viewerScope, req viewerRequest) (any, *viewerError
 			}
 		}
 	}
-	if v.replacingCard(sel.card) {
+	if publisher.replacingCard(sel.card) {
 		return nil, busyViewer
 	}
-	encoded, _ := json.Marshal(sel.card)
+	return &sel.card, nil
+}
+
+func (v *Viewer) detail(scope viewerScope, req viewerRequest) (any, *viewerError) {
+	fields := shelfLegacy
+	switch req.Operation {
+	case "metadata":
+		fields = shelfFull
+	case "counts":
+		fields = shelfCounts
+	}
+	card, problem := v.shelf(scope).detail(req.CardID, fields, v)
+	if problem != nil {
+		return nil, problem
+	}
+	encoded, _ := json.Marshal(card)
 	version := viewerDigest(encoded)
 	result := map[string]any{"version": version, "unchanged": version == req.Version}
 	if version != req.Version {
-		result["card"] = sel.card
+		result["card"] = card
 	}
 	return result, nil
 }

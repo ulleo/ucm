@@ -20,6 +20,9 @@ func WithViewerDevice(ctx context.Context, deviceID string) context.Context {
 
 type viewerRequest struct {
 	Scan                                                         int64
+	Tag                                                          *ShelfTagKey
+	Tags                                                         []ShelfTagKey
+	Query                                                        string
 	Epoch, Version, Cursor, CardID, Cover                        string
 	BookID, SeriesID, PathID, PackageVersion, Session, Operation string
 	Page, Part                                                   int
@@ -107,7 +110,7 @@ func (v *Viewer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(noLibrary)
 		return
 	}
-	if req.Epoch != scope.Epoch && !(req.Epoch == "" && r.URL.Path == "/v1/catalog" && req.Cursor == "") {
+	if req.Epoch != scope.Epoch && !(req.Epoch == "" && r.URL.Path == "/v1/catalog" && req.Cursor == "" && req.Tag == nil && req.Tags == nil && req.Query == "") {
 		fail(changedLibrary)
 		return
 	}
@@ -122,6 +125,12 @@ func (v *Viewer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data, problem = v.cover(req)
 	case "/v1/detail":
 		data, problem = v.detail(scope, req)
+	case "/v1/tags":
+		var tags []ShelfTag
+		tags, problem = v.shelf(scope).tags(req.Query)
+		data = map[string]any{"tags": tags}
+	case "/v1/tag-icon":
+		data, problem = v.tagIcon(r.Context(), scope, req)
 	case "/v1/catalog":
 		data, problem = v.catalog(scope, req)
 	default:
@@ -225,7 +234,7 @@ func (v *Viewer) yieldToPacking(req viewerRequest, route string) bool {
 	p, _ := v.books.tasks.Progress("")
 	switch p.Phase {
 	case "packing", webPConvertPhase, webPTrialPhase, "webp_restore":
-		if req.Prefetch || route == "/v1/cover" {
+		if req.Prefetch || route == "/v1/cover" || route == "/v1/tag-icon" {
 			return true
 		}
 		active := len(pageSlots) + len(v.images)

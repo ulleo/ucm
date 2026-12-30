@@ -141,11 +141,11 @@ func (v *Viewer) openViewer(ctx context.Context, scope viewerScope, req *viewerR
 	if req.SeriesID != "" {
 		cardID = "series:" + req.SeriesID
 	}
-	sel, problem := v.selectCard(scope, cardID, false)
+	sel, problem := v.shelf(scope).selectCard(cardID, shelfRegistration)
 	if problem != nil {
 		return nil, problem
 	}
-	index := slices.IndexFunc(sel.card.Members, func(m viewerMember) bool { return m.BookID == req.BookID })
+	index := slices.IndexFunc(sel.card.Members, func(m ShelfMember) bool { return m.BookID == req.BookID })
 	if index < 0 {
 		return nil, goneViewer
 	}
@@ -195,7 +195,7 @@ func (v *Viewer) openViewer(ctx context.Context, scope viewerScope, req *viewerR
 		return nil, changedLibrary
 	}
 	// A fresh detail can open a newly packed volume before the next catalog.
-	book := shelfBook{viewerMember: sel.card.Members[index], rel: e.path.rel}
+	book := shelfBook{ShelfMember: sel.card.Members[index], rel: e.path.rel}
 	if err := v.rememberPathsLocked(scope, []shelfBook{book}); err != nil {
 		return nil, retryViewer
 	}

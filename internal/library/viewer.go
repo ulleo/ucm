@@ -21,6 +21,7 @@ type Viewer struct {
 	replacements atomic.Uint64
 	inFlight     chan struct{}
 	images       chan struct{}
+	iconSlots    chan struct{}
 	prefetch     chan struct{}
 	books        *Service
 	*ViewerSettings
@@ -28,6 +29,7 @@ type Viewer struct {
 	bindings  []viewerRecord
 	current   viewerScope
 	snapshots []viewerSnapshot
+	icons     []viewerImage
 	sessions  map[string]*viewerSession
 }
 
@@ -61,6 +63,7 @@ func NewViewer(books *Service, stateDir string) (*Viewer, error) {
 		return nil, err
 	}
 	v := &Viewer{books: books, ViewerSettings: settings, inFlight: make(chan struct{}, 24), images: make(chan struct{}, 3), prefetch: make(chan struct{}, 1)}
+	v.iconSlots = make(chan struct{}, 3)
 	books.writer.Lock()
 	defer books.writer.Unlock()
 	if books.viewer.Load() == nil {
@@ -115,6 +118,7 @@ func (v *Viewer) Restart() {
 	v.snapshots = nil
 	v.sessions = nil
 	v.layouts = nil
+	v.icons = nil
 }
 
 // ResumeForLogin is called only for an authenticated, compatible session.
@@ -209,6 +213,7 @@ func (v *Viewer) scopeLocked() viewerScope {
 		v.snapshots = nil
 		v.sessions = nil
 		v.layouts = nil
+		v.icons = nil
 	}
 	return v.current
 }
