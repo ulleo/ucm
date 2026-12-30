@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Star
@@ -48,11 +49,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.zIndex
 import com.ulleo.ucm.viewer.LocalPhoneNight
 import com.ulleo.ucm.viewer.PhoneDialogBars
 import com.ulleo.ucm.viewer.R
@@ -66,13 +69,13 @@ private enum class Drawer { Closed, Categories, Tags }
 internal fun ShelfDrawers(
     state: Browse, tv: Boolean, hasUpdate: Boolean,
     choose: (Group) -> Unit, settings: () -> Unit, favorites: TagFavorites, selectedTag: ShelfTag?, chooseTag: (ShelfTag) -> Unit,
-    toggleNightMode: () -> Unit,
+    toggleNightMode: () -> Unit, random: (() -> Unit)?,
     content: @Composable (open: () -> Unit, openTags: () -> Unit) -> Unit,
 ) {
     var managing by remember { mutableStateOf(false) }
     val panel: @Composable (Drawer, Boolean, () -> Unit) -> Unit = { side, visible, close ->
         if (side == Drawer.Categories) {
-            Categories(state, tv, visible, hasUpdate, favorites, selectedTag, toggleNightMode,
+            Categories(state, tv, visible, hasUpdate, favorites, selectedTag, toggleNightMode, random,
                 close, { group ->
                     close()
                     if (group.kind == "pinned" && group.tag != null) chooseTag(group.tag) else choose(group)
@@ -176,19 +179,21 @@ internal fun ShelfDrawers(
 private fun Categories(
     state: Browse, tv: Boolean, visible: Boolean, hasUpdate: Boolean,
     favorites: TagFavorites, selectedTag: ShelfTag?,
-    toggleNightMode: () -> Unit,
+    toggleNightMode: () -> Unit, random: (() -> Unit)?,
     close: () -> Unit, choose: (Group) -> Unit, settings: () -> Unit,
 ) {
     var searching by remember(visible) { mutableStateOf(false) }
+    var showPins by remember(visible) { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     val all = state.catalog?.groups.orEmpty()
     val shortcuts = favorites.shortcuts
     val labels = remember(shortcuts) { TagLabels(shortcuts) }
     val groups = remember(all, query, shortcuts) { state.categories(query, shortcuts) }
-    val activeID = groups.firstOrNull { it.kind == "pinned" && it.tag?.key == selectedTag?.key }?.groupId
-        ?: state.category.groupId
-    fun initial(entries: List<Group>) = (entries.indexOfFirst { it.groupId == activeID } - 3).coerceAtLeast(0)
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = remember { initial(groups) })
+    val pins = remember(groups) { groups.filter { it.kind == "pinned" } }
+    val activePin = pins.firstOrNull { it.tag?.key == selectedTag?.key }
+    val activeID = activePin?.groupId ?: state.category.groupId
+    val initial = remember(all, activeID) { all.indexOfFirst { it.groupId == activeID }.coerceAtLeast(0) }
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = initial)
     var restore by remember { mutableStateOf(tv) }
     val focus = LocalFocusManager.current
     var editing by remember { mutableStateOf(false) }
@@ -196,7 +201,7 @@ private fun Categories(
         if (!visible) {
             if (editing) focus.clearFocus()
             query = ""
-            list.requestScrollToItem(initial(state.categories("", shortcuts)))
+            list.requestScrollToItem(initial)
         }
     }
     fun search(value: String) {
@@ -228,6 +233,7 @@ private fun Categories(
             val label = Modifier.weight(1f).then(exitRight)
                 .press(tv, active && restore, onFocus = { restore = false }) {
                     searching = false
+                    showPins = false
                     choose(group)
                 }
             val highlight = if (tv) colors.surfaceVariant else colors.primaryContainer
@@ -237,9 +243,15 @@ private fun Categories(
                 .semantics { selected = active }, contentAlignment = Alignment.CenterStart) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (visible && tag != null) TagIcon(tag)
+                    val fixedPin = group.kind == "pinned" && !searching && !showPins && query.isBlank()
                     Text(name, Modifier.weight(1f), fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = if (fixedPin) 1 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
                         color = if (active) colors.primary else colors.onSurface)
-                    if (tag != null) Hint(tag.kind, Modifier.padding(start = 4.dp))
+                    if (tag != null) {
+                        if (fixedPin) Text(tag.kind, Modifier.widthIn(max = 96.dp).padding(start = 4.dp),
+                            fontSize = 13.sp, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        else Hint(tag.kind, Modifier.padding(start = 4.dp))
+                    }
                 }
             }
             if (!tv) star()
@@ -248,10 +260,20 @@ private fun Categories(
     if (searching && visible && !tv) {
         GroupSearch(state, shortcuts, { searching = false }, row)
     }
+    if (showPins && visible) {
+        Dialog(onDismissRequest = { showPins = false }) {
+            Surface(shape = corners, color = colors.surface) {
+                LazyColumn(contentPadding = PaddingValues(12.dp)) {
+                    items(pins, key = Group::groupId) { row(it) }
+                }
+            }
+        }
+    }
     BoxWithConstraints(Modifier.fillMaxSize().imePadding().onPreviewKeyEvent {
         if (it.type == KeyEventType.KeyDown && it.key == Key.Menu) { close(); true } else false
     }) {
         val showTitle = maxHeight >= 480.dp
+        val compact = maxHeight < 360.dp
         Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = if (tv) 14.dp else 8.dp)) {
             if (showTitle) Row(Modifier.heightIn(min = 52.dp).padding(start = 10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
@@ -267,32 +289,64 @@ private fun Categories(
                 }),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }))
-            val firstPin = groups.firstOrNull { it.kind == "pinned" }
-            val folderStart = groups.indexOfFirst { it.kind.isNotEmpty() && it.kind != "pinned" }
-                .let { if (it < 0) groups.size else it }
-            LazyColumn(Modifier.weight(1f), state = list, contentPadding = PaddingValues(vertical = 8.dp)) {
-                if (groups.isEmpty()) item { Hint("没有匹配的分组", Modifier.padding(14.dp)) }
-                items(groups.subList(0, folderStart), key = Group::groupId) { group ->
-                    if (group == firstPin) GroupHeading("固定标签")
-                    row(group)
+            if (query.isBlank()) {
+                if (compact) {
+                    Row {
+                        Box(Modifier.weight(1f)) { row(Updates) }
+                        Box(Modifier.weight(1f)) { row(Recent) }
+                    }
+                } else {
+                    row(Updates)
+                    row(Recent)
                 }
-                if (!tv) {
-                    // Keep search reachable when the menu reopens at a distant active group.
-                    stickyHeader {
-                        Column(Modifier.fillMaxWidth().background(colors.surface)) {
-                            HorizontalDivider(color = colors.outlineVariant)
-                            Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Hint("书库分组", Modifier.weight(1f))
-                                IconButton(onClick = { searching = true }) {
-                                    Icon(Icons.Filled.Search, "搜索分组", Modifier.size(21.dp), tint = colors.primary)
+                Box(Modifier.fillMaxWidth().then(exitRight).press(tv, enabled = random != null) {
+                    close()
+                    random?.invoke()
+                }.heightIn(min = 48.dp).padding(horizontal = 14.dp), contentAlignment = Alignment.CenterStart) {
+                    Text("随便看看", fontWeight = FontWeight.Medium,
+                        color = if (random == null) colors.onSurface.copy(alpha = .38f) else colors.onSurface)
+                }
+            }
+            BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+                val pinHeight = with(LocalDensity.current) { 24.sp.toDp() } + if (tv) 26.dp else 16.dp
+                // Reserve both headings and two folder rows before laying out pinned tags.
+                val foldPins = pins.isNotEmpty() && maxHeight < 100.dp + maxOf(48.dp, pinHeight) * (pins.size + 2)
+                Column {
+                    if (query.isBlank()) {
+                        if (pins.isNotEmpty() && !foldPins) {
+                            GroupHeading("固定标签")
+                            for (pin in pins) key(pin.groupId) { row(pin) }
+                        }
+                        HorizontalDivider(color = colors.outlineVariant)
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Hint("书库分组", Modifier.weight(1f))
+                            if (foldPins) {
+                                Row(Modifier.then(exitRight).press(tv, activePin != null && restore,
+                                    onFocus = { restore = false }) { showPins = true }
+                                    .heightIn(min = 48.dp).padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically) {
+                                    Text("固定标签", color = colors.primary, fontSize = 14.sp)
+                                    Icon(Icons.Filled.KeyboardArrowDown, null, tint = colors.primary)
                                 }
+                            }
+                            if (!tv) IconButton(onClick = { searching = true }) {
+                                Icon(Icons.Filled.Search, "搜索分组", Modifier.size(21.dp), tint = colors.primary)
                             }
                         }
                     }
-                }
-                items(groups.subList(folderStart, groups.size), key = Group::groupId) { group ->
-                    if (tv && group == groups[folderStart] && (query.isBlank() || firstPin != null)) GroupHeading("书库分组")
-                    row(group)
+                    val entries = if (query.isBlank()) all else groups
+                    // A partially scrolled row must not clip the search button's accessibility bounds.
+                    LazyColumn(Modifier.weight(1f).zIndex(-1f), state = list) {
+                        if (query.isNotBlank() && entries.isEmpty()) item { Hint("没有匹配的分组", Modifier.padding(14.dp)) }
+                        items(entries, key = Group::groupId) { group ->
+                            if (query.isNotBlank() && pins.isNotEmpty()) {
+                                if (group == pins.first()) GroupHeading("固定标签")
+                                if (group == entries.getOrNull(pins.size)) GroupHeading("书库分组")
+                            }
+                            row(group)
+                        }
+                    }
                 }
             }
             HorizontalDivider(color = colors.onSurface.copy(alpha = .12f))

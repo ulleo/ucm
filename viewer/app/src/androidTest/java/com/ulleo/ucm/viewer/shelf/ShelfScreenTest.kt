@@ -33,7 +33,7 @@ class ShelfScreenTest {
 
     @Before @After fun resetPreferences() { prefs.edit().clear().apply() }
 
-    private class Desktop(override val cacheDir: File, extraBooks: Int) : ViewerRemote {
+    private class Desktop(override val cacheDir: File, extraBooks: Int, extraGroups: List<Group>) : ViewerRemote {
         override val computerId = "test"
         override val library = ViewerLibrary("work", "target", "epoch", false)
         @Volatile var title = "细雨"
@@ -50,6 +50,12 @@ class ShelfScreenTest {
             Card("series:2", "春夏秋冬", listOf(book("2", "2-3"), book("3", "9").copy(special = true)), "2"),
             Card("book:4", "新雪", listOf(book("4"))),
         ) + List(extraBooks) { Card("book:t$it", "卷$it", listOf(book("t$it"))) }
+        private val groups = listOf(
+            Group("pending", "待整理", "pending"),
+            Group("folder:0", "A组", "folder", ShelfTag("group", "A组")),
+            Group("folder:1", "青山", "folder", ShelfTag("artist", "hill", "青山")),
+            Group("multiple", "多作者", "multiple"),
+        ) + extraGroups
         override suspend fun post(path: String, body: String): String {
             if (path == "tags") {
                 val tag = when (JSONObject(body).getString("query")) {
@@ -79,10 +85,7 @@ class ShelfScreenTest {
                 listOf(Card("book:1", title, listOf(Member("1", status = "pending")), groupIds = listOf("pending"))) + books
             return """{"library":${Json.encodeToString(library)},"version":"$title","snapshotId":"s1",
                 "unchanged":false,"cursor":"","scan":0,"removed":[],
-                "groups":[{"groupId":"pending","name":"待整理","kind":"pending"},
-                    {"groupId":"folder:0","name":"A组","kind":"folder","tag":{"namespace":"group","name":"A组"}},
-                    {"groupId":"folder:1","name":"青山","kind":"folder","tag":{"namespace":"artist","name":"hill","displayName":"青山"}},
-                    {"groupId":"multiple","name":"多作者","kind":"multiple"}],
+                "groups":${Json.encodeToString(groups)},
                 "cards":${Json.encodeToString(cards)}}"""
         }
         override suspend fun fetch(path: String, body: String): ViewerBytes = error("不请求图像")
@@ -90,10 +93,10 @@ class ShelfScreenTest {
 
     private fun onShelf(
         tv: Boolean, extraBooks: Int = 0, updateNotice: State<String?>? = null, tags: List<ShelfTag> = emptyList(),
-        onSettings: () -> Unit = {}, verify: (Desktop) -> Unit,
+        extraGroups: List<Group> = emptyList(), onSettings: () -> Unit = {}, verify: (Desktop) -> Unit,
     ) {
         val context = test.targetContext
-        val desktop = Desktop(kotlin.io.path.createTempDirectory(context.cacheDir.toPath()).toFile(), extraBooks)
+        val desktop = Desktop(kotlin.io.path.createTempDirectory(context.cacheDir.toPath()).toFile(), extraBooks, extraGroups)
         if (tags.isNotEmpty()) {
             prefs.edit().putString("tag-favorites-" + desktop.shelfId(), protocol.encodeToString(tags)).apply()
         }
@@ -203,6 +206,7 @@ class ShelfScreenTest {
             await("A组")
             assertNull(find("最近更新"))
             assertNull(find("最近阅读"))
+            assertNull(find("随便看看"))
             searchGroups("a")
             await("A组")
             awaitHidden("青山")
@@ -250,6 +254,53 @@ class ShelfScreenTest {
             click("取消收藏")
             await("收藏青山")
             order("A组", "青山")
+        }
+    }
+
+    @Test fun phoneScrollsGroupsWithoutMovingShortcutsHeadingOrSettings() {
+        val groups = List(60) { Group("extra:$it", "合成组$it", "folder") }
+        onShelf(false, tags = listOf(ShelfTag("group", "spring", "春天")), extraGroups = groups) {
+            swipeToFavorites()
+            click("管理")
+            click("固定到左侧春天")
+            await("取消固定春天")
+            click("关闭侧栏")
+            await("打开分类")
+            tap("打开分类")
+            ui.waitForIdle(450, 3000)
+            fun bounds(name: String) = Rect().also(await(name)::getBoundsInScreen)
+            val fixed = listOf("最近更新", "最近阅读", "随便看看", "固定标签", "春天", "书库分组", "搜索分组", "设置")
+            val before = fixed.associateWith(::bounds)
+            val first = bounds("A组")
+            val x = first.centerX()
+            val y = first.centerY()
+            val start = y + (before.getValue("设置").top - y) * 4 / 5
+            input("swipe $x $start $x $y 350")
+            ui.waitForIdle(450, 3000)
+            awaitHidden("A组")
+            for (name in fixed) assertEquals(name, before.getValue(name), bounds(name))
+            val selected = groups.first { find(it.name) != null }.name
+            click(selected)
+            awaitHidden("书库分组")
+            await(selected)
+            await("这个分组还没有漫画")
+        }
+    }
+
+    @Test fun randomOpensReadableDetailsOutsideAnEmptyCategoryAndBackRestoresIt() {
+        for (tv in listOf(false, true)) onShelf(tv) { desktop ->
+            val before = desktop.catalogRequests.size
+            click("打开分类")
+            click("最近阅读")
+            await("本机还没有阅读记录")
+            ui.waitForIdle(450, 3000)
+            click("打开分类")
+            click("随便看看")
+            await("开始阅读")
+            assertTrue(desktop.requests.single() in setOf("series:2", "book:4"))
+            input("keyevent KEYCODE_BACK")
+            await("本机还没有阅读记录")
+            assertEquals(before, desktop.catalogRequests.size)
         }
     }
 

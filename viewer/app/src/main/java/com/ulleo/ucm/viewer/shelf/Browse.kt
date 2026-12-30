@@ -86,6 +86,18 @@ internal class Browse(private val history: History, val search: ShelfSearch? = n
         detail = card
     }
 
+    // Only the complete root catalog gives each work (including a series) one chance.
+    fun randomChoices(): List<Card> {
+        val library = catalog ?: return emptyList()
+        if (search != null || library.version.isEmpty()) return emptyList()
+        return library.cards.filter { it.members.any(Member::readable) }
+    }
+
+    // A random pick may be outside the current folder or search. Leave its focus intact.
+    fun openRandom(choices: List<Card>) {
+        if (detail == null) detail = choices.randomOrNull()
+    }
+
     // A nested search only needs the selected book until the user backs out
     // of its detail. Keep the root catalog for the category drawer.
     fun leaveForSearch() {
