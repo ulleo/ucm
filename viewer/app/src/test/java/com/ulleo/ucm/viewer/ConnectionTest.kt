@@ -9,20 +9,162 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONObject
 import java.io.File
+import java.net.InetSocketAddress
+import java.nio.channels.ServerSocketChannel
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.*
 import org.junit.Test
 
 class ConnectionTest {
-    private fun desktop(ip: String = "127.0.0.1"): MockWebServer {
-        val root = HeldCertificate.Builder().certificateAuthority(1).commonName("UCM").build()
+    private fun root() = HeldCertificate.Builder().certificateAuthority(1).commonName("UCM").build()
+
+    private fun desktop(ip: String = "127.0.0.1", root: HeldCertificate = root()): MockWebServer {
         val leaf = HeldCertificate.Builder().addSubjectAlternativeName(ip).signedBy(root).build()
         val pair = HandshakeCertificates.Builder().heldCertificate(leaf, root.certificate).build()
         return MockWebServer().apply {
             useHttps(pair.sslSocketFactory(), false)
             start()
         }
+    }
+
+    private val lan = Endpoint("192.0.2.41", 34567)
+    private val library = ViewerLibrary("a", "b", "current", false)
+    private val session = Session(1, 1, "ok", "电脑", "1", library, false)
+
+    @Test fun pastedAddressAcceptsOneExplicitIpv4EndpointOnly() {
+        val expected = Endpoint("192.0.2.0", 58030)
+        for (text in listOf("192.0.2.0:58030", " https://192.0.2.0:58030/ ", "192.0.2.0 | 58030",
+            "外网主机 | 端口：192.0.2.0 | 58030", "内网主机｜端口: 192.0.2.0｜58030")) {
+            assertEquals(text, expected, pastedEndpoint(text))
+        }
+        for (text in listOf("192.0.2.0", "192.0.2.0:0", "192.0.2.0:65536", "192.0.2.256:10", "192.0.02.1:9",
+            "https://example.org:443", "http://192.0.2.0:80", "https://a@192.0.2.0:80",
+            "https://192.0.2.0:80/path", "192.0.2.1:99\n192.0.2.2:100")) {
+            assertNull(text, pastedEndpoint(text))
+        }
+    }
+
+    @Test fun forwardedFirstContactShowsDesktopCodeBeforeLoginAndRestoresBothAddresses() = runBlocking {
+        val ca = root()
+        desktop(lan.host, ca).use { pc ->
+            val external = Endpoint("127.0.0.1", pc.port)
+            val computer = probeForwarded(external, lan)
+            assertEquals(lan, computer.primaryAddress)
+            assertEquals(external, computer.address)
+            assertEquals(Computer(lan, ca.certificate).code, computer.code)
+            assertEquals(0, pc.requestCount)
+
+            val link = computer.connect()
+            pc.enqueue(MockResponse().setBody("""{"connection":1,"compatibility":"ok"}"""))
+            pc.enqueue(MockResponse().setBody("""{"token":"first-token"}"""))
+            pc.enqueue(MockResponse().setBody(protocol.encodeToString(session)))
+            assertEquals("ok", link.hello())
+            val token = link.login("访问密码", "手机")
+            val saved = computer.newLogin(token, link.session(token))
+            assertEquals("/v1/hello", pc.takeRequest().path)
+            assertEquals("/v1/login", pc.takeRequest().path)
+            assertEquals("/v1/session", pc.takeRequest().path)
+
+            val restored = protocol.decodeFromString<Login>(protocol.encodeToString(saved))
+            assertEquals(lan, restored.primaryAddress)
+            assertEquals(external, restored.backupAddress)
+            assertEquals(external, restored.address)
+            assertEquals(computer.id, restored.computer().id)
+            pc.enqueue(MockResponse().setBody(protocol.encodeToString(session)))
+            assertEquals(session, restored.computer().connect().session(restored.token))
+            assertEquals("Bearer first-token", pc.takeRequest().getHeader("Authorization"))
+        }
+    }
+
+    @Test fun forwardedFirstContactRejectsWrongDesktopIpBeforeHttp() = runBlocking {
+        desktop(lan.host).use { pc ->
+            val external = Endpoint("127.0.0.1", pc.port)
+            val wrong = lan.copy(host = "192.0.2.42")
+            assertTrue(runCatching { probeForwarded(external, wrong) }.isFailure)
+            assertEquals(0, pc.requestCount)
+        }
+    }
+
+    @Test fun forwardedFirstContactValidatesBothAddressesBeforeOpeningASocket() = runBlocking {
+        ServerSocketChannel.open().use { listener ->
+            listener.bind(InetSocketAddress("127.0.0.1", 0))
+            listener.configureBlocking(false)
+            val external = Endpoint("127.0.0.1", listener.socket().localPort)
+            for ((at, primary) in listOf(
+                external to external, external to lan.copy(host = "192.0.2.256"), external to lan.copy(port = 0),
+                external.copy(host = "127.1") to lan, external.copy(port = 65536) to lan,
+            )) {
+                val error = runCatching { probeForwarded(at, primary) }.exceptionOrNull()
+                assertEquals("invalid", (error as? ViewerFailure)?.code)
+                assertNull(listener.accept())
+            }
+        }
+    }
+
+    @Test fun directFirstLoginKeepsOnlyTheConnectedAddress() = runBlocking {
+        desktop().use { pc ->
+            val endpoint = Endpoint("127.0.0.1", pc.port)
+            val saved = probe(endpoint).newLogin("direct", session)
+            assertEquals(endpoint, saved.primaryAddress)
+            assertEquals(endpoint, saved.address)
+            assertNull(saved.backupAddress)
+        }
+    }
+
+    @Test fun pairedAddressSurvivesManualSwitchAndRestart() = runBlocking {
+        val ca = root()
+        val saved = Login(lan, ca.certificate.encoded, "saved", session)
+        val old = protocol.encodeToString(saved)
+        assertTrue(old.contains("\"address\""))
+        assertFalse(old.contains("backupAddress"))
+        assertEquals(lan, protocol.decodeFromString<Login>(old).address)
+        desktop(lan.host, ca).use { pc ->
+            val endpoint = Endpoint("127.0.0.1", pc.port)
+            assertTrue(runCatching { probe(endpoint) }.isFailure)
+            assertEquals(0, pc.requestCount)
+            val selected = saved.backup(endpoint)
+            val restored = protocol.decodeFromString<Login>(protocol.encodeToString(selected))
+            assertEquals(endpoint, restored.address)
+            assertEquals(saved.cacheSlot, restored.cacheSlot)
+            val link = restored.computer().connect()
+            pc.enqueue(MockResponse().setBody(protocol.encodeToString(session)))
+            assertEquals(session, link.session(restored.token))
+            assertEquals("Bearer saved", pc.takeRequest().getHeader("Authorization"))
+            pc.enqueue(MockResponse().setBody("catalog data"))
+            val remote = link.remote(restored.token, library, File(".")) { fail(it) }
+            assertEquals("catalog data", remote.post("catalog"))
+            assertEquals("/v1/catalog", pc.takeRequest().path)
+            val primary = restored.primary()
+            assertEquals(lan, primary.computer().address)
+            assertEquals(endpoint, primary.backupAddress)
+            assertEquals(saved.computer().id, link.computer.id)
+            assertEquals(lan, saved.address)
+            assertNull(saved.backupAddress)
+        }
+    }
+
+    @Test fun backupRequiresBothPairedRootAndOriginalIpBeforeSendingToken() = runBlocking {
+        val ca = root()
+        val saved = Login(lan, ca.certificate.encoded, "saved", session)
+        suspend fun reject(pc: MockWebServer) = pc.use {
+            val candidate = saved.backup(Endpoint("127.0.0.1", pc.port))
+            pc.enqueue(MockResponse().setBody(protocol.encodeToString(session)))
+            val error = runCatching { candidate.computer().connect().session(candidate.token) }.exceptionOrNull()
+            assertEquals("identity", (error as? ViewerFailure)?.code)
+            assertEquals(0, pc.requestCount)
+        }
+        reject(desktop(lan.host))
+        reject(desktop("127.0.0.1", ca))
+    }
+
+    @Test fun backupMustBeDistinctAndUseAnUnambiguousIpv4Address() {
+        val saved = Login(lan, root().certificate.encoded, "saved", session)
+        for (at in listOf(lan, lan.copy(port = 0), lan.copy(port = 65536), lan.copy(host = "128.1"),
+            lan.copy(host = "127.0.0.256"), lan.copy(host = "127.00.0.1"), lan.copy(host = "example.org"))) {
+            assertThrows(ViewerFailure::class.java) { saved.backup(at) }
+        }
+        assertEquals(Endpoint("192.0.2.0", 80), saved.backup(Endpoint("192.0.2.0", 80)).address)
     }
 
     @Test fun firstContactShowsComputerCodeAndCanBeRejectedBeforeLogin() = runBlocking {

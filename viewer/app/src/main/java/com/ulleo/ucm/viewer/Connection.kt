@@ -46,7 +46,7 @@ private fun offline(error: IOException): ViewerFailure {
     val rejected = generateSequence<Throwable>(error) { it.cause }.any {
         it is CertificateException || it is SSLPeerUnverifiedException
     }
-    return if (rejected) ViewerFailure("identity", "电脑身份或地址已变化，请重新核对校验码")
+    return if (rejected) ViewerFailure("identity", "无法确认电脑身份，请核对原地址和转发目标。如需重新配对，请在原网络手填电脑地址并点「连接」。")
         else ViewerFailure("offline", "无法连接电脑，请检查网络和 UCM 远程阅读服务")
 }
 
@@ -61,7 +61,7 @@ fun Computer.connect() = Connection(this)
 
 class Connection internal constructor(val computer: Computer) {
     private val client = trustOnly(computer.root).let { verifier ->
-        OkHttpClient.Builder()
+        val direct = OkHttpClient.Builder()
             .sslSocketFactory(tls(verifier), verifier)
             .proxy(Proxy.NO_PROXY)
             .followRedirects(false)
@@ -70,6 +70,11 @@ class Connection internal constructor(val computer: Computer) {
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .build()
+        if (computer.primaryAddress.host == computer.address.host) direct
+        else direct.newBuilder().hostnameVerifier { host, session ->
+            // 转发只改变连接目标。仍校验配对时的根证书和原地址，不能接受转发方的证书。
+            host == computer.address.host && direct.hostnameVerifier.verify(computer.primaryAddress.host, session)
+        }.build()
     }
 
     internal suspend fun <T> request(path: String, body: String, token: String?, read: (Response) -> T): T =

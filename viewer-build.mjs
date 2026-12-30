@@ -15,7 +15,7 @@ const manifestFile = join(dir, manifestName)
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const tools = join(sdk ?? '', 'build-tools', '37.0.0')
 const windows = process.platform === 'win32'
-export const notes = '手机和电视均可在应用内识别并安装 UCM 提供的本机试用版。首次接收需在新版 UCM 开启「提供本机试用版」。'
+export const notes = '支持通过内网穿透首次配对。入口过期后，可在「更换地址」粘贴新外网地址和端口，点「更新备用地址并连接」。原地址和备用地址只手动切换。'
 const development = process.env.UCM_RELEASE_TAG === undefined
 
 export function sourceDigest() {
