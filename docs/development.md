@@ -30,7 +30,33 @@
 
 启动图标、电视横幅和应用内标志沿用[桌面 UCM 图标](../frontend/public/ucm.svg)。更换原图时同步更新[矢量路径](../viewer/app/src/main/res/values/ucm_paths.xml)和[应用内图标](../viewer/app/src/main/res/drawable/viewer_icon.xml)。[自适应启动图标](../viewer/app/src/main/res/mipmap-anydpi/viewer_launcher.xml)的彩色前景和主题图标使用同一份透明标志。
 
-[Android 工程](../viewer/app/build.gradle.kts)最低 API 26，目标 API 37。按本地验证环境准备 JDK 21、Gradle 9.6.0、Android SDK Platform 37、Build Tools 36.0.0 和 37.0.0。设置 `JAVA_HOME` 和 `ANDROID_HOME`（或 `ANDROID_SDK_ROOT`），确保 `java`、`gradle` 在 `PATH` 中。首次构建需联网下载依赖。在仓库根目录运行以下命令。
+[Android 工程](../viewer/app/build.gradle.kts)最低 API 26，目标 API 37。[CI](../.github/workflows/viewer-build.yml) 使用 JDK 21、Gradle 9.6.0、Android SDK Platform 37.0、Build Tools 36.0.0 和 37.0.0。首次构建需联网下载依赖。
+
+#### 本机环境核对
+
+维护者的 Apple 芯片 Mac 曾用 Temurin 21.0.13.1+2、Gradle 9.6.0、Go 1.27.5 和 Node.js 22.24.0 完成构建。临时目录清理后，放在其中的工具和独立缓存也会消失。Homebrew 的 `android-commandlinetools` 提供 `sdkmanager` 等命令，SDK 平台和构建工具另存于 `$HOME/Library/Android/sdk`。先查现有安装，只补缺项。使用 Homebrew 的 `openjdk@21` 时，可在当前终端运行以下命令。
+
+```sh
+brew list --cask --versions android-commandlinetools
+brew list --formula --versions openjdk@21 gradle go node gh
+export ANDROID_HOME="$HOME/Library/Android/sdk"
+export JAVA_HOME="$(brew --prefix openjdk@21)/libexec/openjdk.jdk/Contents/Home"
+export PATH="$JAVA_HOME/bin:$ANDROID_HOME/platform-tools:$(brew --prefix)/bin:$PATH"
+command -v java keytool gradle node npm go gh adb
+java -version
+gradle --version
+go version
+node --version
+ls "$ANDROID_HOME/platforms/android-37.0/android.jar" "$ANDROID_HOME/build-tools/36.0.0/aapt2" "$ANDROID_HOME/build-tools/37.0.0/lib/apksigner.jar"
+```
+
+- 项目使用独立的 `gradle` 命令。本机通过 Homebrew 安装了 OpenJDK 21.0.13.1、Gradle 9.9.4 和 Go 1.27.5，已有 Node.js 26.15.1。Homebrew 为 Gradle 另装了一版 JDK，核对 `gradle --version` 中启动器和守护进程均使用 JDK 21。运行 `npm test` 前也要设置 `JAVA_HOME`，否则会跳过依赖 JDK 的签名测试。若另行下载指定版本，按对应发行方公布的 SHA-256 核验。
+- 保留 Gradle 用户目录（默认 `~/.gradle`）、`go env GOMODCACHE GOCACHE` 和 `npm config get cache` 指向的依赖缓存。工具和缓存放在临时目录之外，工作库、模拟器验收数据仍要隔离。启动验收前检查是否有正在使用的 UCM 实例，避免单实例锁干扰，保留用户正在运行的应用。
+- 下载超时时先定位失败的仓库，只对当前命令设置镜像或代理，保留校验。Homebrew 下载预编译包慢时可在安装命令前加 `HOMEBREW_BOTTLE_DOMAIN=https://mirrors.tuna.tsinghua.edu.cn/homebrew-bottles`。Go 模块可用 `GOPROXY='https://goproxy.cn|https://mirrors.aliyun.com/goproxy|https://proxy.golang.org' go mod download`。桌面打包还会单独取 libwebp，首次运行 `npm run package` 时可沿用同一设置。
+
+#### 验证与试用
+
+在仓库根目录运行以下命令。
 
 ```sh
 gradle -p viewer :app:testDebugUnitTest :app:lintRelease :app:compileDebugAndroidTestKotlin
@@ -40,7 +66,7 @@ npm run package
 
 第一行运行 JVM 测试、静态检查并编译设备测试，不生成调试签名 APK。第二行在维护者 Mac 上显式签发新试用版。只需桌面开发版时可直接运行第三行。[打包入口](../package.mjs)在配置了 SDK、Gradle 和本机发布密钥库的 Mac 上使用当前试用清单，在仓库证书指纹、清单签名、源码指纹、APK 摘要、版本和发布签名通过核验后复用同一份试用包。缺少对应文件或源码已变时调用试用入口签发新包。签名或校验失败时停止打包。
 
-本机开发运行 `node viewer-build.mjs prepare` 也走同一流程。封装时将已核验的包和清单写到 `build/viewer/ucm-viewer.apk` 与 `ucm-viewer.json`，通过 [`viewer_apk` 构建标签](../viewer_apk.go)嵌入桌面程序，封装后逐字节核对。未配置本机试用环境或在非发布 CI 上运行 `npm run package` 时忽略旧文件，生成无 APK 的开发版。`npm run dev`、`node package.mjs --test ./...` 和普通 Go 构建也不含 APK。
+本机开发运行 `node viewer-build.mjs prepare` 也走同一流程。封装时将已核验的包和清单写到 `build/viewer/ucm-viewer.apk` 与 `ucm-viewer.json`，通过 [`viewer_apk` 构建标签](../viewer_apk.go)嵌入桌面程序，封装后逐字节核对。需要配套测试时，确认日志出现「封装正式签名试用版」，并核对版本号与本次试用清单一致。未配置本机试用环境或在非发布 CI 上运行 `npm run package` 时忽略旧文件，生成无 APK 的开发版。`npm run dev`、`node package.mjs --test ./...` 和普通 Go 构建也不含 APK。
 
 **给用户试用时**，在维护者的 Mac 上运行 `node viewer-trial.mjs`，由已开启「提供本机试用版」的公开桌面版分发。本机桌面开发包直接提供内置的试用版，更新内置版需重新打包。需要手动安装时使用本次核验通过的 `build/viewer-trial/ucm-viewer-*.apk`。旧调试包与发布包都使用 `com.ulleo.ucm.viewer`，签名不同，不能互相覆盖。
 
