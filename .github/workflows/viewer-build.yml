@@ -12,6 +12,8 @@ name: Build Viewer
       UCM_VIEWER_KEY_PASSWORD:
         required: false
     outputs:
+      tag_object:
+        value: ${{ jobs.viewer.outputs.tag_object }}
       latest:
         value: ${{ jobs.viewer.outputs.latest }}
       desktop:
@@ -32,6 +34,7 @@ jobs:
     env:
       UCM_VIEWER_CERT_SHA256: ${{ vars.UCM_VIEWER_CERT_SHA256 }}
     outputs:
+      tag_object: ${{ steps.history.outputs.tag_object }}
       desktop: ${{ steps.history.outputs.desktop }}
       latest: ${{ steps.history.outputs.latest }}
       manifest: ${{ steps.checksums.outputs.manifest }}
@@ -45,18 +48,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 21
-      - uses: android-actions/setup-android@v4
-        with:
-          accept-android-sdk-licenses: false
-          packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0 build-tools;37.0.0'
-      - uses: gradle/actions/setup-gradle@v6
-        with:
-          gradle-version: '9.6.0'
-      - name: 核对发布提交，分别取得最新正式版和预览版 Viewer
+      - name: 核对发布提交，按渠道与发布方式取得历史 Viewer
         id: history
         if: github.event_name == 'push' && github.ref_type == 'tag'
         env:
@@ -67,15 +59,30 @@ jobs:
           test "$NEW_TAG" = true
           repo="repos/$GITHUB_REPOSITORY"
           test "$(gh api "$repo/commits/$GITHUB_REF" --jq .sha)" = "$GITHUB_SHA"
+          tag_object=$(git rev-parse "$GITHUB_REF")
+          echo "tag_object=$tag_object" >> "$GITHUB_OUTPUT"
           test "$(gh api "$repo/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha)" = "$GITHUB_SHA"
           mkdir -p build
           gh api --paginate --slurp "$repo/releases?per_page=100" |
             jq 'add | map(select(.draft == false)) | sort_by(.published_at,.id) | reverse |
               map({id,tag_name,prerelease})' > build/releases.json
           node viewer-release.mjs
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: false
+          packages: ${{ env.UCM_VIEWER_MODE == 'published' && 'build-tools;37.0.0' || 'platform-tools platforms;android-37.0 build-tools;36.0.0 build-tools;37.0.0' }}
+      - uses: gradle/actions/setup-gradle@v6
+        if: env.UCM_VIEWER_MODE != 'published'
+        with:
+          gradle-version: '9.6.0'
       - name: 验证 Viewer 签名和版本规则
         run: node --test viewer-package.test.mjs
       - name: 运行单元测试并编译设备测试，开发构建同时验收未签名的 Release
+        if: env.UCM_VIEWER_MODE != 'published'
         shell: bash
         env:
           RELEASE: ${{ steps.history.outcome == 'success' }}
@@ -87,8 +94,14 @@ jobs:
         id: prepare
         if: steps.history.outcome == 'success'
         run: node viewer-build.mjs prepare
+      - name: 签名前核对发布标签和附注没有变化
+        if: steps.prepare.outputs.sign == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_OBJECT: ${{ steps.history.outputs.tag_object }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$GITHUB_REF_NAME" --jq .object.sha)" = "${TAG_OBJECT:?}"
       - name: 签名并核验新的发布 APK
-        if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && steps.prepare.outputs.sign == 'true'
+        if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && env.UCM_VIEWER_MODE != 'published' && steps.prepare.outputs.sign == 'true'
         env:
           UCM_VIEWER_KEYSTORE_BASE64: ${{ secrets.UCM_VIEWER_KEYSTORE_BASE64 }}
           UCM_VIEWER_KEY_ALIAS: ${{ secrets.UCM_VIEWER_KEY_ALIAS }}

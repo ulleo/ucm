@@ -172,6 +172,7 @@ jobs:
         working-directory: installers
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_OBJECT: ${{ needs.viewer.outputs.tag_object }}
           PREVIOUS_DESKTOP: ${{ needs.viewer.outputs.desktop }}
           PREVIOUS_RELEASE: ${{ needs.viewer.outputs.latest }}
           VIEWER_APK: ${{ needs.viewer.outputs.apk }}
@@ -179,6 +180,8 @@ jobs:
         run: |
           tag="$GITHUB_REF_NAME"
           repo="repos/$GITHUB_REPOSITORY"
+          # 联合发布由附注决定，连同指向相同提交的标签替换也要拦截。
+          test "$(gh api "$repo/git/ref/tags/$tag" --jq .object.sha)" = "${TAG_OBJECT:?}"
           test "$(gh api "$repo/commits/$GITHUB_REF" --jq .sha)" = "$GITHUB_SHA"
           test "$(gh api "$repo/compare/$GITHUB_SHA...main" --jq .merge_base_commit.sha)" = "$GITHUB_SHA"
           # 重跑旧的失败任务时不能覆盖其间已发布的新构建号。

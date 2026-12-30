@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveVersion } from './version.mjs'
-import { digest, protocol, applicationId, verifyAndroid, verifyManifest, verifyReleaseVersion, verifyViewer, viewerChecksum, viewerPayload, viewerVersion } from './viewer-package.mjs'
+import { digest, protocol, applicationId, publishedViewer, verifyAndroid, verifyManifest, verifyReleaseVersion, verifyViewer, viewerChecksum, viewerPayload, viewerVersion } from './viewer-package.mjs'
 
 const dir = 'build/viewer'
 const apkName = 'ucm-viewer.apk'
@@ -103,20 +103,23 @@ function finish(file, info, key) {
 
 function prepare(version) {
   if (development) return prepareTrial()
+  const mode = process.env.UCM_VIEWER_MODE
+  if (!['published', 'joint', 'standalone'].includes(mode)) throw new Error('缺少有效的 Viewer 发布方式')
   mkdirSync(dir, { recursive: true })
   const stable = previousPackage('stable')
   const preview = previousPackage('preview')
   if (!stable && !preview && process.env.UCM_VIEWER_FIRST !== 'true') throw new Error('缺少 Viewer 版本历史')
-  const sourceSha256 = sourceDigest()
-  const day = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }).replaceAll('-', '')
-  const next = viewerVersion(version, day, sourceSha256, stable, preview)
-  if (next === stable || next === preview) {
-    if (process.env.UCM_VIEWER_STANDALONE === 'true') throw new Error('Viewer 未变，无需重复发布')
+  if (mode === 'published') {
+    const next = publishedViewer(version, stable, preview)
     console.log('复用已验证的 Viewer', next.versionName)
     const channel = next === stable ? 'stable' : 'preview'
     for (const name of [apkName, manifestName]) copyFileSync(join('build/previous', channel, name), join(dir, name))
     return
   }
+  const sourceSha256 = sourceDigest()
+  const day = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }).replaceAll('-', '')
+  const next = viewerVersion(version, day, sourceSha256, stable, preview, { joint: mode === 'joint' })
+  if (next === stable || next === preview) throw new Error('Viewer 未变，无需重复发布')
   const info = { applicationId, ...next, notes, ...protocol, sourceSha256 }
   const args = ['-p', 'viewer', ':app:assembleRelease',
     '-PviewerVersionName=' + next.versionName, '-PviewerVersionCode=' + next.versionCode]
@@ -129,6 +132,7 @@ function prepare(version) {
 // 发布密钥只进入独立的签名步骤，不交给 Gradle、桌面构建或发布任务。
 function sign(version) {
   if (development) throw new Error('开发试用包请使用 viewer-trial.mjs')
+  if (!['joint', 'standalone'].includes(process.env.UCM_VIEWER_MODE)) throw new Error('本次发布不允许签名新 APK')
   releaseCertificate()
   for (const key of ['UCM_VIEWER_KEYSTORE_BASE64', 'UCM_VIEWER_KEY_ALIAS', 'UCM_VIEWER_STORE_PASSWORD', 'UCM_VIEWER_KEY_PASSWORD']) {
     if (!process.env[key]) throw new Error('缺少 Viewer 签名配置 ' + key)

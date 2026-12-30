@@ -538,6 +538,10 @@ node package.mjs --test -count=1 ./...
 
 发布前，确认待发布提交已合入 `main`，该提交的 Checks 和对应的构建工作流已通过，再为它打上新标签并推送。桌面版由 Desktop 构建，使用 `vX.Y.Z-preview.N` 发布预览版，使用 `vX.Y.Z` 发布正式版。应用显示去掉开头 `v` 的版本号。三个版本段均为 0 至 65535 的整数，预览序号为 1 至 9998，各段都不带前导零。
 
+桌面和 Viewer 可以分别发布。普通桌面标签只内置已发布的兼容 Viewer，保留离线导出。即使当前代码里有 Android 改动，也不会自动发布它们。正式版只用正式 APK，预览版可用正式或预览 APK。缺包或协议不匹配时中止。
+
+需要两个应用同步发布时，先确认同一提交的 Checks、Desktop 和 Viewer 均通过。用附注标签并在首行单独写 `with-viewer`，例如 `git tag -a v0.2.0 -m with-viewer <提交号>`，再执行 `git push origin refs/tags/v0.2.0`。此时从该提交构建一份新版 Viewer，内置和下载共用这份 APK。
+
 只有推送新版本标签才会自动发布。请先核对 [Viewer 签名配置](docs/development.md#viewer-构建与签名)。两个平台都通过构建和验收后，Desktop 会核对标签仍指向本次构建的提交，并确认该提交已合入 `main`，再上传三个带版本号的桌面安装包、Viewer APK、`ucm-viewer.json` 和 `SHA256SUMS.txt`。
 
 桌面导出的默认文件名和 GitHub 发布页的下载文件名都采用 Viewer 自身的版本号，例如 `ucm-viewer-0.1.0+20261230.2.apk`。复用旧包时保留其原版本。发布页还提供内容相同的 `ucm-viewer.apk`，供旧桌面版自动更新。
