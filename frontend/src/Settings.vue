@@ -283,12 +283,16 @@ function submit() {
                 <div v-for="[key, label] in networkFields" :key="key" class="field">
                   <span>{{ label }}</span>
                   <div class="relative min-w-0 grow">
-                    <input v-model="network[key]" :aria-label="label" type="text" autocomplete="off" autocapitalize="off"
+                    <input v-model="network[key]" :aria-label="label" :aria-describedby="key === 'proxy' ? 'proxy-help' : undefined"
+                           type="text" autocomplete="off" autocapitalize="off"
                            autocorrect="off" spellcheck="false" class="w-full pr-10!" placeholder="可选">
                     <button v-if="network[key]" type="button" class="clear-input" :aria-label="'清除 ' + label"
                             :title="'清除' + label + '，保存后生效'" @click="network[key] = ''">×</button>
                   </div>
                 </div>
+                <p id="proxy-help" class="text-xs leading-5 text-slate-600">
+                  代理地址支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H。使用 SOCKS5 时可填写 socks5://127.0.0.1:1080，端口以代理设置为准。
+                </p>
                 <div class="field">
                   <span>延迟（秒）</span>
                   <input v-model.number="network.delay" type="number" min="0" step="any" aria-label="请求延迟（秒）" placeholder="沿用原值">

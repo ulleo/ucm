@@ -12,7 +12,7 @@ const off = {
   background: false, loginStart: false,
   enabled: false, hasPassword: false, running: false, status: '已关闭', computerName: '书房电脑',
   code: '', networks: [], devices: [], apk: null, bindings: [],
-  canCheckUpdate: false, checkingUpdate: false, updateStatus: '',
+  canCheckUpdate: false, checkingUpdate: false, updateStatus: '', useViewerProxy: false,
   viewerTrials: false, trialStatus: '',
 }
 let panel: VueWrapper
@@ -249,11 +249,61 @@ it('停服保存失败立即重读真实状态，无网络时可重试，未打�
 })
 
 const apk = { versionName: '0.2.0-preview.1+20261228.1', preview: true, notes: '手机和电视均已更新' }
+const proxyLabel = '更新时使用 ExHentai 代理'
 const trialLabel = '提供本机试用版'
 
-it('本机试用版开关独立于 GitHub 检查结果，切换时显示电脑实际提供的版本', async () => {
+it('服务关闭时也能启停 Viewer 更新代理，只提交开关，保存期间不能发起检查', async () => {
+  const initial = { ...off, canCheckUpdate: true, apk }
+  await open(initial)
+  const proxy = toggle(proxyLabel)
+  expect(proxy.element.checked).toBe(false)
+  expect(panel.text()).toContain('不发送 Cookie')
+  let finish!: (state: object) => void
+  invoke.mockClear().mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await proxy.setValue(true)
+  expect(invoke.mock.calls).toEqual([[remote + 'SetViewerProxy', true]])
+  expect(proxy.element.checked).toBe(false)
+  expect(proxy.element.disabled).toBe(true)
+  expect(button('检查更新').element.matches(':disabled')).toBe(true)
+  finish({ ...initial, useViewerProxy: true })
+  await flushPromises()
+  expect(proxy.element.checked).toBe(true)
+  expect(button('检查更新').element.matches(':disabled')).toBe(false)
+  invoke.mockResolvedValueOnce(initial)
+  await proxy.setValue(false)
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(remote + 'SetViewerProxy', false)
+  expect(proxy.element.checked).toBe(false)
+})
+
+it('Viewer 代理保存失败时显示错误并恢复原值，仍可检查更新和导出', async () => {
+  await open({ ...active, canCheckUpdate: true, apk })
+  const message = '无法保存远程阅读设置'
+  invoke.mockRejectedValueOnce(new Error(message))
+  await toggle(proxyLabel).setValue(true)
+  await flushPromises()
+  expect(panel.get('[role=alert]').text()).toContain(message)
+  expect(toggle(proxyLabel).element.checked).toBe(false)
+  expect(button('检查更新').element.matches(':disabled')).toBe(false)
+  expect(button('导出 APK').element.matches(':disabled')).toBe(false)
+})
+
+it('检查中仍可更改代理，按电脑返回的状态显示检查已取消', async () => {
+  const initial = { ...active, canCheckUpdate: true, apk, useViewerProxy: true }
+  await open({ ...initial, checkingUpdate: true, updateStatus: '正在检查 Viewer 更新…' })
+  expect(panel.text()).toContain('切换会停止本次检查或下载')
+  invoke.mockResolvedValueOnce({ ...initial, useViewerProxy: false, updateStatus: '已停止检查 Viewer 更新' })
+  await toggle(proxyLabel).setValue(false)
+  await flushPromises()
+  expect(invoke).toHaveBeenCalledWith(remote + 'SetViewerProxy', false)
+  expect(panel.text()).toContain('已停止检查 Viewer 更新')
+  expect(panel.text()).not.toContain('切换会停止本次检查或下载')
+  expect(button('检查更新').element.matches(':disabled')).toBe(false)
+})
+
+it('本机试用版开关独立于代理和 GitHub 检查结果，切换时显示电脑实际提供的版本', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  const initial = { ...active, canCheckUpdate: true, apk, updateStatus: '没有可用的兼容新版' }
+  const initial = { ...active, canCheckUpdate: true, apk, useViewerProxy: true, updateStatus: '没有可用的兼容新版' }
   const trial = { versionName: '0.2.0-dev+20261230.1', preview: false, notes: '试用说明' }
   await open(initial)
   const trials = toggle(trialLabel)
@@ -263,6 +313,7 @@ it('本机试用版开关独立于 GitHub 检查结果，切换时显示电脑�
   await flushPromises()
   expect(invoke).toHaveBeenCalledWith(remote + 'SetViewerTrials', true)
   expect(trials.element.checked).toBe(true)
+  expect(toggle(proxyLabel).element.checked).toBe(true)
   expect(panel.text()).toContain('等待本机试用包')
   expect(panel.text()).toContain(apk.versionName)
   expect(panel.text()).not.toContain('（试用版）')
@@ -348,6 +399,7 @@ it('自动检查失败时仍能导出已有包和手动重试', async () => {
 it('开发版可导出调试 APK，不显示联网检查入口', async () => {
   await open({ ...off, apk: { versionName: 'dev+20261229.1', preview: false, notes: '本地调试' } })
   expect(panel.text()).not.toContain('检查更新')
+  expect(panel.text()).not.toContain(proxyLabel)
   expect(panel.text()).not.toContain(trialLabel)
   expect(button('导出 APK').element.matches(':disabled')).toBe(false)
 })

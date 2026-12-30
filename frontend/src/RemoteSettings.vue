@@ -2,7 +2,7 @@
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import {
   allowNetwork, checkViewerUpdate, exportAPK, remoteState, removeDevice, retry, reuse,
-  setBackground, setEnabled, setPassword, setViewerTrials, type RemoteNetwork, type RemoteState,
+  setBackground, setEnabled, setPassword, setViewerProxy, setViewerTrials, type RemoteNetwork, type RemoteState,
 } from './remote'
 import UiIcon from './UiIcon.vue'
 
@@ -203,6 +203,17 @@ onBeforeUnmount(() => {
         <p class="text-xs leading-5 text-slate-600">{{ state.apk ? state.apk.notes : '此版本未内置可用的安装包。' }}</p>
         <template v-if="state.canCheckUpdate">
           <p class="text-xs leading-5 text-slate-600">服务开启时，电脑每天自动到 GitHub 检查一次更新，下载兼容的新版供手机和电视安装。</p>
+          <div>
+            <label class="flex w-fit items-center gap-2">
+              <input type="checkbox" role="switch" :checked="state.useViewerProxy" class="size-4 accent-teal-700"
+                     :disabled="busy" aria-describedby="viewer-proxy-hint" @change="changeSwitch($event, setViewerProxy)">
+              更新时使用 ExHentai 代理
+            </label>
+            <p id="viewer-proxy-hint" class="mt-1 pl-6 text-xs leading-5 text-slate-600">
+              检查和下载 GitHub 更新时使用「ExHentai 网络设置」保存的代理（支持 HTTP 和 SOCKS5 等），不发送 Cookie。
+              <span v-if="state.checkingUpdate" class="text-amber-900">切换会停止本次检查或下载。</span>
+            </p>
+          </div>
           <div>
             <label class="flex w-fit items-center gap-2">
               <input type="checkbox" role="switch" :checked="state.viewerTrials" class="size-4 accent-teal-700"

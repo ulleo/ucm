@@ -20,11 +20,14 @@ type releaseSource struct {
 	client       *http.Client
 	pin, bundled string
 	preview      bool
+	apiReset     time.Time
+	apiRoute     string
 }
 
 const (
 	releaseList = "https://api.github.com/repos/ulleo/ucm/releases?per_page=100&page="
-	assetBase   = "https://github.com/ulleo/ucm/releases/download/"
+	releaseBase = "https://github.com/ulleo/ucm/releases"
+	assetBase   = releaseBase + "/download/"
 )
 
 var errRelease = errors.New("无法核验 Viewer 更新")
@@ -51,7 +54,7 @@ func githubRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-func (src releaseSource) get(ctx context.Context, url string, limit int) ([]byte, error) {
+func (src *releaseSource) get(ctx context.Context, url string, limit int) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, err
@@ -62,6 +65,15 @@ func (src releaseSource) get(ctx context.Context, url string, limit int) ([]byte
 		return nil, errRelease
 	}
 	defer resp.Body.Close()
+	if strings.HasPrefix(url, releaseList) && resp.Header.Get("X-RateLimit-Remaining") == "0" &&
+		(resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests) {
+		reset, _ := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64)
+		src.apiReset = time.Unix(reset, 0)
+		if !src.apiReset.After(time.Now()) {
+			src.apiReset = time.Now().Add(time.Minute)
+		}
+		return nil, errRateLimited
+	}
 	if resp.StatusCode != http.StatusOK || resp.ContentLength > int64(limit) {
 		return nil, errRelease
 	}
@@ -88,17 +100,28 @@ func (r githubRelease) eligible(preview bool) bool {
 	if manifest != 1 || apk != 1 {
 		return false
 	}
-	if v, ok := strings.CutPrefix(r.Tag, "v"); ok {
+	return validReleaseTag(r.Tag)
+}
+
+func validReleaseTag(name string) bool {
+	if v, ok := strings.CutPrefix(name, "v"); ok {
 		return validRelease(v)
 	}
-	tag := androidTag.FindStringSubmatch(r.Tag)
+	tag := androidTag.FindStringSubmatch(name)
 	return tag != nil && validRelease(tag[1])
 }
 
-func (src releaseSource) releases(ctx context.Context) ([]githubRelease, error) {
+func (src *releaseSource) releases(ctx context.Context) ([]githubRelease, error) {
+	if time.Now().Before(src.apiReset) {
+		return src.recentReleases(ctx)
+	}
+	src.apiReset = time.Time{}
 	var releases []githubRelease
 	for page := 1; ; page++ {
 		data, err := src.get(ctx, releaseList+strconv.Itoa(page), 8<<20)
+		if errors.Is(err, errRateLimited) {
+			return src.recentReleases(ctx)
+		}
 		var batch []githubRelease
 		if err != nil || json.Unmarshal(data, &batch) != nil || len(batch) > 100 {
 			return nil, errRelease
@@ -118,7 +141,7 @@ func (src releaseSource) releases(ctx context.Context) ([]githubRelease, error) 
 	return releases, nil
 }
 
-func (src releaseSource) download(ctx context.Context, current int) (*viewerAPK, []byte, error) {
+func (src *releaseSource) download(ctx context.Context, current int) (*viewerAPK, []byte, error) {
 	releases, err := src.releases(ctx)
 	if err != nil {
 		return nil, nil, err
@@ -131,7 +154,9 @@ func (src releaseSource) download(ctx context.Context, current int) (*viewerAPK,
 	var manifest []byte
 	var url string
 	for _, r := range releases {
-		if found[r.Preview] {
+		// Atom only has the last edit time. Check every recent candidate
+		// there, even when an older release appears first.
+		if found[r.Preview] && src.apiReset.IsZero() {
 			continue
 		}
 		base := assetBase + r.Tag + "/ucm-viewer."

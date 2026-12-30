@@ -14,19 +14,21 @@ import (
 // Local verification and GitHub I/O never hold the service or library locks.
 // Only export and the two update routes wait for initial disk verification.
 type viewerUpdates struct {
-	mu      sync.Mutex
-	workers sync.WaitGroup
-	ready   chan struct{}
-	current *viewerAPK
-	trial   trialSource
-	cache   *library.ViewerSettings
-	source  releaseSource
-	last    time.Time
-	status  string
-	enabled bool
-	closed  bool
-	manual  bool
-	cancel  context.CancelFunc
+	mu       sync.Mutex
+	workers  sync.WaitGroup
+	ready    chan struct{}
+	current  *viewerAPK
+	trial    trialSource
+	cache    *library.ViewerSettings
+	source   releaseSource
+	books    *library.Service
+	useProxy bool
+	last     time.Time
+	status   string
+	enabled  bool
+	closed   bool
+	manual   bool
+	cancel   context.CancelFunc
 }
 
 func (u *viewerUpdates) init(o Options, cache *library.ViewerSettings) {
@@ -36,6 +38,7 @@ func (u *viewerUpdates) init(o Options, cache *library.ViewerSettings) {
 		return
 	}
 	u.current = &viewerAPK{m.Package, o.APK}
+	u.books = o.Books
 	if !validRelease(o.Version) || !m.validVersion() || !hashPattern.MatchString(m.CertificateSHA256) {
 		return
 	}
@@ -147,6 +150,7 @@ func (s *Service) CheckViewerUpdate() error {
 
 func (u *viewerUpdates) start(manual bool, now time.Time) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	useProxy := u.useProxy
 	u.cancel, u.manual, u.status = cancel, manual, "正在检查 Viewer 更新…"
 	u.workers.Add(1)
 	go func() {
@@ -154,7 +158,8 @@ func (u *viewerUpdates) start(manual bool, now time.Time) {
 		defer cancel()
 		current := u.published()
 		recordErr := u.cache.SaveViewerCheck(now)
-		next, manifest, err := u.source.download(ctx, current.VersionCode)
+		next, manifest, err := u.download(ctx, current.VersionCode, useProxy)
+		proxyFailed := useProxy && err != nil
 		if ctx.Err() != nil {
 			err = ctx.Err()
 		} else if err == nil && next != nil {
@@ -168,8 +173,16 @@ func (u *viewerUpdates) start(manual bool, now time.Time) {
 		switch {
 		case errors.Is(err, context.Canceled):
 			u.status = "已停止检查 Viewer 更新"
+		case errors.Is(err, errUpdateProxy):
+			u.status = "无法检查 Viewer 更新，继续提供原有安装包。请在「ExHentai 网络设置」中保存有效的代理地址，或关闭更新代理后重试。"
+		case errors.Is(err, errRateLimited):
+			u.status = "GitHub 接口限流，未能从发布订阅确认新版。继续提供原有安装包，请在 " + u.source.apiReset.Format("15:04:05") + " 后重试。"
+		case proxyFailed:
+			u.status = "通过代理检查或下载失败，继续提供原有安装包。请确认「ExHentai 网络设置」中的代理可访问 GitHub 后重试。"
 		case err != nil:
 			u.status = "检查或下载失败，继续提供原有安装包。请稍后重试。"
+		case next == nil && !u.source.apiReset.IsZero():
+			u.status = "GitHub 接口限流，已检查最近发布的版本，未发现兼容新版。"
 		case next == nil:
 			u.status = "没有可用的兼容新版"
 		default:

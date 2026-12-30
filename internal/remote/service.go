@@ -50,6 +50,7 @@ type State struct {
 	CanCheckUpdate bool                    `json:"canCheckUpdate"`
 	CheckingUpdate bool                    `json:"checkingUpdate"`
 	UpdateStatus   string                  `json:"updateStatus"`
+	UseViewerProxy bool                    `json:"useViewerProxy"`
 	ViewerTrials   bool                    `json:"viewerTrials"`
 	TrialStatus    string                  `json:"trialStatus"`
 	Bindings       []library.ViewerBinding `json:"bindings"`
@@ -57,6 +58,7 @@ type State struct {
 
 type config struct {
 	Background, LoginStart bool
+	UseViewerProxy         bool `json:"useViewerProxy"`
 	ViewerTrials           bool `json:"viewerTrials"`
 	Enabled                bool
 	Salt, Verifier         []byte
@@ -100,6 +102,7 @@ func New(options Options) *Service {
 	}
 	s.updates.trial.dir = options.TrialDir
 	s.updates.init(options, s.settings)
+	s.updates.setProxy(s.cfg.UseViewerProxy)
 	s.updates.setTrials(s.cfg.ViewerTrials && s.failure == nil)
 	for _, grant := range s.cfg.Grants {
 		s.authorize(grant)
@@ -205,6 +208,7 @@ func (s *Service) Retry() (State, error) {
 		s.cfg = config{}
 		s.identity = nil
 		s.failure = s.load()
+		s.updates.setProxy(s.cfg.UseViewerProxy)
 		s.updates.attach(s.settings)
 		s.updates.setTrials(s.cfg.ViewerTrials && s.failure == nil)
 		for _, g := range s.cfg.Grants {
@@ -224,7 +228,7 @@ func (s *Service) Retry() (State, error) {
 func (s *Service) state() State {
 	out := State{Enabled: s.cfg.Enabled, HasPassword: len(s.cfg.Verifier) != 0, Status: "已关闭", ComputerName: s.options.ComputerName, Code: checksum(s.cfg.Root)}
 	out.Background, out.LoginStart = s.cfg.Background, s.cfg.LoginStart
-	out.ViewerTrials = s.cfg.ViewerTrials
+	out.UseViewerProxy, out.ViewerTrials = s.cfg.UseViewerProxy, s.cfg.ViewerTrials
 	out.Networks = s.refresh()
 	s.updates.state(&out)
 	out.Bindings = []library.ViewerBinding{}
@@ -291,6 +295,18 @@ func (s *Service) SetPassword(password string) (State, error) {
 	}
 	s.invalidate()
 	s.failures, s.retryAt = 0, time.Time{}
+	return s.state(), nil
+}
+
+func (s *Service) SetViewerProxy(enabled bool) (State, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.cfg
+	next.UseViewerProxy = enabled
+	if err := s.save(next); err != nil {
+		return State{}, err
+	}
+	s.updates.setProxy(enabled)
 	return s.state(), nil
 }
 
