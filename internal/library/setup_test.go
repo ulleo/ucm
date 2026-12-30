@@ -16,6 +16,90 @@ func desktop(t *testing.T, root string) *library.Service {
 	return library.NewDesktop(nil, filepath.Join(root, "profile", "desktop.yaml"))
 }
 
+func TestDesktopInitialWorkspace(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "profile")
+	s := desktop(t, root)
+	remote := viewerAt(t, s, filepath.Join(dir, "viewer"))
+	remote.ResumeForLogin()
+	for _, file := range []string{"workspace.db", "desktop.yaml"} {
+		if _, err := os.Lstat(filepath.Join(dir, file)); !os.IsNotExist(err) {
+			t.Fatalf("后台登录不应创建 %s: %v", file, err)
+		}
+	}
+	want := library.Paths{Database: filepath.Join(dir, "workspace.db"), Network: library.Network{Delay: 1.5}}
+	page, err := s.Resume()
+	if err != nil || page == nil || !page.Writable || page.Total != 0 || s.Settings() != want {
+		t.Fatalf("首次打开工作库: %+v %+v %v", page, s.Settings(), err)
+	}
+	checkTagLookup(t, want.Database)
+	reopened := desktop(t, root)
+	if page, err := reopened.Resume(); err != nil || page == nil || !page.Writable || reopened.Settings() != want {
+		t.Fatalf("重开默认工作库: %+v %+v %v", page, reopened.Settings(), err)
+	}
+}
+
+func TestDesktopInitialWorkspaceConflicts(t *testing.T) {
+	for _, name := range []string{"desktop.yaml", "workspace.db", "workspace.db-wal", "workspace.db-shm", "workspace.db-journal", "workspace.db.backup", "workspace.db link", "desktop.yaml link"} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			dir := filepath.Join(root, "profile")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, strings.TrimSuffix(name, " link"))
+			if strings.HasSuffix(name, " link") {
+				if err := os.Symlink("missing", path); err != nil {
+					t.Skip(err)
+				}
+			} else if err := os.WriteFile(path, []byte("保留"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			s := desktop(t, root)
+			if page, err := s.Resume(); err == nil || page != nil || s.Settings().Database != "" {
+				t.Fatalf("已有文件时不应建库: %+v %v", page, err)
+			}
+			if entries, err := os.ReadDir(dir); err != nil || len(entries) != 1 {
+				t.Fatal(entries, err)
+			}
+			if strings.HasSuffix(name, " link") {
+				if target, err := os.Readlink(path); err != nil || target != "missing" {
+					t.Fatal("覆盖原链接", err)
+				}
+			} else if string(readBytes(t, path)) != "保留" {
+				t.Fatal("覆盖原文件")
+			}
+		})
+	}
+}
+
+func TestDesktopMissingSavedWorkspace(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "disk.db")
+	s := desktop(t, root)
+	if _, err := s.Configure(library.Setup{Mode: "create", Paths: library.Paths{Database: path}}); err != nil {
+		t.Fatal(err)
+	}
+	profile := filepath.Join(root, "profile", "desktop.yaml")
+	before := readBytes(t, profile)
+	if err := os.Rename(path, path+".offline"); err != nil {
+		t.Fatal(err)
+	}
+	reopened := desktop(t, root)
+	if page, err := reopened.Resume(); err == nil || page != nil || !bytes.Equal(before, readBytes(t, profile)) {
+		t.Fatalf("已保存的工作库离线时不应切库: %+v %v", page, err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "profile", "workspace.db")); !os.IsNotExist(err) {
+		t.Fatal("离线时创建了新库", err)
+	}
+	if err := os.Rename(path+".offline", path); err != nil {
+		t.Fatal(err)
+	}
+	if page, err := reopened.Resume(); err != nil || page == nil || !page.Writable || reopened.Settings().Database != path {
+		t.Fatal("原库重新联机后未能重试打开", err)
+	}
+}
+
 func TestCreateWorkingDatabase(t *testing.T) {
 	root := t.TempDir()
 	s := desktop(t, root)
@@ -133,6 +217,7 @@ func makeLegacy(t *testing.T, root, sqlScript string) string {
 	defer db.Close()
 	if _, err := db.Exec(`
 		PRAGMA application_id=0;
+		DELETE FROM config WHERE key='desktop.workspace_settings';
 		INSERT INTO manga (gid,title,source_path,packed_path,notes,status,created_at,updated_at)
 		VALUES ('ehv:1','原题','/gone/1','作者/原件.cbz','手工','packed','2026-01-01','2026-01-01');
 		INSERT INTO series VALUES (42,'四季','说明','作者','2026-01-01');

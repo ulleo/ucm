@@ -2,6 +2,7 @@ package library
 
 import (
 	"bytes"
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -53,15 +54,28 @@ func readTranslations(path string) ([]string, map[string]any, error) {
 }
 
 func (s *Service) SyncTags() (TagSyncResult, error) {
+	return s.syncTags("")
+}
+
+// ImportTranslations uses the selected file for this transaction only.
+func (s *Service) ImportTranslations(path string) (TagSyncResult, error) {
+	if strings.TrimSpace(path) == "" {
+		return TagSyncResult{Errors: []string{}}, errors.New("请选择标签翻译文件。")
+	}
+	return s.syncTags(path)
+}
+
+func (s *Service) syncTags(selected string) (TagSyncResult, error) {
 	result := TagSyncResult{Errors: []string{}}
 	started := false
 	err := Write(s, func(tx *sql.Tx, p Paths) error {
 		started = true
-		keys, entries, err := readTranslations(p.Translations)
+		path := cmp.Or(selected, p.Translations)
+		keys, entries, err := readTranslations(path)
 		if err != nil {
-			message := "Failed to read tag translations: " + err.Error()
+			message := "无法读取标签翻译文件。" + err.Error()
 			if os.IsNotExist(err) {
-				message = "Tag translations file not found: " + p.Translations
+				message = "找不到标签翻译文件，请点「导入标签翻译」重新选择 JSON 文件。"
 			}
 			result.Errors = append(result.Errors, message)
 			return nil
@@ -72,7 +86,7 @@ func (s *Service) SyncTags() (TagSyncResult, error) {
 		for _, key := range keys {
 			display, ok := entries[key].(string)
 			if !ok {
-				result.Errors = append(result.Errors, "Invalid tag translation: "+key)
+				result.Errors = append(result.Errors, "译名须为文本，已跳过「"+key+"」。")
 				continue
 			}
 			if display == "名称" || display == "----" {
@@ -80,7 +94,7 @@ func (s *Service) SyncTags() (TagSyncResult, error) {
 			}
 			ns, name, ok := strings.Cut(key, ":")
 			if !ok {
-				result.Errors = append(result.Errors, "Invalid tag key: "+key)
+				result.Errors = append(result.Errors, "标签「"+key+"」缺少命名空间或分隔符，已跳过。")
 				continue
 			}
 			d := TagDefinition{TagKey: TagKey{Namespace: ns, Name: name}}
@@ -112,7 +126,7 @@ func (s *Service) SyncTags() (TagSyncResult, error) {
 	})
 	// The legacy sync summary reports attempted counts even on rollback.
 	if started && err != nil {
-		result.Errors = append(result.Errors, "Failed to commit to database: "+err.Error())
+		result.Errors = append(result.Errors, "写入工作库失败，本次译名更改均未保存。"+err.Error())
 		return result, nil
 	}
 	return result, err

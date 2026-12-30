@@ -44,6 +44,28 @@ func TestOpenEmptyLibrary(t *testing.T) {
 	}
 }
 
+func TestReopeningWindowKeepsReadOnlyLibrary(t *testing.T) {
+	path := database(t, schema)
+	books := library.NewDesktop(func() (string, error) { return path, nil }, filepath.Join(t.TempDir(), "desktop.yaml"))
+	defer books.ServiceShutdown()
+	// The first window may have closed before mounting the desktop UI.
+	library.ReopeningWindow(books)
+	initial, err := books.Resume()
+	if err != nil || initial == nil || !initial.Writable {
+		t.Fatal("尚未开库时未完成首次启动", initial, err)
+	}
+	if _, err := books.Open(); err != nil {
+		t.Fatal(err)
+	}
+	library.ReopeningWindow(books)
+	if page, err := books.Resume(); err != nil || page == nil || page.Writable || page.Name != filepath.Base(path) {
+		t.Fatal("重建主窗后未保持当前只读库", page, err)
+	}
+	if page, err := books.Resume(); err != nil || page == nil || !page.Writable || page.Name != initial.Name {
+		t.Fatal("重建标记影响了后续普通恢复", page, err)
+	}
+}
+
 func TestReadMangaWithoutChangingDatabase(t *testing.T) {
 	path := database(t, schema+`;
       INSERT INTO manga (gid, token, title, final_title, category, language, status, updated_at)

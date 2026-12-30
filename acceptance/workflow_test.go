@@ -31,7 +31,7 @@ func TestSwitchAndRestore(t *testing.T) {
 	legacy := filepath.Join(root, "organizer.db")
 	work := filepath.Join(root, "work.db")
 	shelf := filepath.Join(root, "work-library")
-	profile := filepath.Join(config, "EHV Organizer", "desktop.yaml")
+	profile := filepath.Join(config, "ucm", "desktop.yaml")
 	open := func() *library.Service {
 		return library.NewDesktop(func() (string, error) { return legacy, nil }, profile)
 	}

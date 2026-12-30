@@ -37,18 +37,28 @@ func (s *Service) NetworkSettings() Network {
 	return p.Network
 }
 
+// ReopeningWindow lets the next desktop window reuse the active library.
+// The UI thread must not wait for a worker or a login restore.
+func ReopeningWindow(s *Service) {
+	s.reattachWindow.Store(true)
+}
+
 func (s *Service) Resume() (*Page, error) {
 	s.resumeMu.Lock()
 	defer s.resumeMu.Unlock()
-	if s.resumedForViewer {
+	if s.reattachWindow.Swap(false) {
 		// Reuse the active library without invalidating open reading sessions.
-		s.resumedForViewer = false
-		return s.List(1)
+		s.mu.RLock()
+		opened := s.path != ""
+		s.mu.RUnlock()
+		if opened {
+			return s.List(1)
+		}
 	}
-	return s.resume()
+	return s.resume(true)
 }
 
-func (s *Service) resume() (*Page, error) {
+func (s *Service) resume(desktop bool) (*Page, error) {
 	if err := s.lockWrite(); err != nil {
 		// A reloaded WebView can reattach to this worker without reopening
 		// the database, rewriting settings, or resetting task progress.
@@ -58,16 +68,29 @@ func (s *Service) resume() (*Page, error) {
 		return nil, err
 	}
 	defer s.unlockWrite()
+	if desktop && s.startupErr != nil {
+		PrepareDesktop(s)
+	}
+	create := desktop && s.autoCreate && s.path == ""
+	if desktop {
+		s.autoCreate = false
+	}
 	p, err := s.savedPaths()
 	if err != nil {
 		s.activity.disable()
 		return nil, err
 	}
 	if p.Database == "" {
+		if create {
+			return s.createInitialWorkspace()
+		}
 		s.prepareLog(p)
 		return nil, nil
 	}
-	page, err := s.activate(p, nil, nil)
+	var page *Page
+	if _, err = loadWorkspaceSettings(&p); err == nil {
+		page, err = s.activate(p, nil, nil)
+	}
 	if err != nil && s.activity != nil {
 		if s.rememberLibrary(p.Database, false) == nil {
 			s.prepareLog(p)
@@ -78,6 +101,31 @@ func (s *Service) resume() (*Page, error) {
 	return page, err
 }
 
+// Only the first foreground launch may initialize an empty profile. Use the
+// same path checks, exclusive creation and activation as a manual new library.
+func (s *Service) createInitialWorkspace() (*Page, error) {
+	dir := filepath.Dir(s.settingsFile)
+	if info, err := os.Lstat(dir); err == nil && !info.IsDir() || err != nil && !os.IsNotExist(err) {
+		return nil, errors.New("无法创建默认工作库，请检查桌面设置目录。")
+	}
+	p := Paths{Database: filepath.Join(dir, "workspace.db"), Network: Network{Delay: 1.5}}
+	for _, name := range []string{p.Database, p.Database + ".backup"} {
+		if _, err := os.Lstat(name); !os.IsNotExist(err) {
+			return nil, errors.New("默认工作库位置已被占用或无法访问。请在设置中打开已有工作库，或选择其他位置新建。")
+		}
+	}
+	if err := s.validatePaths(p); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, errors.New("无法创建默认工作库，请检查桌面设置目录是否可写。")
+	}
+	if err := createDatabase(p); err != nil {
+		return nil, err
+	}
+	return s.activate(p, &Paths{}, &workspaceWrite{})
+}
+
 func (s *Service) readProfile() (profile, error) {
 	data, err := os.ReadFile(s.settingsFile)
 	if os.IsNotExist(err) {
@@ -85,7 +133,7 @@ func (s *Service) readProfile() (profile, error) {
 	}
 	var saved profile
 	if err != nil || yaml.Unmarshal(data, &saved) != nil || !saved.Desktop || !filepath.IsAbs(saved.Paths.Database) {
-		return profile{}, errors.New("无法读取桌面设置，不能确认历史下载源。请保留当前文件并从备份恢复 desktop.yaml。")
+		return profile{}, errors.New("无法读取桌面设置，不能确认历史下载源。请保留当前文件，从手动备份找回原 desktop.yaml，再重试打开。UCM 备份包不包含此文件。")
 	}
 	return saved, nil
 }
@@ -105,6 +153,9 @@ func ViewerUpdateProxy(s *Service) (*url.URL, error) {
 }
 
 func (s *Service) savedPaths() (Paths, error) {
+	if s.startupErr != nil {
+		return Paths{}, s.startupErr
+	}
 	saved, err := s.readProfile()
 	if err != nil || !saved.Desktop {
 		return Paths{}, err
@@ -118,13 +169,31 @@ func (s *Service) savedPaths() (Paths, error) {
 }
 
 func (s *Service) saveProfile(path string, p Paths) error {
+	return s.publishProfile(p, func(data []byte) error { return writeProfile(path, data) })
+}
+
+func (s *Service) publishProfile(p Paths, write func([]byte) error) error {
+	host := Paths{Database: p.Database, CookieFile: p.CookieFile,
+		Network: Network{Cookie: p.Network.Cookie, Proxy: p.Network.Proxy}}
 	data, err := yaml.Marshal(profile{
-		Desktop: true, Paths: p, WebPBackup: s.webPBackup, Sources: slices.Sorted(maps.Keys(s.sources)),
+		Desktop: true, Paths: host, WebPBackup: s.webPBackup, Sources: slices.Sorted(maps.Keys(s.sources)),
 		ResolvedRoots: len(s.pendingRoots) == 0, Downloads: s.downloads,
 	})
 	if err != nil {
 		return err
 	}
+	if err := write(data); err != nil {
+		return err
+	}
+	s.savedSources = len(s.sources)
+	s.savedDownloads = len(s.downloads)
+	if v := s.viewer.Load(); v != nil {
+		v.protect(p)
+	}
+	return nil
+}
+
+func writeProfile(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -144,15 +213,7 @@ func (s *Service) saveProfile(path string, p Paths) error {
 	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp.Name(), path); err != nil {
-		return err
-	}
-	s.savedSources = len(s.sources)
-	s.savedDownloads = len(s.downloads)
-	if v := s.viewer.Load(); v != nil {
-		v.protect(p)
-	}
-	return nil
+	return os.Rename(tmp.Name(), path)
 }
 
 func absolute(value string) (string, error) {
@@ -209,7 +270,7 @@ func (p *Paths) resolve() error {
 type Network struct {
 	Cookie string  `json:"cookie" yaml:"cookie"`
 	Proxy  string  `json:"proxy" yaml:"proxy"`
-	Delay  float64 `json:"delay" yaml:"delay"`
+	Delay  float64 `json:"delay" yaml:"delay,omitempty"`
 }
 
 func (s *Service) Preview(config string) (Setup, error) {

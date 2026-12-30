@@ -174,11 +174,11 @@ func (u *viewerUpdates) start(manual bool, now time.Time) {
 		case errors.Is(err, context.Canceled):
 			u.status = "已停止检查 Viewer 更新"
 		case errors.Is(err, errUpdateProxy):
-			u.status = "无法检查 Viewer 更新，继续提供原有安装包。请在「ExHentai 网络设置」中保存有效的代理地址，或关闭更新代理后重试。"
+			u.status = "无法检查 Viewer 更新，继续提供原有安装包。请在「网络与代理」中保存有效的代理地址，或关闭更新代理后重试。"
 		case errors.Is(err, errRateLimited):
 			u.status = "GitHub 接口限流，未能从发布订阅确认新版。继续提供原有安装包，请在 " + u.source.apiReset.Format("15:04:05") + " 后重试。"
 		case proxyFailed:
-			u.status = "通过代理检查或下载失败，继续提供原有安装包。请确认「ExHentai 网络设置」中的代理可访问 GitHub 后重试。"
+			u.status = "通过代理检查或下载失败，继续提供原有安装包。请确认「网络与代理」中的代理可访问 GitHub 后重试。"
 		case err != nil:
 			u.status = "检查或下载失败，继续提供原有安装包。请稍后重试。"
 		case next == nil && !u.source.apiReset.IsZero():

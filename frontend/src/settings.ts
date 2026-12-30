@@ -41,3 +41,24 @@ export const reveal = (path: string): Promise<void> => Call.ByName(dialogs + '.R
 export const appVersion = (): Promise<string> => Call.ByName(dialogs + '.AppVersion')
 export const revealLogs = (): Promise<void> => Call.ByName(dialogs + '.RevealLogs')
 export const revealPacked = (gid: string): Promise<void> => Call.ByName(dialogs + '.RevealPacked', gid)
+
+export interface BackupPreview {
+  paths: Paths
+  total: number
+  delay: number
+  fingerprint: string
+  has_cookie?: boolean
+  current?: { total: number; fingerprint: string; backup_dir: string }
+}
+
+export const exportBackup = (directory: string): Promise<string> => Call.ByName(service + '.ExportBackup', directory)
+export const exportBackupWithCookie = (directory: string, password: string): Promise<string> =>
+  Call.ByName(service + '.ExportBackupWithCookie', directory, password)
+export const previewBackup = (path: string): Promise<BackupPreview> => Call.ByName(service + '.PreviewBackup', path)
+export const importBackup = (path: string, fingerprint: string, paths: Paths): Promise<Page> =>
+  Call.ByName(service + '.ImportBackup', path, fingerprint, paths)
+export const overwriteBackup = (path: string, fingerprint: string, currentFingerprint: string, paths: Paths): Promise<Page> =>
+  Call.ByName(service + '.OverwriteBackup', path, fingerprint, currentFingerprint, paths)
+export const restoreBackupWithCookie = (path: string, fingerprint: string, currentFingerprint: string, paths: Paths, password: string): Promise<Page> =>
+  Call.ByName(service + '.RestoreBackupWithCookie', path, fingerprint, currentFingerprint, paths, password)
+export const importTranslations = (path: string): Promise<TagSyncResult> => Call.ByName(service + '.ImportTranslations', path)

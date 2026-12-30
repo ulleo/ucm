@@ -11,13 +11,13 @@ type Paths struct {
 	// Set only on the writer's copy. Profiles and Settings expose the selected paths.
 	protected    *sourceSnapshot
 	viewer       *Viewer
-	Translations string  `json:"translations" yaml:"translations"`
+	Translations string  `json:"translations" yaml:"translations,omitempty"`
 	CookieFile   string  `json:"-" yaml:"cookie"`
 	Network      Network `json:"-" yaml:"exhentai"`
 	Database     string  `json:"database" yaml:"database"`
-	Download     string  `json:"ehviewer_download" yaml:"ehviewer_download"`
-	Export       string  `json:"ehviewer_database" yaml:"ehviewer_database"`
-	Kavita       string  `json:"kavita_library" yaml:"kavita_library"`
+	Download     string  `json:"ehviewer_download" yaml:"ehviewer_download,omitempty"`
+	Export       string  `json:"ehviewer_database" yaml:"ehviewer_database,omitempty"`
+	Kavita       string  `json:"kavita_library" yaml:"kavita_library,omitempty"`
 	DisableWebP  bool    `json:"disable_webp" yaml:"disable_webp,omitempty"`
 }
 
@@ -34,7 +34,7 @@ type Setup struct {
 }
 
 func NewDesktop(chooseFile func() (string, error), settingsFile string) *Service {
-	return &Service{chooseFile: chooseFile, settingsFile: settingsFile}
+	return &Service{chooseFile: chooseFile, settingsFile: settingsFile, autoCreate: settingsFile != ""}
 }
 
 func (s *Service) Configure(req Setup) (*Page, error) {
@@ -42,6 +42,7 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 		return nil, err
 	}
 	defer s.unlockWrite()
+	s.autoCreate = false
 	p := req.Paths
 	if err := p.resolve(); err != nil {
 		return nil, err
@@ -68,11 +69,16 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 			return nil, err
 		}
 	}
-	// Opening or importing another catalog must preserve desktop preferences.
+	// A new catalog starts with the active WebP preference. Never require
+	// access to the last catalog just to recover another one.
 	if req.Mode != "save" && saved.Database != "" {
 		p.DisableWebP = saved.DisableWebP
+		if s.current.Database == saved.Database {
+			p.DisableWebP = s.current.DisableWebP
+		}
 	}
-	var expected os.FileInfo
+	write := &workspaceWrite{}
+	previous := saved
 	switch req.Mode {
 	case "create":
 		if err := createDatabase(p); err != nil {
@@ -82,26 +88,56 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 		if err := s.importCopy(req, &p); err != nil {
 			return nil, err
 		}
-		// A bare legacy copy has no known previous library. Keep its
-		// imported status until a scan or explicit settings change.
-		if req.LegacyConfig == "" {
-			saved = p
+		if req.LegacyConfig != "" {
+			break
 		}
+		// A bare copy may already have its own settings. Without them
+		// there is no previous target to verify against.
+		fallthrough
 	case "open":
-		if saved.Database == p.Database {
-			if p == (Paths{Database: p.Database, DisableWebP: p.DisableWebP}) {
-				p = saved
-			}
-			p.Network, p.CookieFile = saved.Network, saved.CookieFile
+		stored := Paths{Database: p.Database, DisableWebP: p.DisableWebP}
+		if p.Database == saved.Database {
+			stored = saved
+		}
+		found, err := loadWorkspaceSettings(&stored)
+		if err != nil {
+			return nil, err
+		}
+		if req.Mode == "import" && !found {
+			previous = p
+			break
+		}
+		if p.Download == "" && p.Export == "" && p.Kavita == "" && p.Translations == "" {
+			p = stored
+		} else {
+			p.DisableWebP, p.Network.Delay = stored.DisableWebP, stored.Network.Delay
+		}
+		if req.Mode == "open" && workspacePreferences(p) == workspacePreferences(stored) &&
+			(req.Delay == nil || *req.Delay == p.Network.Delay) {
+			write = nil
+		}
+		previous = stored
+		if req.Mode == "import" && stored.Kavita == "" {
+			previous = p // No known destination for the imported archives.
 		}
 	case "save":
 		p.Network, p.CookieFile = s.current.Network, s.current.CookieFile
-		expected = s.identity
-		if expected == nil || p.Database != s.current.Database {
+		write.expected = s.identity
+		if write.expected == nil || p.Database != s.current.Database {
 			return nil, errors.New("只可保存当前工作库的设置。")
 		}
 	default:
 		return nil, errors.New("请选择工作库操作。")
+	}
+	if req.Mode != "save" && saved.Database != "" {
+		// Legacy YAML can provide credentials on a newly initialized host.
+		// Locally configured credentials take precedence when switching.
+		if saved.Network.Cookie != "" || saved.CookieFile != "" {
+			p.Network.Cookie, p.CookieFile = saved.Network.Cookie, saved.CookieFile
+		}
+		if saved.Network.Proxy != "" {
+			p.Network.Proxy = saved.Network.Proxy
+		}
 	}
 	if req.Cookie != nil {
 		p.Network.Cookie, p.CookieFile = strings.TrimSpace(*req.Cookie), ""
@@ -112,7 +148,7 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 	if req.Delay != nil {
 		p.Network.Delay = *req.Delay
 	}
-	return s.activate(p, &saved, expected)
+	return s.activate(p, &previous, write)
 }
 
 func createDatabase(p Paths) error {
@@ -136,16 +172,22 @@ func createDatabase(p Paths) error {
 	return err
 }
 
-func (s *Service) activate(p Paths, previous *Paths, expected os.FileInfo) (*Page, error) {
+// Only create, import and explicit settings changes write catalog preferences.
+// Saving the active working copy also requires matching the open file identity.
+type workspaceWrite struct {
+	expected os.FileInfo
+}
+
+func (s *Service) activate(p Paths, previous *Paths, write *workspaceWrite) (*Page, error) {
 	file, err := s.checkWorking(p)
 	if err != nil {
 		return nil, err
 	}
-	if expected != nil && !os.SameFile(expected, file) {
+	saving := write != nil && write.expected != nil
+	if saving && !os.SameFile(write.expected, file) {
 		return nil, errors.New("工作库文件已替换，请重新打开。")
 	}
-	// Only saving the active working copy supplies an expected identity.
-	if expected != nil && p.Kavita != "" && p.Kavita != s.current.Kavita {
+	if saving && p.Kavita != "" && p.Kavita != s.current.Kavita {
 		page, err := s.saveLibrarySwitch(p)
 		if err == nil {
 			s.viewerGeneration++
@@ -156,29 +198,31 @@ func (s *Service) activate(p Paths, previous *Paths, expected os.FileInfo) (*Pag
 	if err != nil {
 		return nil, err
 	}
-	openingAnother := expected == nil && previous != nil && (p.Database != previous.Database || p.Kavita != previous.Kavita)
-	if openingAnother && page.Stats.Packed != 0 && archiveRootAvailable(p.Kavita) {
-		if err := verifyLibrarySwitch(p); err != nil {
-			return nil, err
-		}
-		page, err = readPage(p.Database, 1)
+	openingAnother := !saving && previous != nil && (p.Database != previous.Database || p.Kavita != previous.Kavita)
+	verify := openingAnother && page.Stats.Packed != 0 && archiveRootAvailable(p.Kavita)
+	s.rememberConfig(p)
+	if verify || write != nil {
+		page, err = s.saveWorkspace(p, page, verify)
 		if err != nil {
 			return nil, err
 		}
-	}
-	s.rememberConfig(p)
-	if previous != nil {
+	} else if previous != nil {
 		if err := s.saveProfile(s.settingsFile, p); err != nil {
 			return nil, err
 		}
 	}
+	return s.installWorkspace(p, file, page, saving), nil
+}
+
+// Only publish a new session after both the catalog and profile are in place.
+func (s *Service) installWorkspace(p Paths, file os.FileInfo, page *Page, saving bool) *Page {
 	if s.identity == nil || !os.SameFile(s.identity, file) {
 		s.restoreTask(p.Database)
 		if s.onLibrarySwitch != nil {
 			s.onLibrarySwitch()
 		}
 	}
-	if expected == nil || s.current.Kavita != p.Kavita {
+	if !saving || s.current.Kavita != p.Kavita {
 		s.viewerGeneration++
 	}
 	if v := s.viewer.Load(); v != nil {
@@ -187,7 +231,7 @@ func (s *Service) activate(p Paths, previous *Paths, expected os.FileInfo) (*Pag
 	s.identity = file
 	page.Writable = true
 	s.path, s.current = p.Database, p
-	return page, nil
+	return page
 }
 
 func openWritable(path string) (*sql.DB, error) {

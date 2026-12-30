@@ -105,6 +105,45 @@ func translations(t *testing.T, s *library.Service, root string) string {
 	return p.Translations
 }
 
+func TestImportTranslations(t *testing.T) {
+	for _, saved := range []bool{false, true} {
+		s, root := editSample(t, "")
+		if saved {
+			if err := os.WriteFile(translations(t, s, root), []byte(`{"group:circle":"原文件译名"}`), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		path := filepath.Join(root, "本次导入.json")
+		data := `{"group:circle":"导入译名","artist:sample":"示例"}`
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		before := s.Settings()
+		for _, blank := range []string{"", "  "} {
+			if _, err := s.ImportTranslations(blank); err == nil {
+				t.Fatal("未选择文件时不应回退到已保存路径")
+			}
+		}
+		result, err := s.ImportTranslations(path)
+		if err != nil || result.Total != 2 || result.Imported != 1 || result.Updated != 1 || len(result.Errors) != 0 {
+			t.Fatal(result, err)
+		}
+		d, err := s.Detail("ehv:1")
+		if err != nil || d.Status != "organized" || d.PackedPath != "作者/原件.cbz" || len(d.Tags) != 1 || d.Tags[0].DisplayName != "导入译名" {
+			t.Fatal("导入应立即更新译名和待重打状态", d, err)
+		}
+		reopened := desktop(t, root)
+		if _, err := reopened.Resume(); err != nil || s.Settings() != before || reopened.Settings() != before || string(readBytes(t, path)) != data {
+			t.Fatal("直接导入改写了设置或翻译文件", err)
+		}
+		if saved {
+			if result, err := reopened.SyncTags(); err != nil || result.Updated != 1 || len(result.Errors) != 0 {
+				t.Fatal("同步应继续读取已保存的翻译文件", result, err)
+			}
+		}
+	}
+}
+
 func TestTagSync(t *testing.T) {
 	s, root := editSample(t, "")
 	path := translations(t, s, root)
@@ -118,7 +157,9 @@ func TestTagSync(t *testing.T) {
 			t.Fatal(err)
 		}
 		result, err := s.SyncTags()
-		if err != nil || result.Total != 6 || result.Imported != imports || result.Updated != 0 || len(result.Errors) != 2 || result.Errors[0] != "Invalid tag key: invalid" {
+		if err != nil || result.Total != 6 || result.Imported != imports || result.Updated != 0 || !slices.Equal(result.Errors, []string{
+			"标签「invalid」缺少命名空间或分隔符，已跳过。", "译名须为文本，已跳过「artist:bad」。",
+		}) {
 			t.Fatalf("重复同步及错误报告: %+v %v", result, err)
 		}
 		definitions, err := s.TagDefinitions("")

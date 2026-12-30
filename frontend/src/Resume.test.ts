@@ -2,6 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { expect, it, vi } from 'vitest'
 import App from './App.vue'
 import { resume } from './settings'
+import { openLibrary } from './library'
 
 vi.mock('./settings', () => ({
   currentPaths: async () => ({ kavita_library: '/sample/library' }),
@@ -9,26 +10,8 @@ vi.mock('./settings', () => ({
 }))
 
 vi.mock('./library', () => ({
-  openLibrary: async () => ({ writable: false, name: '旧版.db', total: 0, page: 1, page_size: 20, items: [] }),
+  openLibrary: vi.fn(async () => ({ writable: false, name: '旧版.db', total: 0, page: 1, page_size: 20, items: [] })),
 }))
-
-it('登录后台启动的隐藏窗口不恢复工作库', async () => {
-  const url = location.href
-  const root = document.createElement('div')
-  root.id = 'app'
-  document.body.append(root)
-  try {
-    vi.mocked(resume).mockClear()
-    history.replaceState(null, '', '/?background')
-    await import('./main')
-    await flushPromises()
-    expect(resume).not.toHaveBeenCalled()
-    expect(root.childElementCount).toBe(0)
-  } finally {
-    history.replaceState(null, '', url)
-    root.remove()
-  }
-})
 
 it('初始化打开上次的工作库，仍可切换到只读浏览', async () => {
   const app = mount(App, { attachTo: document.body, global: { stubs: { LibraryBrowser: true, MangaList: true } } })
@@ -50,6 +33,39 @@ it('初始化打开上次的工作库，仍可切换到只读浏览', async () =
   app.unmount()
 })
 
+it('启动失败时可手动开库或重试，重试未找到配置时保留提示', async () => {
+  vi.mocked(resume).mockClear().mockRejectedValueOnce(new Error('工作库暂时离线')).mockResolvedValueOnce(null)
+  vi.mocked(openLibrary).mockClear()
+  const app = mount(App, { global: { stubs: { LibraryBrowser: true } } })
+  await flushPromises()
+  expect(app.text()).toContain('打开、新建或导入工作库')
+  expect(app.text()).toContain('只读打开…')
+  for (let i = 0; i < 2; i++) {
+    const alert = app.get('[role="alert"]')
+    expect(alert.text()).toContain('工作库暂时离线')
+    await alert.get('button').trigger('click')
+    await flushPromises()
+  }
+  expect(resume).toHaveBeenCalledTimes(3)
+  expect(openLibrary).not.toHaveBeenCalled()
+  expect(app.get('header').text()).toContain('工作库.db')
+  expect(app.text()).not.toContain('工作库暂时离线')
+  app.unmount()
+})
+
+it('只读打开失败不显示上次工作库的重试操作', async () => {
+  vi.mocked(resume).mockClear().mockResolvedValueOnce(null)
+  vi.mocked(openLibrary).mockRejectedValueOnce(new Error('只读文件不可用'))
+  const app = mount(App, { global: { stubs: { LibraryBrowser: true } } })
+  await flushPromises()
+  await app.findAll('button').find(b => b.text() === '只读打开…')!.trigger('click')
+  await flushPromises()
+  expect(app.get('[role="alert"]').text()).toBe('只读文件不可用')
+  expect(app.find('[role="alert"] button').exists()).toBe(false)
+  expect(resume).toHaveBeenCalledTimes(1)
+  app.unmount()
+})
+
 it('更多工具可以按 Esc 关闭并归还焦点，点击外部或切换焦点也能收起', async () => {
   const app = mount(App, { attachTo: document.body, global: { stubs: { LibraryBrowser: true } } })
   await flushPromises()
@@ -68,5 +84,16 @@ it('更多工具可以按 Esc 关闭并归还焦点，点击外部或切换焦�
     await app.get('main').trigger(event)
     expect(menu.isVisible()).toBe(false)
   }
+  app.unmount()
+})
+
+it.each(['workspace.db', 'workspace-20261230-165800.db', 'workspace-20261230-165800-2.db'])('自动创建和恢复后用「我的漫画」代替文件名 %s', async name => {
+  const page = await resume()
+  vi.mocked(resume).mockResolvedValueOnce({ ...page!, name })
+  const app = mount(App, { global: { stubs: { LibraryBrowser: true } } })
+  await flushPromises()
+  expect(app.get('header').text()).toContain('我的漫画')
+  expect(app.get('header').html()).not.toContain(name)
+  expect(app.find('dialog').exists()).toBe(false)
   app.unmount()
 })

@@ -65,7 +65,7 @@ func TestBuildVersions(t *testing.T) {
 func TestActivityLifecyclePrivacyAndPack(t *testing.T) {
 	root := t.TempDir()
 	s := withDiagnostics(t, root)
-	if page, err := s.Resume(); err != nil || page != nil {
+	if page, err := s.Resume(); err != nil || page == nil || !page.Writable {
 		t.Fatal(page, err)
 	}
 	var opened string

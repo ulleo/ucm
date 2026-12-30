@@ -5,7 +5,6 @@ import (
 	"log"
 	"os"
 	"path/filepath"
-	"runtime"
 	"sync"
 
 	"github.com/ulleo/ucm/internal/library"
@@ -41,8 +40,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	// Keep the existing profile and single-instance key across the rename.
-	profile := filepath.Join(configDir, "EHV Organizer")
+	profile := filepath.Join(configDir, "ucm")
 	books := library.NewDesktop(chooseLibrary, filepath.Join(profile, "desktop.yaml"))
 	library.EnableDiagnostics(books)
 	reader := &Reader{books: books}
@@ -53,14 +51,10 @@ func main() {
 		return application.Get().Browser.OpenURL(address)
 	}}
 	login := loginLaunch(os.Args)
-	tray := &desktopTray{pendingWindow: login}
-	// AppKit also treats hiding the last visible window as a reason to
-	// terminate. Decide whether to quit in the close hook instead.
+	tray := &desktopTray{reader: reader}
 	mac := application.MacOptions{}
-	windowURL := "/"
 	if login {
 		mac.ActivationPolicy = application.ActivationPolicyAccessory
-		windowURL = "/?background"
 	}
 	ready := make(chan struct{})
 	app := application.New(application.Options{
@@ -83,7 +77,13 @@ func main() {
 			Middleware: reader.images,
 		},
 		Mac: mac,
+		// The main window's close hook decides whether to keep the tray
+		// running. A reader window can be the last native window to close.
+		Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
 	})
+	// Keep the old single-instance key. Only its owner can migrate the
+	// previous profile, before Viewer reads the device and library identities.
+	library.PrepareDesktop(books)
 	// Only the primary instance may restore listeners. Stop them before
 	// the library service waits for any outstanding writes on shutdown.
 	viewer := remote.Desktop(remote.Options{
@@ -108,35 +108,20 @@ func main() {
 	library.OnTaskProgress(books, func(p tasks.Progress) {
 		app.Event.Emit("ehv:task-progress", p)
 	})
-	mainWindow := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Title: "ucm",
-		Width: 1120, Height: 760,
-		MinWidth: 820, MinHeight: 520,
-		URL: windowURL, Hidden: login,
-	})
-	tray.app, tray.window, tray.viewer = app, mainWindow, viewer
+	tray.app, tray.viewer = app, viewer
+	if !login {
+		tray.createWindow()
+	}
 	tray.update()
+	// A login launch has no WebView to send WindowRuntimeReady.
 	signalReady := sync.OnceFunc(func() { close(ready) })
-	mainWindow.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(*application.ApplicationEvent) {
 		signalReady()
 	})
 	app.Event.RegisterApplicationEventHook(events.Mac.ApplicationShouldHandleReopen, func(event *application.ApplicationEvent) {
 		if !event.Context().HasVisibleWindows() {
 			event.Cancel()
 			tray.open()
-		}
-	})
-	mainWindow.RegisterHook(events.Common.WindowClosing, func(event *application.WindowEvent) {
-		if !tray.quitting.Load() && remote.Background(viewer) {
-			event.Cancel()
-			application.InvokeSync(func() { mainWindow.Hide() })
-			reader.reset()
-			return
-		}
-		viewer.ServiceShutdown()
-		reader.reset()
-		if runtime.GOOS == "darwin" && !tray.quitting.Swap(true) {
-			app.Quit()
 		}
 	})
 	if err := app.Run(); err != nil {

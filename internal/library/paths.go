@@ -74,8 +74,12 @@ func (s *Service) validatePaths(p Paths) error {
 			return err
 		}
 	}
+	return checkWorkspaceJournals(p.Database)
+}
+
+func checkWorkspaceJournals(path string) error {
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
-		if _, err := os.Lstat(p.Database + suffix); !os.IsNotExist(err) {
+		if _, err := os.Lstat(path + suffix); !os.IsNotExist(err) {
 			return errors.New("工作库存在日志或路径冲突，请关闭其他使用此库的应用后再试。")
 		}
 	}

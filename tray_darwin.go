@@ -5,13 +5,13 @@ package main
 #cgo LDFLAGS: -framework AppKit
 #import <AppKit/AppKit.h>
 
-static void showInDock(void) {
-	if (NSApp.activationPolicy == NSApplicationActivationPolicyAccessory) {
-		[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+static void setDockVisible(bool visible) {
+	NSApplicationActivationPolicy policy = visible ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
+	if (NSApp.activationPolicy != policy) {
+		[NSApp setActivationPolicy:policy];
 	}
 }
 */
 import "C"
 
-// A login launch stays in the menu bar until the user opens the window.
-func showInDock() { C.showInDock() }
+func setDockVisible(visible bool) { C.setDockVisible(C.bool(visible)) }

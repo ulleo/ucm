@@ -11,7 +11,7 @@ import type { ListOrder } from './listView'
 const props = defineProps<{ data: Page; order: ListOrder; busy: boolean; filtered: boolean; canAdd?: boolean; selected?: string }>()
 const emit = defineEmits<{ sources: []; changePage: [page: number]; select: [gid: string]; sort: [order: ListOrder] }>()
 const pages = computed(() => Math.ceil(props.data.total / props.data.page_size) || 1)
-const { hasDraft } = useLibraryViews()
+const { hasDraft, hasTarget } = useLibraryViews()
 const scroller = ref<HTMLElement>()
 defineExpose({ scroller })
 
@@ -109,7 +109,11 @@ function formatDate(value?: string) {
           <button class="primary my-1" aria-haspopup="dialog" :disabled="!canAdd" @click="$emit('sources')">
             <UiIcon name="folder" />添加漫画来源
           </button>
-          <p class="text-xs">已有打包好的书库？在「更多工具」中选择「从 CBZ 恢复」。</p>
+          <p v-if="hasTarget()" class="text-xs">已有打包好的书库？在「更多工具」中选择「从 CBZ 恢复」。</p>
+          <div v-else-if="canAdd" class="text-xs leading-5">
+            <p>有 UCM 备份？打开「设置 → 备份与恢复」。</p>
+            <p>只有 CBZ？先在「设置」中选择目标书库，再用「更多工具 → 从 CBZ 恢复」。</p>
+          </div>
         </template>
       </div>
     </div>

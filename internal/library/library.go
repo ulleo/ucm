@@ -57,10 +57,12 @@ type Service struct {
 	webPBackup   string
 	stopWebP     atomic.Pointer[string]
 	settingsFile string
+	startupErr   error // failed profile migration blocks writes until retry
 	current      Paths
+	autoCreate   bool // first desktop startup only, before any explicit Configure
 	// The first desktop window and a remote session can race at login.
-	resumeMu         sync.Mutex
-	resumedForViewer bool // protected by resumeMu
+	resumeMu       sync.Mutex
+	reattachWindow atomic.Bool
 	// writer pins the working copy, including rollback and post-commit
 	// cleanup. When both locks are needed, always acquire writer first.
 	writer          sync.Mutex
