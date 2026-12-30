@@ -1,5 +1,6 @@
 package com.ulleo.ucm.viewer.shelf
 
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Rect
@@ -8,6 +9,7 @@ import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
@@ -19,6 +21,7 @@ import com.ulleo.ucm.viewer.*
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
 import org.junit.After
@@ -37,6 +40,7 @@ class ShelfScreenTest {
         override val computerId = "test"
         override val library = ViewerLibrary("work", "target", "epoch", false)
         @Volatile var title = "细雨"
+        @Volatile var promote: CompletableDeferred<String>? = null
         @Volatile var partial = false
         @Volatile var offline = false
         @Volatile var unavailable = false
@@ -79,6 +83,7 @@ class ShelfScreenTest {
             check(path == "catalog")
             catalogRequests.add(body)
             if (offline) throw ViewerFailure("offline", "电脑离线")
+            val promoted = promote?.await()
             catalog = JSONObject(body)
             searchTag = catalog.optJSONObject("tag")?.let { it.getString("namespace") to it.getString("name") }
             val cards = if (title == "empty") emptyList() else
@@ -86,19 +91,22 @@ class ShelfScreenTest {
             return """{"library":${Json.encodeToString(library)},"version":"$title","snapshotId":"s1",
                 "unchanged":false,"cursor":"","scan":0,"removed":[],
                 "groups":${Json.encodeToString(groups)},
-                "cards":${Json.encodeToString(cards)}}"""
+                "cards":${Json.encodeToString(cards.sortedByDescending { it.cardId == promoted })}}"""
         }
         override suspend fun fetch(path: String, body: String): ViewerBytes = error("不请求图像")
     }
 
     private fun onShelf(
         tv: Boolean, extraBooks: Int = 0, updateNotice: State<String?>? = null, tags: List<ShelfTag> = emptyList(),
-        extraGroups: List<Group> = emptyList(), onSettings: () -> Unit = {}, verify: (Desktop) -> Unit,
+        extraGroups: List<Group> = emptyList(), onSettings: () -> Unit = {}, pinned: Boolean = false,
+        verify: (Desktop) -> Unit,
     ) {
         val context = test.targetContext
         val desktop = Desktop(kotlin.io.path.createTempDirectory(context.cacheDir.toPath()).toFile(), extraBooks, extraGroups)
         if (tags.isNotEmpty()) {
             prefs.edit().putString("tag-favorites-" + desktop.shelfId(), protocol.encodeToString(tags)).apply()
+            if (pinned) prefs.edit().putString("pins-" + desktop.shelfId(),
+                protocol.encodeToString(tags.map { it.key }.toSet())).apply()
         }
         val intent = Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val activity = test.startActivitySync(intent) as MainActivity
@@ -215,7 +223,7 @@ class ShelfScreenTest {
             click("收藏青山")
             click("添加收藏")
             await("取消收藏青山")
-            click("关闭分组搜索")
+            tap("关闭分组搜索")
             await("设置")
             await("取消收藏青山")
             order("A组", "青山")
@@ -304,21 +312,168 @@ class ShelfScreenTest {
         }
     }
 
+    private fun focused(name: String): Boolean {
+        val deadline = SystemClock.uptimeMillis() + 3000
+        // The label can already be present one frame before focus returns.
+        do {
+            if (generateSequence(find(name)) { it.parent }.any { it.isFocused }) return true
+            SystemClock.sleep(50)
+        } while (SystemClock.uptimeMillis() < deadline)
+        return false
+    }
+
+    @Test fun tvOpensCategoriesWithoutEditingAndReturnsToTheCard() = onShelf(true) {
+        fun card() = Rect().also { bounds ->
+            generateSequence(await("细雨")) { it.parent }.first { it.isClickable }.getBoundsInScreen(bounds)
+        }
+        val full = card()
+        repeat(3) {
+            input("keyevent --longpress KEYCODE_DPAD_LEFT")
+            await("设置")
+            ui.waitForIdle(300, 3000)
+            assertTrue("打开分类应停在当前分组", focused("最近更新"))
+            assertNull(find("搜索分组"))
+            assertNull(find("A组"))
+            val narrow = card()
+            assertTrue("菜单旁应保留缩窄的书架 $full → $narrow", narrow.left > full.left && narrow.width() < full.width())
+            input("keyevent KEYCODE_DPAD_RIGHT")
+            ui.waitForIdle(300, 3000)
+            assertTrue("关闭分类应回到原卡片", focused("细雨"))
+            assertEquals(full, card())
+        }
+    }
+
+    @Test fun tvReturnsToTheLastRowAfterTheNarrowShelfFitsMoreRows() =
+        onShelf(true, extraBooks = 18) { desktop ->
+            // The last row starts at index 18 with both three and six columns.
+            repeat(6) {
+                input("keyevent KEYCODE_DPAD_DOWN")
+                ui.waitForIdle(180, 2000)
+            }
+            assertTrue("应先到末行", focused("卷15"))
+            input("keyevent KEYCODE_DPAD_LEFT")
+            await("设置")
+            assertTrue(focused("最近更新"))
+            ui.waitForIdle(300, 3000)
+            input("keyevent KEYCODE_BACK")
+            awaitHidden("设置")
+            assertTrue("收起后应回到末行原卡", focused("卷15"))
+            input("keyevent KEYCODE_DPAD_CENTER")
+            await("单本详情")
+            assertEquals("book:t15", desktop.requests.last())
+        }
+
+    @Test fun tvFollowsTheFocusedCardWhenRefreshMovesItToTheTop() {
+        for (late in listOf(false, true)) onShelf(true, extraBooks = 18) { desktop ->
+            repeat(6) {
+                input("keyevent KEYCODE_DPAD_DOWN")
+                ui.waitForIdle(180, 2000)
+            }
+            assertTrue(focused("卷15"))
+            input("keyevent KEYCODE_DPAD_LEFT")
+            assertTrue(focused("最近更新"))
+            input("keyevent KEYCODE_DPAD_LEFT")
+            input("keyevent KEYCODE_DPAD_RIGHT")
+            assertTrue(focused("刷新"))
+            val promote = CompletableDeferred<String>()
+            desktop.promote = promote
+            desktop.title = "晴天"
+            if (!late) promote.complete("book:t15")
+            input("keyevent KEYCODE_DPAD_CENTER")
+            ui.waitForIdle(450, 5000)
+            assertTrue(focused("刷新"))
+            input("keyevent KEYCODE_BACK")
+            awaitHidden("设置")
+            if (late) {
+                assertTrue(focused("卷15"))
+                promote.complete("book:t15")
+            }
+            await("晴天")
+            assertTrue("刷新后应跟随移到首屏的原卡片", focused("卷15"))
+            input("keyevent KEYCODE_DPAD_CENTER")
+            await("单本详情")
+            assertEquals("book:t15", desktop.requests.last())
+        }
+    }
+
+    @Test fun tvCanReachSettingsWithoutTraversingTheGroups() {
+        val opened = AtomicBoolean()
+        val groups = List(100) { Group("extra:$it", "合成组$it", "folder") }
+        onShelf(true, extraGroups = groups, onSettings = { opened.set(true) }) {
+            input("keyevent KEYCODE_DPAD_LEFT")
+            await("设置")
+            ui.waitForIdle(300, 3000)
+            input("keyevent KEYCODE_DPAD_LEFT")
+            assertTrue("在菜单左边界按左应直达设置", focused("设置"))
+            input("keyevent KEYCODE_DPAD_CENTER")
+            ui.waitForIdle(300, 3000)
+            assertTrue(opened.get())
+        }
+    }
+
+    @Test fun tvCanReachSettingsFromAnOffscreenPinnedTag() {
+        val tags = List(30) { ShelfTag("artist", "tag$it") } + ShelfTag("group", "spring", "春天")
+        onShelf(true, tags = tags, pinned = true) {
+            click("搜索作品名或标签")
+            typeInSearch("spr")
+            click("group:spring")
+            await("取消收藏标签春天")
+            ui.waitForIdle(350, 3000)
+            input("keyevent KEYCODE_MENU")
+            await("设置")
+            assertTrue("当前固定标签必须进入视口并获得焦点", focused("春天"))
+            input("keyevent KEYCODE_DPAD_LEFT")
+            assertTrue(focused("设置"))
+        }
+    }
+
+    @Test fun tvGroupSearchOnlyEditsOnConfirmAndDownReturnsToResults() = onShelf(true) {
+        input("keyevent KEYCODE_DPAD_LEFT")
+        await("设置")
+        ui.waitForIdle(300, 3000)
+        repeat(3) { input("keyevent KEYCODE_DPAD_DOWN") }
+        assertTrue(focused("书库分组"))
+        input("keyevent KEYCODE_DPAD_RIGHT")
+        await("搜索分组")
+        ui.waitForIdle(350, 3000)
+        assertTrue(focused("搜索分组"))
+        assertNull(groupSearchEditor())
+        input("keyevent KEYCODE_DPAD_CENTER")
+        ui.waitForIdle(300, 3000)
+        searchGroups("A")
+        await("A组")
+        input("keyevent KEYCODE_DPAD_DOWN")
+        ui.waitForIdle(350, 3000)
+        assertTrue("离开输入框应定位到组名", focused("A组"))
+        input("keyevent KEYCODE_DPAD_CENTER")
+        await("这个分组还没有漫画")
+    }
+
     @Test fun tvDefaultsToKeepingTheFavoriteAndBackReturnsToTheMenu() {
         onShelf(true) {
             click("打开分类")
             await("设置")
-            assertNotNull(groupSearchEditor())
+            assertNull(find("搜索分组"))
+            click("书库分组")
+            assertNull(groupSearchEditor())
             assertNull(find("切换到夜间模式"))
             assertNull(find("切换到日间模式"))
-            click("收藏A组")
+            ui.waitForIdle(350, 3000)
+            input("keyevent KEYCODE_DPAD_DOWN")
+            input("keyevent KEYCODE_DPAD_LEFT")
+            assertTrue(focused("收藏A组"))
+            input("keyevent KEYCODE_DPAD_CENTER")
             click("添加收藏")
+            ui.waitForIdle(350, 3000)
             for (key in listOf("KEYCODE_DPAD_CENTER", "KEYCODE_BACK")) {
-                click("取消收藏A组")
+                input("keyevent KEYCODE_DPAD_CENTER")
                 await("取消收藏「社团 · A组」？")
                 ui.waitForIdle(350, 3000)
                 input("keyevent $key")
-                await("取消收藏A组")
+                ui.waitForIdle(350, 3000)
+                input("keyevent KEYCODE_DPAD_RIGHT")
+                input("keyevent KEYCODE_DPAD_LEFT")
+                assertTrue(focused("取消收藏A组"))
             }
         }
     }
@@ -348,7 +503,10 @@ class ShelfScreenTest {
             assertNull(find("搜索分组"))
             click("管理")
             click("上移春天")
-            ui.waitForIdle(350, 3000)
+            // Accessibility can report idle while both rows still have the
+            // same screen coordinate. Wait for the reordered layout itself.
+            val deadline = SystemClock.uptimeMillis() + 3000
+            while (top("春天") >= top("夏日") && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
             assertTrue(top("春天") < top("夏日"))
             click("移除夏日")
             await("取消收藏「作者 · 夏日（summer）」？")
@@ -356,6 +514,7 @@ class ShelfScreenTest {
             await("移除夏日")
             input("keyevent KEYCODE_BACK")
             await("管理")
+            ui.waitForIdle(350, 3000)
             swipe(.12f, .54f, .96f, .54f)
             awaitHidden("收藏标签")
             assertNull(find("搜索分组"))
@@ -368,6 +527,7 @@ class ShelfScreenTest {
             click("取消收藏")
             awaitHidden("移除夏日")
             click("完成")
+            await("管理")
             click("春天")
             await("取消收藏标签春天")
             ui.waitForIdle(450, 3000)
@@ -378,7 +538,11 @@ class ShelfScreenTest {
     }
 
     private fun typeInSearch(text: String) {
-        val field = generateSequence(await("搜索作品名或标签")) { it.parent }.first { it.isEditable }
+        val deadline = SystemClock.uptimeMillis() + 5000
+        // The TV toolbar and the dialog editor use the same placeholder.
+        fun editor() = generateSequence(find("搜索作品名或标签")) { it.parent }.firstOrNull { it.isEditable }
+        while (editor() == null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
+        val field = checkNotNull(editor())
         val value = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text) }
         assertTrue(field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, value))
     }
@@ -406,6 +570,92 @@ class ShelfScreenTest {
         click("移除筛选社团 · 春天")
         click("搜索包含全部 1 个标签的作品")
         await("收藏标签甲")
+    }
+
+    private fun withKeyboard(verify: ((Boolean) -> Unit) -> Unit) {
+        val info = ui.serviceInfo
+        val previous = info.flags
+        fun keyboard() = ui.windows.any { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+        fun expectKeyboard(visible: Boolean) {
+            val deadline = SystemClock.uptimeMillis() + 3000
+            while (keyboard() != visible && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(60)
+            assertEquals("输入法状态", visible, keyboard())
+        }
+        try {
+            info.flags = previous or AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+            ui.serviceInfo = info
+            verify(::expectKeyboard)
+        } finally {
+            info.flags = previous
+            ui.serviceInfo = info
+        }
+    }
+
+    @Test fun tvCanDismissTheKeyboardAndKeepSearchOpen() = onShelf(true) {
+        withKeyboard { expectKeyboard ->
+            click("搜索作品名或标签")
+            ui.waitForIdle(350, 3000)
+            tap("搜索作品名或标签")
+            expectKeyboard(true)
+            input("keyevent KEYCODE_ENTER")
+            expectKeyboard(false)
+            ui.waitForIdle(300, 3000)
+            assertTrue(generateSequence(await("退出搜索")) { it.parent }.first { it.isClickable }.isFocused)
+            input("keyevent KEYCODE_BACK")
+            ui.waitForIdle(300, 3000)
+            expectKeyboard(false)
+            awaitHidden("退出搜索")
+            await("未入库")
+        }
+    }
+
+    @Test fun tvBackHidesTheKeyboardWithoutDiscardingEitherQuery() = onShelf(true) {
+        withKeyboard { expectKeyboard ->
+            click("搜索作品名或标签")
+            typeInSearch("spr")
+            await("group:spring")
+            expectKeyboard(true)
+            input("keyevent KEYCODE_BACK")
+            expectKeyboard(false)
+            await("group:spring")
+            ui.waitForIdle(350, 3000)
+            input("keyevent KEYCODE_BACK")
+            awaitHidden("退出搜索")
+            input("keyevent KEYCODE_MENU")
+            click("书库分组")
+            click("搜索分组")
+            expectKeyboard(true)
+            searchGroups("A")
+            input("keyevent KEYCODE_BACK")
+            expectKeyboard(false)
+            await("A组")
+            assertNull(find("青山"))
+            input("keyevent KEYCODE_DPAD_DOWN")
+            ui.waitForIdle(300, 3000)
+            assertTrue(focused("A组"))
+            input("keyevent KEYCODE_DPAD_LEFT")
+            assertTrue(focused("收藏A组"))
+            input("keyevent KEYCODE_BACK")
+            ui.waitForIdle(300, 3000)
+            assertTrue(focused("书库分组"))
+        }
+    }
+
+    @Test fun tvRefreshesTheShelfWithoutLeavingTheFooter() = onShelf(true) { desktop ->
+        input("keyevent KEYCODE_DPAD_LEFT")
+        await("设置")
+        ui.waitForIdle(300, 3000)
+        input("keyevent KEYCODE_DPAD_LEFT")
+        input("keyevent KEYCODE_DPAD_RIGHT")
+        assertTrue(focused("刷新"))
+        desktop.title = "晴天"
+        input("keyevent KEYCODE_DPAD_CENTER")
+        await("晴天")
+        assertTrue(focused("刷新"))
+        input("keyevent KEYCODE_BACK")
+        awaitHidden("设置")
+        ui.waitForIdle(300, 3000)
+        assertTrue(focused("晴天"))
     }
 
     @Test fun televisionCanChooseACompleteSuggestionWithTheDpad() = onShelf(true) { desktop ->
@@ -438,8 +688,10 @@ class ShelfScreenTest {
 
     @Test fun televisionReturnsFromFavoriteSearchToLastFocusedCard() {
         onShelf(true, tags = listOf(ShelfTag("artist", "snow", "雪"))) { desktop ->
-            repeat(3) { input("keyevent KEYCODE_DPAD_RIGHT") }
-            await("收藏标签")
+            repeat(2) { input("keyevent KEYCODE_DPAD_RIGHT") }
+            input("keyevent KEYCODE_MENU")
+            click("收藏标签")
+            await("管理")
             ui.waitForIdle(350, 3000)
             input("keyevent KEYCODE_DPAD_CENTER")
             await("取消收藏标签雪")
@@ -454,14 +706,20 @@ class ShelfScreenTest {
         }
     }
 
-    @Test fun tvClosesTheRightDrawerWithLeftAndKeepsTheFavoriteByDefault() {
+    @Test fun tvReturnsFromFavoritesToMenuAndKeepsTheFavoriteByDefault() {
         onShelf(true, tags = listOf(ShelfTag("cosplayer", "winter", "冬日"))) {
-            click("打开收藏标签")
+            input("keyevent KEYCODE_DPAD_LEFT")
+            assertTrue(focused("最近更新"))
+            repeat(4) { input("keyevent KEYCODE_DPAD_DOWN") }
+            assertTrue(focused("收藏标签"))
+            input("keyevent KEYCODE_DPAD_RIGHT")
             await("冬日")
             ui.waitForIdle(350, 3000)
             input("keyevent KEYCODE_DPAD_LEFT")
-            awaitHidden("收藏标签")
-            click("打开收藏标签")
+            awaitHidden("管理")
+            ui.waitForIdle(300, 3000)
+            assertTrue(focused("收藏标签"))
+            input("keyevent KEYCODE_DPAD_CENTER")
             click("管理")
             click("移除冬日")
             await("取消收藏「Coser · 冬日（winter）」？")
@@ -481,12 +739,10 @@ class ShelfScreenTest {
         for (tv in listOf(false, true)) onShelf(tv, extraBooks = 90) {
             fun middle(name: String) = Rect().also(await(name)::getBoundsInScreen).centerY()
             val menu = middle("打开分类")
-            val button = if (tv) middle("打开收藏标签") else {
-                assertNull(find("打开收藏标签"))
-                middle("三列漫画墙")
-            }
-            assertTrue(kotlin.math.abs(menu - button) < 8)
-            assertTrue(kotlin.math.abs(middle("搜索") - button) < 8)
+            assertNull(find("打开收藏标签"))
+            assertNull(find("刷新"))
+            if (!tv) assertTrue(kotlin.math.abs(menu - middle("三列漫画墙")) < 8)
+            assertTrue(kotlin.math.abs(middle("搜索") - menu) < 8)
             swipe(.55f, .82f, .55f, .18f) {
                 if (tv) await("打开分类") else awaitHidden("打开分类")
                 ui.waitForIdle(350, 4000)
@@ -626,6 +882,8 @@ class ShelfScreenTest {
             ui.waitForIdle(450, 3000)
             assertEquals("有新版本", settingsState())
             update(null)
+            val deadline = SystemClock.uptimeMillis() + 3000
+            while (settingsState() != null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
             assertNull(settingsState())
         }
     }
@@ -717,11 +975,12 @@ class ShelfScreenTest {
         for (tv in listOf(false, true)) onShelf(tv) { desktop ->
             if (tv) {
                 desktop.title = "晴天"
-                assertTrue(await("刷新").performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                click("打开分类")
+                click("刷新")
                 await("晴天")
             }
             assertNull(find("待整理"))
-            assertTrue(await("打开分类").performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            if (tv) click("书库分组") else click("打开分类")
             await("A组")
             assertNull(find("待整理"))
         }
