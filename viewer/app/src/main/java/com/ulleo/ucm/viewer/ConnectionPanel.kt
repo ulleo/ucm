@@ -3,6 +3,7 @@ package com.ulleo.ucm.viewer
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -51,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Button as TVButton
 import androidx.tv.material3.ButtonDefaults as TVDefaults
 
+private const val pasteHint = "可在地址栏粘贴 IP:端口 或 HTTPS 链接。"
 private val LocalTV = staticCompositionLocalOf { false }
 private val colors @Composable get() = MaterialTheme.colorScheme
 private val fieldShape @Composable get() = if (LocalTV.current) OutlinedTextFieldDefaults.shape else RoundedCornerShape(10.dp)
@@ -68,7 +70,9 @@ internal fun ConnectionPanel(model: ViewerModel, tv: Boolean, permitted: Boolean
     }
     val subtitle = when (step) {
         Panel.Computers -> "在电脑上打开 UCM，进入「设置 → 远程阅读」允许当前网络。"
-        Panel.Confirm -> "请与电脑「远程阅读」中显示的校验码逐组核对。"
+        Panel.Confirm -> if (model.forwardedPrimary != null)
+            "请与电脑「远程阅读」中的校验码逐组核对。完全一致后才能输入密码。"
+            else "请与电脑「远程阅读」中显示的校验码逐组核对。"
         Panel.Password -> "已核对 ${model.computerAddress}。请输入在这台电脑上设置的访问密码。"
         else -> "界面选择和阅读记录只保存在本机。"
     }
@@ -127,7 +131,11 @@ private fun ConnectionForm(model: ViewerModel, step: Panel, permitted: Boolean, 
         !permitted -> PermissionPanel(model, requestAccess)
         step == Panel.Computers -> Computers(model)
         step == Panel.Confirm -> {
-            Hint(model.computerAddress)
+            val primary = model.forwardedPrimary
+            if (primary == null) Hint(model.computerAddress) else {
+                Hint("外网地址  ·  ${model.computerAddress}")
+                Hint("内网地址  ·  $primary")
+            }
             // Give Android a break opportunity between groups, even when a hyphen joins two digits.
             val code = if (LocalTV.current) model.code else model.code.replace("-", "-\u200B")
             Text(code, fontFamily = FontFamily.Monospace, fontSize = if (LocalTV.current) 21.sp else 16.sp,
@@ -265,54 +273,131 @@ private fun Computers(model: ViewerModel) {
     val context = LocalContext.current
     val services = remember { discover(context) }.collectAsStateWithLifecycle(emptyList())
     val saved = model.login
-    if (saved != null) {
-        Section("上次登录")
-        ComputerChoice(saved.session.computerName, saved.address, !model.busy, model::retry)
+    AddressForm(saved, services.value, model.busy, choose = model::choose, pairForwarded = model::pairForwarded,
+        choosePrimary = model::choosePrimary,
+        chooseBackup = model::chooseBackup, removeBackup = model::removeBackup) { model.message = it }
+    if (model.remote != null) Action("返回设置", onClick = model::back)
+    else if (saved != null) {
+        if (LocalTV.current) Action("退出登录", enabled = !model.busy, onClick = model::logout)
+        else key(saved) { PhoneLogout(Modifier.fillMaxWidth(), !model.busy, model::logout) }
     }
-    Section("附近的电脑")
-    if (services.value.isEmpty()) {
+}
+
+@Composable
+internal fun AddressForm(
+    saved: Login?, nearby: List<Nearby>, busy: Boolean,
+    choose: (Endpoint) -> Unit, pairForwarded: (Endpoint, Endpoint) -> Unit,
+    choosePrimary: () -> Unit, chooseBackup: (Endpoint) -> Unit,
+    removeBackup: () -> Unit, message: (String) -> Unit,
+) {
+    if (saved != null) {
+        Section(saved.session.computerName)
+        val backup = saved.backupAddress
+        val primary = !saved.useBackup
+        ComputerChoice(if (backup != null && primary) "原地址 · 上次连接" else "原地址",
+            saved.primaryAddress, !busy, choosePrimary)
+        if (backup != null) {
+            ComputerChoice(if (primary) "备用地址" else "备用地址 · 上次连接", backup, !busy) { chooseBackup(backup) }
+            Hint(if (primary) "只重连上次成功的地址。点选另一地址可手动切换。"
+                else "只重连上次成功的地址。切回原地址后可移除备用地址。")
+            if (primary) Action("移除备用地址", enabled = !busy, onClick = removeBackup)
+        }
+    }
+    val address = remember { AddressInput() }
+    var forwarded by remember(saved == null) { mutableStateOf(false) }
+    if (forwarded) {
+        val primary = remember { AddressInput() }
+        fun submit() {
+            val external = address.endpoint() ?: return message("请填写外网 IPv4 地址和端口")
+            val lan = primary.endpoint() ?: return message("请填写内网 IPv4 地址和端口")
+            pairForwarded(external, lan)
+        }
+        fun cancel() {
+            message("")
+            forwarded = false
+        }
+        BackHandler(enabled = !busy, onBack = ::cancel)
+        Section("内网穿透配对")
+        Hint("按穿透服务显示的两组地址填写。${pasteHint}只连接外网入口，加密流量可能经第三方转发。")
+        AddressFields(address, "外网", next = true)
+        AddressFields(primary, "内网", onDone = ::submit)
+        Action("核对电脑身份", primary = true, enabled = !busy, onClick = ::submit)
+        Action("返回普通连接", enabled = !busy, onClick = ::cancel)
+        return
+    }
+    val others = nearby.filterNot { it.address == saved?.primaryAddress || it.address == saved?.backupAddress }
+    if (others.isNotEmpty() || nearby.isEmpty()) Section("附近的电脑")
+    if (nearby.isEmpty()) {
         if (LocalTV.current) Hint("正在查找… 未找到时可填写电脑显示的地址。")
         else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Filled.Search, null, Modifier.size(18.dp), tint = colors.onSurfaceVariant)
             Hint("正在查找… 也可以手动填写地址。")
         }
     }
-    services.value.forEach { entry ->
-        ComputerChoice(entry.name, entry.address, !model.busy) { model.choose(entry.address) }
+    others.forEach { entry ->
+        ComputerChoice(entry.name, entry.address, !busy) { choose(entry.address) }
     }
     if (!LocalTV.current) HorizontalDivider(Modifier.padding(vertical = 6.dp), color = colors.outlineVariant)
     Section("手填地址")
-    var host by remember { mutableStateOf("") }
-    var port by remember { mutableStateOf("") }
-    fun connect() {
-        val number = port.toIntOrNull() ?: 0
-        if (number !in 1..65535 || host.isBlank() || host.trim().any { it !in "0123456789." }) {
-            model.message = "请填写电脑显示的 IPv4 地址和端口"
-        } else model.choose(Endpoint(host.trim(), number))
+    if (saved != null) Hint(pasteHint)
+    fun connect(backup: Boolean = false) {
+        val endpoint = address.endpoint()
+        if (endpoint == null) message(if (backup) "请填写备用 IPv4 地址和端口" else "请填写电脑显示的 IPv4 地址和端口")
+        else if (backup) chooseBackup(endpoint) else choose(endpoint)
     }
+    AddressFields(address, allowPaste = saved != null, onDone = if (saved == null) ({ connect() }) else null)
+    Action("连接", primary = true, enabled = !busy) { connect() }
+    if (saved == null) {
+        Action("通过内网穿透配对", enabled = !busy) {
+            message("")
+            forwarded = true
+        }
+    } else {
+        Hint("备用地址仅用于已配对的电脑。使用转发服务时，加密流量可能经过第三方。" +
+            if (saved.backupAddress != null) "连接成功后会替换之前的备用地址。" else "")
+        val label = if (saved.backupAddress == null) "连接备用地址" else "更新备用地址并连接"
+        Action(label, enabled = !busy) { connect(backup = true) }
+    }
+}
+
+private class AddressInput {
+    var host by mutableStateOf("")
+    var port by mutableStateOf("")
+
+    fun endpoint(): Endpoint? {
+        val number = port.toIntOrNull() ?: return null
+        if (number !in 1..65535 || host.isBlank() || host.trim().any { it !in "0123456789." }) return null
+        return Endpoint(host.trim(), number)
+    }
+}
+
+@Composable
+private fun AddressFields(
+    input: AddressInput, prefix: String = "", next: Boolean = false,
+    allowPaste: Boolean = true, onDone: (() -> Unit)? = null,
+) {
     val fields: @Composable (Modifier, Modifier) -> Unit = { hostSize, portSize ->
-        OutlinedTextField(value = host, onValueChange = { host = it.take(32) }, singleLine = true,
-            modifier = hostSize, shape = fieldShape, label = { Text("IPv4 地址") },
+        OutlinedTextField(value = input.host, onValueChange = { text ->
+            val pasted = if (allowPaste) pastedEndpoint(text) else null
+            input.host = pasted?.host ?: text.take(32)
+            if (pasted != null) input.port = pasted.port.toString()
+        }, singleLine = true,
+            modifier = hostSize, shape = fieldShape, label = { Text(if (prefix.isEmpty()) "IPv4 地址" else "$prefix IPv4 地址") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next))
-        OutlinedTextField(value = port, onValueChange = { port = it.take(5) }, singleLine = true,
-            modifier = portSize, shape = fieldShape, label = { Text("端口") },
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-            keyboardActions = KeyboardActions(onDone = { connect() }))
+        OutlinedTextField(value = input.port, onValueChange = { input.port = it.take(5) }, singleLine = true,
+            modifier = portSize, shape = fieldShape, label = { Text("${prefix}端口") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = if (next) ImeAction.Next else ImeAction.Done),
+            keyboardActions = if (onDone == null) KeyboardActions.Default else KeyboardActions(onDone = { onDone() }))
     }
     BoxWithConstraints {
-        if (!LocalTV.current && maxWidth < 248.dp * LocalDensity.current.fontScale) {
+        val minWidth = if (prefix.isEmpty()) 248.dp else 304.dp
+        if (!LocalTV.current && maxWidth < minWidth * LocalDensity.current.fontScale) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 fields(Modifier.fillMaxWidth(), Modifier.fillMaxWidth())
             }
         } else Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             fields(Modifier.weight(1.7f), Modifier.weight(1f))
         }
-    }
-    Action("连接", primary = true, enabled = !model.busy, onClick = ::connect)
-    if (model.remote != null) Action("返回设置", onClick = model::back)
-    else if (saved != null) {
-        if (LocalTV.current) Action("退出登录", enabled = !model.busy, onClick = model::logout)
-        else key(saved) { PhoneLogout(Modifier.fillMaxWidth(), !model.busy, model::logout) }
     }
 }
 
@@ -350,7 +435,12 @@ private fun Password(model: ViewerModel) {
 private fun ComputerInfo(saved: Login) {
     val session = saved.session
     Section(session.computerName)
-    Hint("${saved.address}  ·  UCM ${session.ucmVersion}")
+    val label = when {
+        saved.backupAddress == null -> ""
+        saved.useBackup -> "备用地址  ·  "
+        else -> "原地址  ·  "
+    }
+    Hint("$label${saved.address}  ·  UCM ${session.ucmVersion}")
     when {
         session.compatibility == "updateViewer" -> Hint("请更新 Viewer 后继续阅读", true)
         session.compatibility == "updateUCM" -> Hint("请在电脑上更新 UCM 后继续阅读", true)

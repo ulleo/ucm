@@ -24,6 +24,7 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
     val device = Device(application)
     private val prefs = application.getSharedPreferences("viewer", 0)
     private var job: Job? = null
+    private var savingAddress = false
     private var updateCheck: Job? = null
     var checkedLogin by mutableStateOf(false)
         private set
@@ -52,6 +53,7 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
 
     val code get() = computer?.code.orEmpty()
     val computerAddress get() = computer?.address.toString()
+    val forwardedPrimary get() = computer?.takeIf { it.address != it.primaryAddress }?.primaryAddress
 
     fun select(mode: Mode) {
         this.mode = mode
@@ -77,7 +79,7 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
             attach(link, saved, ready)
             val cached = remote
             try {
-                resume(link, saved)
+                resume(saved, link)
                 if (cached === remote) ready.complete(Unit)
             } catch (e: Exception) {
                 if (e !is ViewerFailure || e.code != "offline") {
@@ -112,7 +114,9 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
                         message = "连接协议已更新，请在电脑上导出新版 Viewer 并手动安装"
                     e is ViewerFailure && e.code == "updateUCM" -> message = "请先在电脑上更新 UCM"
                     e is ViewerFailure -> message = e.message
-                    e is SSLException -> message = "无法确认电脑身份，请核对地址、网络和系统时间"
+                    e is SSLException -> message = if (login == null)
+                        "无法确认电脑身份，请核对地址、网络和系统时间。使用转发地址时，请选「通过内网穿透配对」。"
+                    else "无法确认电脑身份，请核对地址、网络和系统时间"
                     else -> message = "操作未完成，请检查电脑地址、远程阅读服务和本机可用空间"
                 }
             } finally {
@@ -136,7 +140,7 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
         val peer = probe(address)
         val saved = login
         if (saved != null && saved.root.contentEquals(peer.root.encoded)) {
-            resume(peer.connect(), saved)
+            resume(saved.primary(peer.address), peer.connect())
         } else {
             if (saved != null) {
                 stopAccess()
@@ -145,6 +149,12 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
             computer = peer
             panel = Panel.Confirm
         }
+    }
+
+    fun pairForwarded(external: Endpoint, primary: Endpoint) = operate {
+        check(login == null && panel == Panel.Computers)
+        computer = probeForwarded(external, primary)
+        panel = Panel.Confirm
     }
 
     fun confirm() = operate {
@@ -158,7 +168,7 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
         val link = checkNotNull(connection)
         val token = link.login(password, Build.MODEL)
         val session = link.session(token)
-        val next = Login(link.computer.address, link.computer.root.encoded, token, session)
+        val next = link.computer.newLogin(token, session)
         withContext(Dispatchers.IO) {
             if (login != null) device.forget()
             device.save(next)
@@ -166,16 +176,37 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
         attach(link, next)
     }
 
-    fun retry() = operate {
-        val saved = checkNotNull(login)
-        resume(saved.computer().connect(), saved)
+    fun retry() = operate { resume(checkNotNull(login)) }
+
+    fun choosePrimary() = operate { resume(checkNotNull(login).primary()) }
+
+    fun chooseBackup(address: Endpoint) = operate {
+        // 切换只恢复既有登录，失败后不重新配对或改试其他地址。
+        resume(checkNotNull(login).backup(address))
     }
 
-    private suspend fun resume(link: Connection, saved: Login) {
-        val session = link.session(saved.token)
-        val next = Login(link.computer.address, saved.root, saved.token, session, saved.cacheSlot)
-        withContext(Dispatchers.IO) { device.save(next) }
+    fun removeBackup() = operate {
+        val saved = checkNotNull(login)
+        if (saved.useBackup || saved.backupAddress == null) return@operate
+        val next = saved.copy(backupAddress = null)
+        saveAddress(next)
+        login = next
+    }
+
+    private suspend fun resume(saved: Login, link: Connection = saved.computer().connect()) {
+        val next = saved.copy(session = link.session(saved.token))
+        saveAddress(next)
         attach(link, next)
+    }
+
+    // 会话通过后，避免用户返回时只更新了磁盘记录。撤权仍可通过 invalidate 终止访问。
+    private suspend fun saveAddress(next: Login) {
+        savingAddress = true
+        try {
+            withContext(Dispatchers.IO) { device.save(next) }
+        } finally {
+            savingAddress = false
+        }
     }
 
     private fun attach(link: Connection, saved: Login, ready: Deferred<Unit>? = null) {
@@ -241,7 +272,7 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
     fun back() {
         message = ""
         if (busy) {
-            job?.cancel()
+            if (!savingAddress) job?.cancel()
             return
         }
         panel = when {

@@ -9,6 +9,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import androidx.core.content.FileProvider
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.security.KeyStore
@@ -21,17 +22,38 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 @Serializable
-internal class Login(
-    val address: Endpoint,
+internal data class Login(
+    @SerialName("address") val primaryAddress: Endpoint,
     val root: ByteArray,
     val token: String,
     val session: Session,
     val cacheSlot: String = UUID.randomUUID().toString(),
+    val backupAddress: Endpoint? = null,
+    val useBackup: Boolean = false,
 ) {
-    fun computer(at: Endpoint = address): Computer {
-        val cert = CertificateFactory.getInstance("X.509").generateCertificate(root.inputStream())
-        return Computer(at, cert as X509Certificate)
+    val address get() = if (useBackup) checkNotNull(backupAddress) else primaryAddress
+
+    fun primary(at: Endpoint = primaryAddress) = copy(
+        primaryAddress = at, backupAddress = backupAddress?.takeUnless { it == at }, useBackup = false,
+    )
+
+    fun backup(at: Endpoint): Login {
+        at.requireIpv4("备用")
+        if (at == primaryAddress) throw ViewerFailure("invalid", "备用地址和端口与原地址相同")
+        return copy(backupAddress = at, useBackup = true)
     }
+
+    fun computer(): Computer {
+        val cert = CertificateFactory.getInstance("X.509").generateCertificate(root.inputStream())
+        return Computer(address, cert as X509Certificate, primaryAddress)
+    }
+
+    override fun toString() = "Login(已隐藏)"
+}
+
+internal fun Computer.newLogin(token: String, session: Session): Login {
+    val saved = Login(primaryAddress, root.encoded, token, session)
+    return if (address == primaryAddress) saved else saved.backup(address)
 }
 
 internal class Device(private val context: Context) {
