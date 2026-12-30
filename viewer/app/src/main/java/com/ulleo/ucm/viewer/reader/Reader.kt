@@ -89,19 +89,49 @@ internal class Reader(
         }
     }
 
-    private fun store(key: Pair<Position, Int>, entry: Prepared) {
+    // Keep this order local to one pass. A cancelled prefetch must not
+    // leave stale priorities on the next page or keep an old book alive.
+    class TvPrefetch(scene: Scene) {
+        val visible = scene.tiles.map { it.slice.pos to it.slice.part }
+        val neighbours = mutableListOf<Pair<Position, Int>>()
+        val further = mutableListOf<Pair<Position, Int>>()
+    }
+
+    fun tvPrefetch(scene: Scene) = if (tv) TvPrefetch(scene) else null
+
+    private fun store(key: Pair<Position, Int>, entry: Prepared, order: TvPrefetch? = null) {
         if (entry.data.bytes.size > budget) return
         prepared[key] = entry
         if (!tv) return trimPhone()
-        // TV keeps its shared budget for the five most recent parts.
-        while (prepared.size > 5) prepared.remove(prepared.keys.first())
-        var excess = prepared.values.sumOf { it.data.bytes.size + it.bitmapBytes } - budget
-        for (item in prepared.values) {
-            if (excess <= 0) return
-            excess -= item.bitmapBytes
-            item.dropPicture()
+        if (prepared.size <= 5 && prepared.values.sumOf { it.data.bytes.size + it.bitmapBytes } <= budget) return
+        val neighbours = order?.neighbours.orEmpty()
+        val priority = buildSet {
+            addAll(order?.visible ?: listOf(key))
+            addAll(neighbours)
+            prepared.entries.filter { it.value.recent }.sortedByDescending { it.value.lastRead }.forEach { add(it.key) }
+            addAll(order?.further.orEmpty())
+            addAll(prepared.keys.reversed())
         }
-        while (excess > 0) excess -= prepared.remove(prepared.keys.first())!!.data.bytes.size
+        // The visible pictures are already held by Scene. Keep their checked
+        // bytes, then spend the shared bitmap allowance on next and previous.
+        var remaining = budget
+        var slots = 5
+        fun keepPicture(item: Prepared) {
+            if (item.bitmapBytes > remaining) item.dropPicture() else remaining -= item.bitmapBytes
+        }
+        val others = mutableListOf<Prepared>()
+        val snapshot = prepared.toMap()
+        for (id in priority) {
+            val item = snapshot[id] ?: continue
+            if (slots == 0 || item.data.bytes.size > remaining) {
+                prepared.remove(id)
+                continue
+            }
+            slots--
+            remaining -= item.data.bytes.size
+            if (id in neighbours) keepPicture(item) else others += item
+        }
+        others.forEach(::keepPicture)
     }
 
     private fun trimPhone() {
@@ -178,8 +208,10 @@ internal class Reader(
         return entry
     }
 
-    suspend fun prefetch(pos: Position, part: Int, width: Int = 0, distant: Boolean = false) {
+    suspend fun prefetch(pos: Position, part: Int, width: Int = 0, distant: Boolean = false,
+        order: TvPrefetch? = null) {
         val key = pos to part
+        if (width > 0) order?.neighbours?.add(key) else if (!distant) order?.further?.add(key)
         if (distant && key !in prepared && pageCache != null) {
             // An extended preload must not displace the immediate neighbours.
             // Leave existing files on disk until a checked read is needed.
@@ -194,15 +226,21 @@ internal class Reader(
         val entry = hit ?: Prepared(fetch(pos, part, true))
         // A turn can cancel disk I/O or decoding. Publish the verified bytes
         // first so cancellation never forces a second download.
-        store(key, entry)
+        store(key, entry, order)
         if (hit == null) pageCache?.store(pos, part, entry.data)
         if (width > 0 && width != entry.width && key in prepared) {
             try {
-                val available = if (tv) budget - entry.data.bytes.size else bitmapBudget -
+                val available = if (tv) budget - prepared.entries.sumOf { (id, item) ->
+                    when {
+                        id == key || id in order?.visible.orEmpty() -> item.data.bytes.size
+                        id in order?.neighbours.orEmpty() -> item.data.bytes.size + item.bitmapBytes
+                        else -> 0
+                    }
+                } else bitmapBudget -
                     prepared.values.sumOf { if (it !== entry && it.recent) it.bitmapBytes else 0 }
                 entry.picture = predecode(entry.data, width, available)
-                entry.width = width
-                store(key, entry)
+                entry.width = if (tv && entry.picture == null) -1 else width
+                store(key, entry, order)
             } catch (e: ViewerFailure) {
                 prepared.remove(key)
                 pageCache?.discard(pos, part)

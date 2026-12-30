@@ -151,6 +151,7 @@ internal class ReadingWindow(
 
     suspend fun prepare(scene: Scene, ahead: Int = 3) {
         if (ahead <= 0 || scene.blocked != null) return
+        val order = reader.tvPrefetch(scene)
         // Page and part numbers define the order, even after a backward jump.
         // Only the immediate successor can open another chapter.
         suspend fun neighbour(edge: Slice, step: Int, distance: Int = 1): Slice? {
@@ -163,7 +164,7 @@ internal class ReadingWindow(
                 edge.copy(pos = pos, part = if (step > 0) 0 else pos.size.parts - 1)
             }
             reader.prefetch(next.pos, next.part, if (immediate) viewport(next.pos).imageWidth(next.pos) else 0,
-                distant = distance > 3)
+                distant = distance > 3, order = order)
             return next.takeIf { it.pos.book === edge.pos.book }
         }
 
