@@ -14,6 +14,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -48,12 +50,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.tv.material3.Button as TVButton
 import androidx.tv.material3.ButtonDefaults as TVDefaults
 
 private const val pasteHint = "可在地址栏粘贴 IP:端口 或 HTTPS 链接。"
-private val LocalTV = staticCompositionLocalOf { false }
+private const val logoutHint = "退出会清除本机缓存的书目、详情、封面和漫画正文，保留阅读记录。"
+private const val deleteHint = "只删除这部手机保存的电脑地址、身份、登录凭据和缓存，保留阅读记录、收藏和应用偏好。不会通知电脑。如需撤销设备授权，请在电脑的 UCM 中移除此设备。"
+internal val LocalTV = staticCompositionLocalOf { false }
 private val colors @Composable get() = MaterialTheme.colorScheme
 private val fieldShape @Composable get() = if (LocalTV.current) OutlinedTextFieldDefaults.shape else RoundedCornerShape(10.dp)
 
@@ -266,60 +273,100 @@ private fun PermissionPanel(model: ViewerModel, requestAccess: () -> Unit) {
             context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
         }.onFailure { model.message = "请从系统设置中找到 ucm Viewer 并允许访问附近的设备" }
     }
+    if (!LocalTV.current) {
+        val stored by produceState(false, model.checkedLogin, model.savedComputer) {
+            // 没有局域网权限时仅检查本地文件是否存在，不恢复会话。
+            value = if (model.checkedLogin) model.savedComputer != null
+                else withContext(Dispatchers.IO) { model.device.hasSavedComputer() }
+        }
+        if (stored) PhoneLogout(Modifier.fillMaxWidth(), !model.busy, delete = true, onConfirm = model::deleteConnection)
+    }
 }
 
 @Composable
 private fun Computers(model: ViewerModel) {
     val context = LocalContext.current
     val services = remember { discover(context) }.collectAsStateWithLifecycle(emptyList())
-    val saved = model.login
+    val saved = model.savedComputer
     AddressForm(saved, services.value, model.busy, choose = model::choose, pairForwarded = model::pairForwarded,
-        choosePrimary = model::choosePrimary,
-        chooseBackup = model::chooseBackup, removeBackup = model::removeBackup) { model.message = it }
+        choosePrimary = model::choosePrimary, pairPrimary = model::pairPrimary,
+        chooseBackup = model::chooseBackup, removeBackup = model::removeBackup, state = model.addressForm,
+        deleteConnection = model::deleteConnection) { model.message = it }
     if (model.remote != null) Action("返回设置", onClick = model::back)
     else if (saved != null) {
-        if (LocalTV.current) Action("退出登录", enabled = !model.busy, onClick = model::logout)
-        else key(saved) { PhoneLogout(Modifier.fillMaxWidth(), !model.busy, model::logout) }
+        val forget = saved is RememberedComputer
+        if (LocalTV.current) Action(if (forget) "忘记电脑" else "退出登录", enabled = !model.busy, onClick = model::logout)
+        else if (!forget) key(saved) { PhoneLogout(Modifier.fillMaxWidth(), !model.busy, onConfirm = model::logout) }
+    }
+}
+
+// 证书不符时，连接页会从书架上的弹窗切换成独立页面。保留本次填写的地址供重配。
+internal class AddressFormState {
+    val manual = AddressInput()
+    var forwarded by mutableStateOf(false)
+    var external = manual
+    var primary = AddressInput()
+
+    fun openForwarded(saved: SavedComputer?) {
+        external = if (saved == null) manual else AddressInput(
+            manual.endpoint()?.takeIf { it.validIpv4() } ?: saved.backupAddress,
+        )
+        primary = AddressInput(saved?.primaryAddress)
+        forwarded = true
     }
 }
 
 @Composable
 internal fun AddressForm(
-    saved: Login?, nearby: List<Nearby>, busy: Boolean,
+    saved: SavedComputer?, nearby: List<Nearby>, busy: Boolean,
     choose: (Endpoint) -> Unit, pairForwarded: (Endpoint, Endpoint) -> Unit,
-    choosePrimary: () -> Unit, chooseBackup: (Endpoint) -> Unit,
-    removeBackup: () -> Unit, message: (String) -> Unit,
+    choosePrimary: () -> Unit, pairPrimary: () -> Unit, chooseBackup: (Endpoint) -> Unit,
+    removeBackup: () -> Unit, deleteConnection: () -> Unit,
+    state: AddressFormState = remember { AddressFormState() }, message: (String) -> Unit,
 ) {
-    if (saved != null) {
-        Section(saved.session.computerName)
+    val address = state.manual
+    fun openForwarded() {
+        message("")
+        state.openForwarded(saved)
+    }
+    if (saved != null && !LocalTV.current) key(saved) {
+        PhoneConnectionHeading(!busy, deleteConnection) { Section(saved.computerName) }
+    }
+    if (saved != null && !state.forwarded) {
+        if (LocalTV.current) Section(saved.computerName)
+        if (saved is RememberedComputer) Hint("登录已失效。请选择地址，输入电脑当前的访问密码重新登录。")
         val backup = saved.backupAddress
         val primary = !saved.useBackup
         ComputerChoice(if (backup != null && primary) "原地址 · 上次连接" else "原地址",
             saved.primaryAddress, !busy, choosePrimary)
         if (backup != null) {
             ComputerChoice(if (primary) "备用地址" else "备用地址 · 上次连接", backup, !busy) { chooseBackup(backup) }
-            Hint(if (primary) "只重连上次成功的地址。点选另一地址可手动切换。"
-                else "只重连上次成功的地址。切回原地址后可移除备用地址。")
-            if (primary) Action("移除备用地址", enabled = !busy, onClick = removeBackup)
+            if (saved is Login) {
+                Hint(if (primary) "只重连上次成功的地址。点选另一地址可手动切换。"
+                    else "只重连上次成功的地址。切回原地址后可移除备用地址。")
+                if (primary) Action("移除备用地址", enabled = !busy, onClick = removeBackup)
+            }
         }
+        Hint("电脑身份变更后，可用原地址重新核对校验码并登录。")
+        Action("重新配对", enabled = !busy, onClick = pairPrimary)
+        Action("通过内网穿透重新配对", enabled = !busy, onClick = ::openForwarded)
     }
-    val address = remember { AddressInput() }
-    var forwarded by remember(saved == null) { mutableStateOf(false) }
-    if (forwarded) {
-        val primary = remember { AddressInput() }
+    if (state.forwarded) {
+        val entry = state.external
+        val primary = state.primary
         fun submit() {
-            val external = address.endpoint() ?: return message("请填写外网 IPv4 地址和端口")
+            val external = entry.endpoint() ?: return message("请填写外网 IPv4 地址和端口")
             val lan = primary.endpoint() ?: return message("请填写内网 IPv4 地址和端口")
             pairForwarded(external, lan)
         }
         fun cancel() {
             message("")
-            forwarded = false
+            state.forwarded = false
         }
         BackHandler(enabled = !busy, onBack = ::cancel)
         Section("内网穿透配对")
-        Hint("按穿透服务显示的两组地址填写。${pasteHint}只连接外网入口，加密流量可能经第三方转发。")
-        AddressFields(address, "外网", next = true)
+        Hint("外网填穿透服务的公网入口，内网填电脑 UCM 显示的局域网地址和当前端口。${pasteHint}只连接外网入口，加密流量可能经第三方转发。")
+        AddressFields(entry, "外网", next = true)
         AddressFields(primary, "内网", onDone = ::submit)
         Action("核对电脑身份", primary = true, enabled = !busy, onClick = ::submit)
         Action("返回普通连接", enabled = !busy, onClick = ::cancel)
@@ -348,21 +395,19 @@ internal fun AddressForm(
     AddressFields(address, allowPaste = saved != null, onDone = if (saved == null) ({ connect() }) else null)
     Action("连接", primary = true, enabled = !busy) { connect() }
     if (saved == null) {
-        Action("通过内网穿透配对", enabled = !busy) {
-            message("")
-            forwarded = true
-        }
+        Action("通过内网穿透配对", enabled = !busy, onClick = ::openForwarded)
     } else {
-        Hint("备用地址仅用于已配对的电脑。使用转发服务时，加密流量可能经过第三方。" +
+        Hint("备用地址仅用于已配对的电脑。加密流量可能经过第三方。" +
             if (saved.backupAddress != null) "连接成功后会替换之前的备用地址。" else "")
         val label = if (saved.backupAddress == null) "连接备用地址" else "更新备用地址并连接"
         Action(label, enabled = !busy) { connect(backup = true) }
+        Hint("内网地址或端口也变了？选择上方「通过内网穿透重新配对」，可沿用这里填写的外网地址和端口。")
     }
 }
 
-private class AddressInput {
-    var host by mutableStateOf("")
-    var port by mutableStateOf("")
+internal class AddressInput(endpoint: Endpoint? = null) {
+    var host by mutableStateOf(endpoint?.host.orEmpty())
+    var port by mutableStateOf(endpoint?.port?.toString().orEmpty())
 
     fun endpoint(): Endpoint? {
         val number = port.toIntOrNull() ?: return null
@@ -454,9 +499,11 @@ private fun ComputerInfo(saved: Login) {
 private fun PhoneSettings(model: ViewerModel) {
     val saved = model.login ?: return
     val shape = RoundedCornerShape(16.dp)
-    Column(Modifier.fillMaxSize().background(colors.background).safeDrawingPadding(),
+    Column(Modifier.fillMaxSize().background(colors.background)
+        .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
         horizontalAlignment = Alignment.CenterHorizontally) {
-        Row(Modifier.fillMaxWidth().background(colors.surface).padding(6.dp, 4.dp),
+        Row(Modifier.fillMaxWidth().background(colors.surface)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)).padding(6.dp, 4.dp),
             verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = model::back) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, if (model.remote != null) "返回书架" else "返回")
@@ -471,7 +518,11 @@ private fun PhoneSettings(model: ViewerModel) {
         Column(Modifier.widthIn(max = 540.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)) {
             PhoneMessage(model.message)
-            Text("电脑连接", color = colors.primary, style = MaterialTheme.typography.titleSmall)
+            key(saved) {
+                PhoneConnectionHeading(!model.busy, model::deleteConnection) {
+                    Text("电脑连接", color = colors.primary, style = MaterialTheme.typography.titleSmall)
+                }
+            }
             Surface(shape = shape) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -490,6 +541,10 @@ private fun PhoneSettings(model: ViewerModel) {
                 Column {
                     PhoneModePicker(model)
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant)
+                    CacheSizePicker(model)
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant)
+                    PrefetchPicker(model)
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant)
                     PhoneVersion(model)
                     if (model.update != null) {
                         Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp),
@@ -498,7 +553,7 @@ private fun PhoneSettings(model: ViewerModel) {
                 }
             }
             Hint("界面选择和阅读记录只保存在本机。")
-            key(saved) { PhoneLogout(Modifier.align(Alignment.CenterHorizontally), !model.busy, model::logout) }
+            key(saved) { PhoneLogout(Modifier.align(Alignment.CenterHorizontally), !model.busy, onConfirm = model::logout) }
         }
     }
 }
@@ -525,21 +580,31 @@ private fun PhoneVersion(model: ViewerModel) {
 }
 
 @Composable
-internal fun PhoneLogout(modifier: Modifier, enabled: Boolean, onConfirm: () -> Unit) {
+private fun PhoneConnectionHeading(enabled: Boolean, onDelete: () -> Unit, title: @Composable () -> Unit) {
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        itemVerticalAlignment = Alignment.CenterVertically) {
+        title()
+        PhoneLogout(Modifier, enabled, delete = true, onConfirm = onDelete)
+    }
+}
+
+@Composable
+internal fun PhoneLogout(modifier: Modifier, enabled: Boolean, delete: Boolean = false, onConfirm: () -> Unit) {
     var confirmLogout by remember { mutableStateOf(false) }
+    val action = if (delete) "删除连接配置" else "退出登录"
     TextButton(onClick = { confirmLogout = true }, enabled = enabled, modifier = modifier,
-        colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) { Text("退出登录") }
+        colors = ButtonDefaults.textButtonColors(contentColor = colors.error)) { Text(action) }
     if (confirmLogout) AlertDialog(
         onDismissRequest = { confirmLogout = false },
         containerColor = colors.surface, shape = RoundedCornerShape(20.dp),
-        title = { Text("退出登录？") },
-        text = { Text("退出会清除本机书目、详情和封面，保留阅读记录。") },
+        title = { Text("$action？") },
+        text = { Text(if (delete) deleteHint else logoutHint) },
         dismissButton = { TextButton(onClick = { confirmLogout = false }) { Text("取消") } },
         confirmButton = {
             TextButton(enabled = enabled, onClick = {
                 confirmLogout = false
                 onConfirm()
-            }) { Text("确认退出", color = colors.error) }
+            }) { Text(if (delete) "确认删除" else "确认退出", color = colors.error) }
         },
     )
 }
@@ -574,19 +639,92 @@ private fun PhoneModePicker(model: ViewerModel, compact: Boolean = false) {
 }
 
 @Composable
+internal fun CacheSizePicker(model: ViewerModel) {
+    val tv = LocalTV.current
+    CachePicker("缓存大小", "书目、详情、封面和漫画正文共用磁盘空间。超出上限时，先清理最久未用的图片。",
+        model.cacheSize, CacheSize.entries, { it.label(tv) }, model::selectCacheSize)
+}
+
+@Composable
+internal fun PrefetchPicker(model: ViewerModel) {
+    CachePicker("预加载", "第一个数字是往大页码方向预加载的页数，第二个是往小页码方向的页数。回看时顺序不变。长图按区段计算，实际数量受内存和章节边界限制。",
+        model.prefetchAhead, prefetchOptions, { ahead ->
+            when (ahead) {
+                0 -> "关闭"
+                3 -> "3 + 1（默认）"
+                else -> "$ahead + 1"
+            }
+        }, model::selectPrefetch)
+}
+
+@Composable
+private fun <T> CachePicker(
+    title: String, hint: String, current: T, options: List<T>, label: (T) -> String, select: (T) -> Unit,
+) {
+    val tv = LocalTV.current
+    var expanded by remember { mutableStateOf(false) }
+    val value = label(current)
+    if (tv) {
+        Action("$title  ·  $value") { expanded = true }
+    } else {
+        Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { expanded = true }
+            .heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+            Hint(value)
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(20.dp), tint = colors.primary)
+        }
+    }
+    if (!expanded) return
+    Dialog(onDismissRequest = { expanded = false }) {
+        Surface(shape = RoundedCornerShape(16.dp)) {
+            Column(Modifier.widthIn(max = 400.dp).verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(if (tv) 8.dp else 4.dp)) {
+                Section(title)
+                Hint(hint)
+                val focus = remember { FocusRequester() }
+                Column(Modifier.selectableGroup(), verticalArrangement = Arrangement.spacedBy(if (tv) 6.dp else 0.dp)) {
+                    options.forEach { option ->
+                        val selected = current == option
+                        val choose = {
+                            select(option)
+                            expanded = false
+                        }
+                        if (tv) {
+                            val modifier = if (selected) Modifier.focusRequester(focus) else Modifier
+                            Action(label(option), modifier, primary = selected, onClick = choose)
+                        } else {
+                            Row(Modifier.fillMaxWidth().selectable(selected, role = Role.RadioButton, onClick = choose)
+                                .heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                RadioButton(selected, onClick = null)
+                                Text(label(option))
+                            }
+                        }
+                    }
+                }
+                if (tv) LaunchedEffect(Unit) { focus.requestFocus() }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TelevisionSettings(model: ViewerModel) {
     val saved = model.login ?: return
     ComputerInfo(saved)
     if (model.remote != null) Action("返回书架", primary = true, onClick = model::back)
     Action("重新连接", enabled = !model.busy, onClick = model::retry)
     Action("更换地址", enabled = !model.busy, onClick = model::changeAddress)
+    CacheSizePicker(model)
+    PrefetchPicker(model)
     Section("ucm Viewer")
     Hint("${versionChannel(BuildConfig.VERSION_NAME)}  ·  ${BuildConfig.VERSION_NAME}")
     Action("检查更新", enabled = !model.busy, onClick = model::checkUpdate)
     AvailableUpdate(model)
     if (model.busy) Action("取消", onClick = model::back)
     HorizontalDivider(Modifier.padding(vertical = 10.dp))
-    Hint("退出会清除本机书目、详情和封面，保留阅读记录。")
+    Hint(logoutHint)
     Action("退出登录", enabled = !model.busy, onClick = model::logout)
 }
 

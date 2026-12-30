@@ -7,6 +7,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import org.json.JSONObject
 
 class ShelfTest {
     @get:Rule val disk = TemporaryFolder()
@@ -16,8 +17,10 @@ class ShelfTest {
         override var computerId = "computer"
         override var library = this@ShelfTest.library
         override val cacheDir: File get() = disk.root
+        val requests = mutableListOf<JSONObject>()
         val replies = ArrayDeque<String>()
         override suspend fun post(path: String, body: String): String {
+            requests.add(JSONObject(body))
             val next = replies.removeFirst()
             if (!next.startsWith("{")) throw ViewerFailure(next, "请重试")
             return next
@@ -30,22 +33,75 @@ class ShelfTest {
     private val two = Member("2", "two")
     private val seasons = Card("series:1", "四季", listOf(one, two), "1", groupIds = listOf("甲", "乙"))
 
-    @Test fun filterAndPinKnownGroupsWithoutMovingTheShelfOrDuplicatingEntries() {
+    @Test fun pinnedTagSearchIsSeparateFromTheLocalFolderFilter() {
         val first = Group("甲", "作者 A", "folder")
         val other = Group("乙", "社团 AB", "folder")
         val last = Group("丙", "多作者", "multiple")
         val browse = Browse(history)
         browse.show(Catalog("1", listOf(seasons, rain),
             listOf(Group("pending", "待整理", "pending"), first, other, last)))
-        val favorites = setOf("丙", "乙", "pending", "已移除")
-        assertEquals(listOf(Updates, Recent, other, last, first), browse.categories("", favorites))
-        assertEquals(listOf(other, first), browse.categories(" a ", favorites))
-        assertEquals(listOf(last, first), browse.categories("作者", favorites))
-        assertTrue(browse.categories("待整理", favorites).isEmpty())
-        assertTrue(browse.categories("四季", favorites).isEmpty())
-        assertEquals(listOf(Updates, Recent, first, other, last), browse.categories(" ", emptySet()))
+        val tag = ShelfTag("other", "cool", "清凉")
+        val shortcut = browse.categories("", listOf(tag))[2]
+        assertEquals("pinned", shortcut.kind)
+        assertEquals(tag, shortcut.tag)
+        assertEquals(listOf(Updates, Recent, shortcut, first, other, last), browse.categories("", listOf(tag)))
+        assertEquals(listOf(first, other), browse.categories(" a ", listOf(tag)))
+        assertEquals(listOf(first, last), browse.categories("作者", listOf(tag)))
+        assertEquals(listOf(shortcut), browse.categories("清", listOf(tag)))
+        assertEquals(listOf(shortcut), browse.categories("COOL", listOf(tag)))
+        assertTrue(browse.categories("待整理").isEmpty())
+        assertTrue(browse.categories("四季").isEmpty())
+        assertEquals(listOf(Updates, Recent, first, other, last), browse.categories(" "))
         assertEquals(listOf(seasons, rain), browse.cards)
         assertEquals(Updates, browse.category)
+    }
+
+    @Test fun olderGroupLabelsDiscardImagesWithoutChangingTheFilter() {
+        val image = "![图](data:image/png;base64,ABCD)"
+        val old = Group("乙", "风${image}景", "folder")
+        val browse = Browse(history)
+        browse.show(Catalog("v", listOf(rain), listOf(old.copy(groupId = "甲", name = image), old)))
+        val groups = browse.categories("")
+        assertEquals(old.copy(name = "风景"), groups[3])
+        assertEquals("未命名分组", groups[2].name)
+        assertTrue(browse.categories("base64").isEmpty())
+        browse.select(groups[3])
+        assertEquals(listOf(rain), browse.cards)
+    }
+
+    @Test fun distinctFoldersRetainTheirNamesEvenWhenTheyShareATag() {
+        val author = ShelfTag("artist", "alpha", "甲")
+        val first = Group("甲", "甲 (alpha)", "folder", author)
+        val other = Group("乙", "alpha", "folder", author)
+        val browse = Browse(history)
+        browse.show(Catalog("1", listOf(seasons, rain), listOf(first, other)))
+        assertEquals(listOf(first, other), browse.categories("甲"))
+        assertNotEquals(first.label, other.label)
+        val illustrated = other.copy(groupId = "丙", tag = author.copy(nameHash = "a".repeat(64)))
+        assertNotEquals(other.label, illustrated.label)
+        assertTrue(illustrated.label.contains("原名带图"))
+        browse.select(first)
+        assertEquals(listOf(seasons), browse.cards)
+        browse.select(other)
+        assertEquals(listOf(seasons, rain), browse.cards)
+        assertTrue(remote.requests.isEmpty())
+    }
+
+    @Test fun legacyCatalogIsReadableOfflineButCannotValidateMissingGroupTags() = runBlocking {
+        val shelf = Shelf(remote, history)
+        val old = """{"version":"v1","cards":[],"groups":[{"groupId":"甲","name":"alpha","kind":"folder"}]}"""
+        shelf.cache.store("catalog", old.encodeToByteArray())
+        val cached = shelf.cachedCatalog()!!
+        assertEquals("alpha", cached.groups.single().name)
+        val updated = page(listOf(seasons)).replace("\"groups\":[]",
+            """"groups":[{"groupId":"甲","name":"alpha","kind":"folder","tag":{"namespace":"artist","name":"alpha"}}]""")
+        remote.replies.add(updated)
+        val result = shelf.refresh(cached)
+        assertEquals("", remote.requests.single().getString("version"))
+        assertEquals("alpha", result.groups.single().tag?.name)
+        remote.replies.add(page(emptyList(), unchanged = true))
+        assertEquals(result, shelf.refresh(shelf.cachedCatalog()))
+        assertEquals("v1", remote.requests.last().getString("version"))
     }
 
     private fun page(
@@ -54,6 +110,149 @@ class ShelfTest {
     ) = """{"library":${protocol.encodeToString(remote.library)},"version":"$version","snapshotId":"$id",
         "unchanged":$unchanged,"cursor":"$cursor","groups":[],"cards":${protocol.encodeToString(cards)},
         "scan":$scan,"removed":$removed}"""
+
+    @Test fun tagSearchSendsOnlyTheExactKeyAndCannotReplaceTheLibraryOrClearHistory() = runBlocking {
+        val shelf = Shelf(remote, history)
+        val author = ShelfTag("artist", "alpha", "译名", "icon-hash")
+        val filter = ShelfSearch(author)
+        val byTitle = ShelfSearch("alpha")
+        remote.replies.add(page(listOf(seasons, rain)))
+        val library = shelf.refresh(null)
+        history.displayed(ReadingProgress("one", "1", 1, 2, 1, false))
+        remote.replies.add(page(listOf(seasons), scan = 3, removed = """[{"pathId":"one","scan":3}]"""))
+        val result = shelf.refresh(null, filter)
+        val sent = remote.requests.last().getJSONObject("tag")
+        assertEquals(setOf("namespace", "name"), sent.keys().asSequence().toSet())
+        assertEquals("artist", sent.getString("namespace"))
+        assertEquals("alpha", sent.getString("name"))
+        assertTrue(history.isRead(one))
+        assertEquals(0L, history.scan)
+        assertEquals(library, shelf.cachedCatalog())
+        assertEquals(result, shelf.cachedCatalog(ShelfSearch(author.copy(displayName = "新"))))
+        assertNull(shelf.cachedCatalog(ShelfSearch(author.copy(namespace = "group"))))
+        assertNull(shelf.cachedCatalog(byTitle))
+        remote.replies.add(page(listOf(rain)))
+        assertEquals(listOf(rain), shelf.refresh(null, byTitle).cards)
+        assertEquals("alpha", remote.requests.last().getString("query"))
+        assertFalse(remote.requests.last().has("tag"))
+        remote.replies.add("invalid")
+        assertEquals("unsupported", (runCatching { shelf.refresh(null, filter) }.exceptionOrNull() as ViewerFailure).code)
+    }
+
+    @Test fun anImageInTheOriginalNameIsNeverSentBackOrConfusedWithThePlainTag() = runBlocking {
+        val shelf = Shelf(remote, history)
+        val raw = "win![图](https://example.invalid/a.png)ter"
+        val legacy = ShelfTag("tag", raw, "冬日")
+        val clean = ShelfTag("tag", "winter", "冬日", nameHash = key(raw))
+        val plain = clean.copy(nameHash = "")
+        assertEquals(clean.key, legacy.key)
+        assertNotEquals(clean.key, plain.key)
+        val labels = TagLabels(listOf(clean, plain))
+        assertEquals("冬日（winter，原名带图）", legacy.qualifiedLabel)
+        assertEquals(legacy.qualifiedLabel, labels[clean])
+        assertEquals("冬日（winter）", labels[plain])
+        remote.replies.add(page(listOf(seasons)))
+        val result = shelf.refresh(null, ShelfSearch(legacy))
+        val sent = remote.requests.single().getJSONObject("tag")
+        assertEquals("winter", sent.getString("name"))
+        assertEquals(key(raw), sent.getString("nameHash"))
+        assertFalse(sent.toString().contains("example.invalid"))
+        assertEquals(result, shelf.cachedCatalog(ShelfSearch(clean)))
+        assertNull(shelf.cachedCatalog(ShelfSearch(plain)))
+    }
+
+    @Test fun combinedSearchSendsOnlyDistinctKeysAndCachesEachIntersectionSeparately() = runBlocking {
+        val shelf = Shelf(remote, history)
+        val author = ShelfTag("artist", "alpha", "甲", "hash-of-image")
+        val group = author.copy(namespace = "group")
+        val filter = ShelfSearch("  四季 ", listOf(author, group, author))
+        assertNull(filter.singleTag)
+        remote.replies.add(page(listOf(seasons)))
+        val result = shelf.refresh(null, filter)
+        val request = remote.requests.single()
+        assertEquals("四季", request.getString("query"))
+        assertFalse(request.has("tag"))
+        val keys = request.getJSONArray("tags")
+        assertEquals(2, keys.length())
+        for ((i, tag) in filter.tags.withIndex()) {
+            val sent = keys.getJSONObject(i)
+            assertEquals(setOf("name", "namespace"), sent.keys().asSequence().toSet())
+            assertEquals(tag.namespace, sent.getString("namespace"))
+            assertEquals(tag.name, sent.getString("name"))
+        }
+        assertEquals(result, shelf.cachedCatalog(ShelfSearch("四季", listOf(group, author.copy(displayName = "乙")))))
+        assertNull(shelf.cachedCatalog(ShelfSearch("四季", listOf(group))))
+        assertNull(shelf.cachedCatalog(ShelfSearch(selected = listOf(author, group))))
+        assertNull(shelf.cachedCatalog(ShelfSearch("四季")))
+        assertNull(shelf.cachedCatalog())
+    }
+
+    @Test fun offlineCountsRestoreChapterCoverIdsWithoutGrantingAccess() = runBlocking {
+        val shelf = Shelf(remote, history)
+        val packed = seasons.copy(members = seasons.members.map { it.copy(readable = true, status = "packed", pageCount = 4) })
+        remote.replies.add("""{"version":"d","unchanged":false,"card":${protocol.encodeToString(packed)}}""")
+        assertEquals("8", PageCounts(shelf, false).label(packed))
+        val cached = shelf.detail(seasons.cardId, offline = true).card
+        assertEquals(listOf("1", "2"), cached.members.map(Member::cover))
+        assertTrue(cached.members.none { it.readable || it.notes.isNotEmpty() })
+    }
+
+    @Test fun countingPagesCannotReplaceNotesOrRequestThemInTheBackground() = runBlocking {
+        val shelf = Shelf(remote, history)
+        val packed = rain.copy(members = listOf(rain.members.first().copy(status = "packed", readable = true, pageCount = 8)))
+        val rich = packed.copy(members = listOf(packed.members.first().copy(notes = "备注")))
+        fun reply(card: Card) = """{"version":"d","unchanged":false,"card":${protocol.encodeToString(card)}}"""
+        remote.replies.add(reply(rich))
+        shelf.detail(rain.cardId)
+        assertEquals("metadata", remote.requests.last().getString("operation"))
+        remote.replies.add(reply(packed))
+        assertEquals("8", PageCounts(shelf, false).label(packed))
+        assertEquals("counts", remote.requests.last().getString("operation"))
+        val cached = shelf.detail(rain.cardId, offline = true).card.members.single()
+        assertEquals("备注", cached.notes)
+        assertFalse(cached.readable)
+    }
+
+    @Test fun tagIconsAreVersionedImagesAndCannotUseAnotherLibraryCache() = runBlocking {
+        val tag = ShelfTag("group", "one", "甲", "v1")
+        val image = ViewerBytes(byteArrayOf(1, 2, 3), "v1", contentType = "image/png")
+        remote.covers.add(image)
+        suspend fun icon() = Shelf(remote, history).tagIcon(tag) { it.takeIf { bytes -> bytes.size == 3 } }
+        assertArrayEquals(image.bytes, icon())
+        assertArrayEquals(image.bytes, icon())
+        val shelf = Shelf(remote, history)
+        val name = "icon-" + key(tag.icon)
+        shelf.cache.store(name, byteArrayOf(0))
+        remote.covers.add(image.copy(bytes = byteArrayOf()))
+        assertNull(icon())
+        assertFalse(Shelf(remote, history).cache.contains(name))
+        remote.covers.add(image)
+        assertArrayEquals(image.bytes, icon())
+        remote.library = library.copy(workspaceId = "another")
+        remote.covers.add(image.copy(version = "v2"))
+        assertNull(icon())
+    }
+
+    @Test fun nestedTagSearchReleasesOnlyTheOldResultsAndRestoresTheSelectedBook() {
+        val results = Catalog("v", listOf(seasons, rain), emptyList())
+        val root = Browse(history)
+        root.show(results)
+        root.open(rain)
+        root.leaveForSearch()
+        assertEquals(results, root.catalog)
+        val search = Browse(history, ShelfSearch("雨"))
+        search.show(results)
+        search.open(rain)
+        search.leaveForSearch()
+        assertNull(search.catalog)
+        assertTrue(search.cards.isEmpty())
+        assertEquals(rain, search.detail)
+        search.back()
+        assertTrue(search.refresh > 0)
+        search.show(results)
+        assertEquals(rain.cardId, search.focus)
+        assertEquals(results.cards, search.cards)
+    }
 
     @Test fun firstBatchIsUsableThenOnlyACompleteSnapshotIsStoredAndFiltered() = runBlocking {
         val shelf = Shelf(remote, history)

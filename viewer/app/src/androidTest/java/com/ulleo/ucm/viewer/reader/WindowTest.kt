@@ -282,6 +282,66 @@ class WindowTest {
         }
     }
 
+    @Test fun inertiaCrossesAnUnloadedScreenAndReversalRestoresTheSameStrip() = runBlocking {
+        val desktop = StripDesktop(listOf(500), pages = 5)
+        val calls = mutableListOf<Int>()
+        val ready = CompletableDeferred<Unit>()
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                val request = JSONObject(body)
+                if (!request.getBoolean("prefetch")) {
+                    val page = request.getInt("page")
+                    calls += page
+                    if (page == 2) awaitCancellation()
+                    if (page == 3) ready.await()
+                }
+                return desktop.fetch(path, body)
+            }
+        }
+        val marks = mutableListOf<ReadingProgress>()
+        val state = ReaderState(this, remote, prefs, ReadingStart("", desktop.members.single()), false,
+            onProgress = marks::add)
+        try {
+            withTimeout(4000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                val first = state.scene!!
+                state.shown(first)
+                state.beginGesture()
+                state.scroll(170f)
+                while (calls.last() != 2) yield()
+                val stopped = CompletableDeferred<Unit>()
+                state.fling(1200f, object : FlingBehavior {
+                    override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+                        repeat(8) { assertEquals(100f, scrollBy(100f), .01f) }
+                        stopped.complete(Unit)
+                        return 0f
+                    }
+                })
+                stopped.await()
+                assertEquals(3, state.placeholder?.page)
+                assertEquals(70f, state.placeholderOffset, .01f)
+                assertEquals(listOf(1, 2, 3), calls)
+                state.shown(first)
+                assertEquals(listOf(first.progress), marks)
+                state.beginGesture()
+                state.scroll(-970f)
+                assertNull(state.placeholder)
+                assertSame(first, state.scene)
+                assertEquals(0f, state.stripPreview, 0f)
+                state.scroll(970f)
+                ready.complete(Unit)
+                while (state.scene?.pos?.page != 3) delay(5)
+                assertEquals(70, state.scene!!.offset)
+                state.shown(state.scene!!)
+                assertEquals(listOf(1, 3), marks.map { it.page })
+            }
+        } finally {
+            state.close()
+        }
+    }
+
     @Test fun aNarrowPageMustIntersectTheViewportBeforePlaybackOrProgress() = runBlocking {
         val marks = mutableListOf<ReadingProgress>()
         val start = entry.copy(member = chapters.last())
@@ -299,18 +359,18 @@ class WindowTest {
                 state.shown(frame)
                 assertTrue(marks.isEmpty())
                 assertFalse(state.tileVisible(frame, slice))
-                assertTrue(state.tileVisible(frame, slice, reveal = 0f))
                 state.swipe(100f)
                 assertTrue(state.tileVisible(frame, slice))
                 state.shown(frame)
                 assertEquals(listOf(frame.progress), marks)
 
-                // Zoom to 1200px, with the right edge exactly at the viewport.
+                // Zoom to 1200px. Only actual pan and drag move the picture,
+                // with no extra pull or scale while the next page loads.
                 state.zoom = 3f
                 state.pan = Offset(-100f, 0f)
-                val transform = state.pageTransform(frame, reveal = 0f)
-                val right = 500f + transform.shift + slice.width * transform.scale / 2
-                assertEquals(1000f, right, .01f)
+                assertTrue(state.tileVisible(frame, slice))
+                state.swipe(-350f)
+                assertFalse(state.tileVisible(frame, slice))
             }
         } finally {
             state.close()
@@ -342,6 +402,55 @@ class WindowTest {
         }
     }
 
+    private fun ReaderState.pressVolume(direction: Int = 1) {
+        volume = true
+        readingKey(direction, true, 0)
+        readingKey(direction, false, 0)
+    }
+
+    @Test fun volumeAndRemoteStepsScrollPastPendingStripPages() = runBlocking {
+        for (tv in listOf(false, true)) scrollPastPendingPages(tv)
+    }
+
+    private suspend fun CoroutineScope.scrollPastPendingPages(tv: Boolean) {
+        val desktop = StripDesktop(listOf(500), pages = 5)
+        val requests = mutableListOf<Int>()
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                val page = JSONObject(body).getInt("page")
+                requests += page
+                if (page == 2) awaitCancellation()
+                return desktop.fetch(path, body)
+            }
+        }
+        val state = ReaderState(this, remote, prefs, ReadingStart("", desktop.members.single()), tv,
+            prefetchAhead = 0) {}
+        fun press() {
+            if (!tv) return state.pressVolume()
+            state.readingKey(1, true, 0, vertical = true)
+            state.readingKey(1, false, 0, vertical = true)
+        }
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) yield()
+                press()
+                while (requests.last() != 2) yield()
+                assertEquals(320f, state.stripPreview, .01f)
+                press()
+                assertEquals(2, state.placeholder?.page)
+                assertEquals(140f, state.placeholderOffset, .01f)
+                press()
+                while (state.scene?.pos?.page != 3) yield()
+                assertEquals(60, state.scene!!.offset)
+                assertEquals(listOf(1, 2, 3), requests)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
     @Test fun finalDragIsNotLostDuringAVolumeStep() = runBlocking {
         val desktop = Desktop()
         val clock = TestClock()
@@ -352,7 +461,7 @@ class WindowTest {
                 state.resize(IntSize(100, 400))
                 while (state.scene == null) delay(5)
                 clock.expire()
-                state.step(1)
+                state.pressVolume()
                 desktop.checking.await()
                 state.beginGesture()
                 state.scroll(40f)
@@ -634,6 +743,117 @@ class WindowTest {
         }
     }
 
+    @Test fun leavingTheLastPlaceholderRejectsItsLateResponse() = runBlocking {
+        val desktop = Desktop(total = 4, partial = true)
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val marks = mutableListOf<ReadingProgress>()
+        var requests = 0
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                val result = desktop.fetch(path, body)
+                if (JSONObject(body).getInt("page") == 4) {
+                    requests++
+                    started.complete(Unit)
+                    withContext(NonCancellable) { release.await() }
+                }
+                return result
+            }
+        }
+        val state = ReaderState(this, remote, prefs, entry.copy(member = chapters.last()), false, onProgress = marks::add)
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(100, 200))
+                while (state.scene == null) delay(5)
+                state.jump(4)
+                started.await()
+                state.tapPage(1)
+                state.beginGesture()
+                state.swipe(-60f)
+                state.settle(true)
+                assertEquals(4, state.placeholder?.page)
+                state.shown(state.scene!!)
+                assertTrue(marks.isEmpty())
+                state.tapPage(-1)
+                while (state.scene?.pos?.page != 3) delay(5)
+                release.complete(Unit)
+                yield()
+                state.shown(state.scene!!)
+                assertEquals(1, requests)
+                assertNull(state.placeholder)
+                assertEquals(listOf(3), marks.map { it.page })
+            }
+        } finally {
+            release.complete(Unit)
+            state.close()
+        }
+    }
+
+    @Test fun aJumpIntoAStripCanScrollBackWithoutWaitingForTheOffscreenTail() = runBlocking {
+        val desktop = StripDesktop(listOf(500), pages = 5)
+        val release = CompletableDeferred<Unit>()
+        val waiting = CompletableDeferred<Unit>()
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                when (JSONObject(body).getInt("page")) {
+                    3 -> release.await()
+                    4 -> { waiting.complete(Unit); awaitCancellation() }
+                }
+                return desktop.fetch(path, body)
+            }
+        }
+        val state = ReaderState(this, remote, prefs, ReadingStart("", desktop.members.single()), false) {}
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                state.jump(3)
+                state.pressVolume()
+                assertEquals(3, state.placeholder?.page)
+                assertEquals(320f, state.placeholderOffset, .01f)
+                release.complete(Unit)
+                waiting.await()
+                state.beginGesture()
+                state.scroll(-310f)
+                while (state.placeholder != null) delay(5)
+                assertEquals(3, state.scene!!.pos.page)
+                assertEquals(10, state.scene!!.offset)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun backwardScrollEntersThePreviousPlaceholderFromItsBottom() = runBlocking {
+        val desktop = StripDesktop(listOf(1000), pages = 5)
+        val release = CompletableDeferred<Unit>()
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                if (JSONObject(body).getInt("page") == 3) release.await()
+                return desktop.fetch(path, body)
+            }
+        }
+        val state = ReaderState(this, remote, prefs, ReadingStart("", desktop.members.single(), page = 4), false) {}
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                state.beginGesture()
+                state.scroll(-420f)
+                assertEquals(3, state.placeholder?.page)
+                release.complete(Unit)
+                while (state.placeholder != null) delay(5)
+                assertEquals(3, state.scene!!.pos.page)
+                assertEquals(580, state.scene!!.offset)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
     @Test fun resizingDuringPrefetchDoesNotRepeatItOrSkipAuthorizationOnTurn() = runBlocking {
         val desktop = Desktop(total = 2)
         val clock = TestClock()
@@ -894,6 +1114,7 @@ class WindowTest {
                             state.beginGesture()
                             state.scroll(if (input == "touch") 320f else 850f)
                         }
+                        "volume" -> state.pressVolume()
                         else -> state.step(1)
                     }
                     settle()

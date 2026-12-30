@@ -41,6 +41,8 @@ internal data class Position(val book: Book, val page: Int) {
 
 internal class Reader(
     private val remote: ViewerRemote, private val entry: ReadingStart,
+    private val tv: Boolean = false,
+    private val pageCache: PageCache? = null,
     private val clock: () -> Long = System::nanoTime,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -48,15 +50,23 @@ internal class Reader(
         private set
 
     private val transfers = Semaphore(2)
-    // Bytes come from a successful page operation, bound to a particular
-    // book session, package version, page and part. No disk or cross-reader cache.
+    // Only a page transfer or check in this session starts the reuse interval.
     private inner class Prepared(val data: ViewerBytes) {
         var received = clock()
+        var lastRead = 0L
         var width = -1
         var picture: Picture? = null
-        val size get() = data.bytes.size + (picture?.first?.allocationByteCount ?: 0)
+        val bitmapBytes get() = picture?.first?.allocationByteCount ?: 0
+        val recent get() = lastRead > 0 && readOrder - lastRead < 3
+        fun dropPicture() {
+            picture = null
+            width = -1
+        }
     }
-    private val budget = minOf(24L shl 20, Runtime.getRuntime().maxMemory() / 12).toInt()
+    private val heap = Runtime.getRuntime().maxMemory()
+    private val budget = if (tv) minOf(24L shl 20, heap / 12).toInt() else minOf(32L shl 20, heap / 8).toInt()
+    private val bitmapBudget = minOf(48L shl 20, heap / 6).toInt()
+    private var readOrder = 0L
     private val prepared = LinkedHashMap<Pair<Position, Int>, Prepared>(8, .75f, true)
     var visibleBook: Book? = null
 
@@ -82,16 +92,37 @@ internal class Reader(
     private fun store(key: Pair<Position, Int>, entry: Prepared) {
         if (entry.data.bytes.size > budget) return
         prepared[key] = entry
-        // Retain compressed data in preference to speculative bitmaps.
+        if (!tv) return trimPhone()
+        // TV keeps its shared budget for the five most recent parts.
         while (prepared.size > 5) prepared.remove(prepared.keys.first())
-        var excess = prepared.values.sumOf { it.size } - budget
+        var excess = prepared.values.sumOf { it.data.bytes.size + it.bitmapBytes } - budget
         for (item in prepared.values) {
             if (excess <= 0) return
-            excess -= item.picture?.first?.allocationByteCount ?: 0
-            item.picture = null
-            item.width = -1
+            excess -= item.bitmapBytes
+            item.dropPicture()
         }
-        while (excess > 0) excess -= prepared.remove(prepared.keys.first())!!.size
+        while (excess > 0) excess -= prepared.remove(prepared.keys.first())!!.data.bytes.size
+    }
+
+    private fun trimPhone() {
+        var bytes = prepared.values.sumOf { it.data.bytes.size }
+        var bitmapBytes = prepared.values.sumOf { it.bitmapBytes }
+        var pictures = prepared.values.count { it.picture != null }
+        if (bytes <= budget && prepared.size <= 64 && bitmapBytes <= bitmapBudget && pictures <= 5) return
+        // Prefetch touches four neighbours on each turn. Protect the current
+        // part and two recent foreground reads before applying normal LRU.
+        val oldestFirst = prepared.entries.sortedBy { (_, item) -> if (item.recent) item.lastRead else 0L }
+        for ((key, item) in oldestFirst) {
+            if (bytes > budget || prepared.size > 64) {
+                prepared.remove(key)
+                bytes -= item.data.bytes.size
+            } else if (bitmapBytes <= bitmapBudget && pictures <= 5) break
+            if (item.picture != null) {
+                bitmapBytes -= item.bitmapBytes
+                pictures--
+                item.dropPicture()
+            }
+        }
     }
 
     private fun request(pos: Position, part: Int) = JSONObject()
@@ -125,53 +156,87 @@ internal class Reader(
         }
     }
 
-    suspend fun prefetch(pos: Position, part: Int, width: Int = 0) {
+    private suspend fun cached(pos: Position, part: Int, prefetch: Boolean): Prepared? {
+        val hit = prepared[pos to part]
+        if (hit != null) {
+            if (!prefetch && !hit.fresh(pos)) {
+                check(pos, part)
+                hit.received = clock()
+            }
+            return hit
+        }
+        val bytes = pageCache?.read(pos, part) ?: return null
+        // A disk hit has no prior authorization in this session. Check the
+        // exact package and part before decoding or publishing it in memory.
+        check(pos, part, prefetch)
+        return Prepared(bytes)
+    }
+
+    private suspend fun download(pos: Position, part: Int): Prepared {
+        val entry = Prepared(fetch(pos, part, false))
+        pageCache?.store(pos, part, entry.data)
+        return entry
+    }
+
+    suspend fun prefetch(pos: Position, part: Int, width: Int = 0, distant: Boolean = false) {
         val key = pos to part
-        val entry = prepared[key] ?: Prepared(fetch(pos, part, true))
-        if (entry.data.bytes.size > budget) return
-        // A foreground turn can cancel decoding. Publish the verified bytes
+        if (distant && key !in prepared && pageCache != null) {
+            // An extended preload must not displace the immediate neighbours.
+            // Leave existing files on disk until a checked read is needed.
+            if (pageCache.contains(pos, part)) return
+            val entry = Prepared(fetch(pos, part, true))
+            if (!tv && prepared.size < 64 &&
+                prepared.values.sumOf { it.data.bytes.size } + entry.data.bytes.size <= budget) store(key, entry)
+            pageCache.store(pos, part, entry.data)
+            return
+        }
+        val hit = cached(pos, part, true)
+        val entry = hit ?: Prepared(fetch(pos, part, true))
+        // A turn can cancel disk I/O or decoding. Publish the verified bytes
         // first so cancellation never forces a second download.
         store(key, entry)
-        if (width > 0 && width != entry.width) {
+        if (hit == null) pageCache?.store(pos, part, entry.data)
+        if (width > 0 && width != entry.width && key in prepared) {
             try {
-                entry.picture = predecode(entry.data, width, budget - entry.data.bytes.size)
+                val available = if (tv) budget - entry.data.bytes.size else bitmapBudget -
+                    prepared.values.sumOf { if (it !== entry && it.recent) it.bitmapBytes else 0 }
+                entry.picture = predecode(entry.data, width, available)
                 entry.width = width
                 store(key, entry)
             } catch (e: ViewerFailure) {
                 prepared.remove(key)
+                pageCache?.discard(pos, part)
                 throw e
             }
         }
     }
 
-    suspend fun page(pos: Position, part: Int): ViewerBytes {
-        val hit = prepared[pos to part] ?: return fetch(pos, part, false)
-        if (!hit.fresh(pos)) {
-            check(pos, part)
-            hit.received = clock()
-        }
-        return hit.data
-    }
+    suspend fun page(pos: Position, part: Int): ViewerBytes =
+        (cached(pos, part, false) ?: download(pos, part)).data
 
-    suspend fun picture(slice: Slice): Picture {
+    suspend fun picture(slice: Slice): Picture = picture(slice, cached(slice.pos, slice.part, false))
+
+    private suspend fun picture(slice: Slice, hit: Prepared?): Picture {
         val key = slice.pos to slice.part
-        val hit = prepared[key]
-        val data = page(slice.pos, slice.part)
-        if (hit != null && hit.width == slice.width) hit.picture?.let { return it }
-        val entry = hit ?: Prepared(data)
+        if (hit != null && hit.width == slice.width) hit.picture?.let {
+            hit.lastRead = ++readOrder
+            return it
+        }
+        val entry = hit ?: download(slice.pos, slice.part)
         val picture = try {
-            decode(data, slice)
+            decode(entry.data, slice)
         } catch (e: ViewerFailure) {
-            // A corrupt speculative response must get one real foreground
-            // fetch before the reader offers retry or skip.
-            if (hit == null) throw e
             prepared.remove(key)
-            return picture(slice)
+            pageCache?.discard(slice.pos, slice.part)
+            // Retry corrupt cached bytes once, even if disk eviction failed.
+            if (hit == null) throw e
+            return picture(slice, null)
         }
         if (picture.movie == null) {
             entry.picture = picture
             entry.width = slice.width
         }
+        entry.lastRead = ++readOrder
         store(key, entry)
         return picture
     }

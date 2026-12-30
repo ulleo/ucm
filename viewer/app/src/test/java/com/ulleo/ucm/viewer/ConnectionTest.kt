@@ -1,8 +1,11 @@
 package com.ulleo.ucm.viewer
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.MockResponse
@@ -11,6 +14,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.InetSocketAddress
 import java.nio.channels.ServerSocketChannel
+import java.util.concurrent.TimeUnit
 import okhttp3.tls.HandshakeCertificates
 import okhttp3.tls.HeldCertificate
 import org.junit.Assert.*
@@ -109,6 +113,276 @@ class ConnectionTest {
             assertEquals(endpoint, saved.primaryAddress)
             assertEquals(endpoint, saved.address)
             assertNull(saved.backupAddress)
+        }
+    }
+
+    @Test fun changedIdentityAtTheSameAddressNeverReceivesThePreviousToken() = runBlocking {
+        desktop().use { pc ->
+            val address = Endpoint("127.0.0.1", pc.port)
+            val old = Login(address, root().certificate.encoded, "old", session).backup(lan)
+            val peer = probe(old.primaryAddress)
+            assertFalse(old.matches(peer))
+            assertEquals(0, pc.requestCount)
+            val link = peer.connect()
+            pc.enqueue(MockResponse().setBody("""{"connection":1,"compatibility":"ok"}"""))
+            pc.enqueue(MockResponse().setBody("""{"token":"new"}"""))
+            pc.enqueue(MockResponse().setBody(protocol.encodeToString(session)))
+            link.hello()
+            var saved = old
+            link.finishPairing("密码", "手机", old) { saved = it }
+            assertEquals(3, pc.requestCount)
+            for (path in listOf("/v1/hello", "/v1/login")) {
+                val request = pc.takeRequest()
+                assertEquals(path, request.path)
+                assertNull(request.getHeader("Authorization"))
+            }
+            assertEquals("Bearer new", pc.takeRequest().getHeader("Authorization"))
+            assertTrue(saved.matches(peer))
+            assertEquals(address, saved.address)
+            assertEquals(lan, saved.backupAddress)
+            assertNotEquals(old.cacheSlot, saved.cacheSlot)
+        }
+    }
+
+    @Test fun expiredLoginOnlyRemembersComputerAndRoutesAcrossRestart() {
+        val primary = Login(lan, root().certificate.encoded, "expired-token", session)
+        val both = primary.backup(Endpoint("192.0.2.42", 4030))
+        for (login in listOf(primary, both, both.primary())) {
+            val old = protocol.encodeToString(login)
+            assertEquals(old, login.encode())
+            val restored = SavedComputer.decode(old) as Login
+            assertEquals(login.token, restored.token)
+            val data = restored.expired().encode()
+            assertEquals(setOf("primaryAddress", "backupAddress", "useBackup", "root", "computerName"),
+                JSONObject(data).keys().asSequence().toSet())
+            assertFalse(data.contains(login.token))
+            assertFalse(data.contains(login.cacheSlot))
+            val remembered = SavedComputer.decode(data) as RememberedComputer
+            assertTrue(remembered.matches(login.computer()))
+            assertEquals(login.computerName, remembered.computerName)
+            assertEquals(login.primaryAddress, remembered.primaryAddress)
+            assertEquals(login.backupAddress, remembered.backupAddress)
+            assertEquals(login.address, remembered.address)
+        }
+    }
+
+    @Test fun forwardingPrefersTheEnteredGatewayAndAllowsChangingTheLanPort() {
+        val oldEntry = Endpoint("192.0.2.42", 4030)
+        val entered = Endpoint("192.0.2.43", 4040)
+        val login = Login(lan, root().certificate.encoded, "saved", session).backup(oldEntry)
+        for (record in listOf(login, login.expired())) {
+            val state = AddressFormState()
+            state.manual.host = entered.host
+            state.manual.port = entered.port.toString()
+            state.openForwarded(record)
+            assertEquals(entered, state.external.endpoint())
+            assertEquals(lan, state.primary.endpoint())
+            state.primary.port = "36000"
+            assertEquals(lan.copy(port = 36000), state.primary.endpoint())
+            assertEquals(oldEntry, record.address)
+            assertEquals(lan, record.primaryAddress)
+            state.manual.host = "192.0.2.256"
+            state.openForwarded(record)
+            assertEquals(oldEntry, state.external.endpoint())
+        }
+        val reset = AddressFormState()
+        reset.openForwarded(null)
+        assertNull(reset.external.endpoint())
+        assertNull(reset.primary.endpoint())
+    }
+
+    @Test fun changedPasswordCanBeEnteredOverEitherRouteWithoutReusingRevokedAccess() = runBlocking {
+        val ca = root()
+        desktop(root = ca).use { direct ->
+            desktop(root = ca).use { forwarded ->
+                val primary = Endpoint("127.0.0.1", direct.port)
+                val external = Endpoint("127.0.0.1", forwarded.port)
+                for (useBackup in listOf(true, false)) {
+                    val pc = if (useBackup) forwarded else direct
+                    val other = if (useBackup) direct else forwarded
+                    val count = other.requestCount
+                    val login = Login(primary, ca.certificate.encoded, "revoked", session).backup(external)
+                        .copy(useBackup = useBackup)
+                    pc.enqueue(MockResponse().setResponseCode(401).setBody("""{"code":"unauthorized","message":"请重新登录"}"""))
+                    val rejected = runCatching { login.computer().connect().session(login.token) }.exceptionOrNull()
+                    assertEquals("unauthorized", (rejected as ViewerFailure).code)
+                    assertEquals("Bearer revoked", pc.takeRequest().getHeader("Authorization"))
+                    val record = SavedComputer.decode(login.expired().encode()) as RememberedComputer
+                    val peer = if (useBackup) record.probeBackup(external) else probe(record.primaryAddress)
+                    assertTrue(record.matches(peer))
+                    assertEquals(login.address, peer.address)
+                    val link = peer.connect()
+                    pc.enqueue(MockResponse().setBody("""{"connection":1,"compatibility":"ok"}"""))
+                    pc.enqueue(MockResponse().setResponseCode(401).setBody("""{"code":"password","message":"密码错误"}"""))
+                    pc.enqueue(MockResponse().setBody("""{"token":"fresh"}"""))
+                    pc.enqueue(MockResponse().setBody(protocol.encodeToString(session)))
+                    link.hello()
+                    var saved: SavedComputer = record
+                    val wrong = runCatching { link.finishPairing("旧密码", "电视", record) { saved = it } }.exceptionOrNull()
+                    assertEquals("password", (wrong as ViewerFailure).code)
+                    assertSame(record, saved)
+                    link.finishPairing("新密码", "电视", record) { saved = it }
+                    val fresh = SavedComputer.decode(saved.encode()) as Login
+                    assertEquals(primary, fresh.primaryAddress)
+                    assertEquals(external, fresh.backupAddress)
+                    assertEquals(login.address, fresh.address)
+                    assertNotEquals(login.cacheSlot, fresh.cacheSlot)
+                    for (path in listOf("/v1/hello", "/v1/login", "/v1/login")) {
+                        val request = pc.takeRequest()
+                        assertEquals(path, request.path)
+                        assertNull(request.getHeader("Authorization"))
+                    }
+                    assertEquals("Bearer fresh", pc.takeRequest().getHeader("Authorization"))
+                    assertEquals(5, pc.requestCount)
+                    assertEquals(count, other.requestCount)
+                }
+            }
+        }
+    }
+
+    @Test fun forwardedResetChecksTheSavedLanIpAndRequiresConfirmationBeforeHttp() = runBlocking {
+        desktop(lan.host).use { pc ->
+            val external = Endpoint("127.0.0.1", pc.port)
+            val old = Login(lan, root().certificate.encoded, "revoked", session).backup(external).expired()
+            val peer = old.probeBackup(external)
+            assertFalse(old.matches(peer))
+            assertEquals(0, pc.requestCount)
+            assertEquals(lan, peer.primaryAddress)
+            assertEquals(external, peer.address)
+
+            val otherAddress = old.copy(backupAddress = null, useBackup = false)
+            val rejected = runCatching { otherAddress.probeBackup(external) }.exceptionOrNull()
+            assertEquals("identity", (rejected as ViewerFailure).code)
+            val moved = old.copy(primaryAddress = Endpoint("192.0.2.42", lan.port))
+            val wrongIp = runCatching { moved.probeBackup(external) }.exceptionOrNull()
+            assertEquals("identity", (wrongIp as ViewerFailure).code)
+            assertEquals(0, pc.requestCount)
+
+            val link = peer.connect()
+            pc.enqueue(MockResponse().setBody("""{"connection":1,"compatibility":"ok"}"""))
+            pc.enqueue(MockResponse().setBody("""{"token":"fresh"}"""))
+            pc.enqueue(MockResponse().setBody(protocol.encodeToString(session)))
+            link.hello()
+            link.finishPairing("新密码", "手机", old) {
+                assertTrue(it.matches(peer))
+                assertEquals(lan, it.primaryAddress)
+                assertEquals(external, it.address)
+            }
+            assertNull(pc.takeRequest().getHeader("Authorization"))
+            assertNull(pc.takeRequest().getHeader("Authorization"))
+            assertEquals("Bearer fresh", pc.takeRequest().getHeader("Authorization"))
+            assertEquals(3, pc.requestCount)
+        }
+    }
+
+    @Test fun pairingAgainRequiresAPasswordAndOnlyReplacesTheOldGrantAfterSaving() = runBlocking {
+        val ca = root()
+        desktop(lan.host, ca).use { pc ->
+            val external = Endpoint("127.0.0.1", pc.port)
+            val old = Login(lan, ca.certificate.encoded, "old", session).backup(external)
+            val link = probeForwarded(external, lan).connect()
+            assertEquals(0, pc.requestCount)
+            pc.enqueue(MockResponse().setBody("""{"connection":1,"compatibility":"ok"}"""))
+            link.hello()
+            assertNull(pc.takeRequest().getHeader("Authorization"))
+            var saved = old
+            pc.enqueue(MockResponse().setResponseCode(401).setBody("""{"code":"password","message":"访问密码不正确"}"""))
+            val error = runCatching { link.finishPairing("错误密码", "手机", old) { saved = it } }.exceptionOrNull()
+            assertEquals("password", (error as ViewerFailure).code)
+            assertNull(pc.takeRequest().getHeader("Authorization"))
+            assertSame(old, saved)
+
+            pc.enqueue(MockResponse().setBody("""{"token":"new"}"""))
+            pc.enqueue(MockResponse().setBody(protocol.encodeToString(session)))
+            pc.enqueue(MockResponse().setBody("{}"))
+            link.finishPairing("密码", "手机", old) {
+                assertEquals(4, pc.requestCount)
+                saved = it
+            }
+            assertEquals("new", saved.token)
+            assertEquals(old.cacheSlot, saved.cacheSlot)
+            assertEquals(external, saved.address)
+            assertEquals(lan, saved.primaryAddress)
+            assertNull(pc.takeRequest().getHeader("Authorization"))
+            assertEquals("Bearer new", pc.takeRequest().getHeader("Authorization"))
+            val logout = pc.takeRequest()
+            assertEquals("/v1/logout", logout.path)
+            assertEquals("Bearer old", logout.getHeader("Authorization"))
+        }
+    }
+
+    @Test fun failedSessionOrStorageDiscardsOnlyTheNewGrant() = runBlocking {
+        desktop().use { pc ->
+            val peer = probe(Endpoint("127.0.0.1", pc.port))
+            val old = peer.newLogin("old", session).backup(lan)
+            for (denied in listOf(true, false)) {
+                pc.enqueue(MockResponse().setBody("""{"token":"new"}"""))
+                pc.enqueue(if (denied) MockResponse().setResponseCode(401)
+                    .setBody("""{"code":"unauthorized","message":"请重新登录"}""")
+                    else MockResponse().setBody(protocol.encodeToString(session)))
+                pc.enqueue(MockResponse().setBody("{}"))
+                val error = runCatching {
+                    peer.connect().finishPairing("密码", "手机", old) {
+                        assertFalse(denied)
+                        assertEquals(lan, it.backupAddress)
+                        assertFalse(it.useBackup)
+                        throw java.io.IOException("保存失败")
+                    }
+                }.exceptionOrNull()
+                if (denied) assertEquals("unauthorized", (error as ViewerFailure).code)
+                else assertEquals("保存失败", error?.message)
+                assertNull(pc.takeRequest().getHeader("Authorization"))
+                assertEquals("Bearer new", pc.takeRequest().getHeader("Authorization"))
+                val logout = pc.takeRequest()
+                assertEquals("/v1/logout", logout.path)
+                assertEquals("Bearer new", logout.getHeader("Authorization"))
+            }
+        }
+    }
+
+    @Test fun cancellingWhileCheckingTheNewSessionKeepsTheOldLogin() = runBlocking {
+        desktop().use { pc ->
+            val peer = probe(Endpoint("127.0.0.1", pc.port))
+            val old = peer.newLogin("old", session)
+            pc.enqueue(MockResponse().setBody("""{"token":"new"}"""))
+            pc.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            pc.enqueue(MockResponse().setBody("{}"))
+            val pending = async(Dispatchers.IO) {
+                peer.connect().finishPairing("密码", "手机", old) { fail("取消后不能保存") }
+            }
+            assertEquals("/v1/login", pc.takeRequest(3, TimeUnit.SECONDS)?.path)
+            assertEquals("/v1/session", pc.takeRequest(3, TimeUnit.SECONDS)?.path)
+            pending.cancelAndJoin()
+            val cleanup = pc.takeRequest(3, TimeUnit.SECONDS)
+            assertEquals("/v1/logout", cleanup?.path)
+            assertEquals("Bearer new", cleanup?.getHeader("Authorization"))
+            assertEquals(3, pc.requestCount)
+        }
+    }
+
+    @Test fun backingOutDuringGrantCleanupDoesNotReportTheNewSessionsRejection() = runBlocking {
+        desktop().use { pc ->
+            val peer = probe(Endpoint("127.0.0.1", pc.port))
+            val old = peer.newLogin("old", session)
+            pc.enqueue(MockResponse().setBody("""{"token":"new"}"""))
+            pc.enqueue(MockResponse().setResponseCode(401).setBody("""{"code":"unauthorized","message":"请重新登录"}"""))
+            // 单独记录调用方收到的异常，已取消的任务自身始终会以取消结束。
+            val failure = CompletableDeferred<Throwable?>()
+            val pending = async(Dispatchers.IO) {
+                failure.complete(runCatching {
+                    peer.connect().finishPairing("密码", "手机", old) { fail("会话被拒后不能保存") }
+                }.exceptionOrNull())
+            }
+            assertEquals("/v1/login", pc.takeRequest(3, TimeUnit.SECONDS)?.path)
+            assertEquals("Bearer new", pc.takeRequest(3, TimeUnit.SECONDS)?.getHeader("Authorization"))
+            val cleanup = pc.takeRequest(3, TimeUnit.SECONDS)
+            assertEquals("/v1/logout", cleanup?.path)
+            assertEquals("Bearer new", cleanup?.getHeader("Authorization"))
+            pending.cancel()
+            pc.enqueue(MockResponse().setBody("{}"))
+            pending.join()
+            assertTrue(failure.await() is CancellationException)
+            assertEquals(3, pc.requestCount)
         }
     }
 

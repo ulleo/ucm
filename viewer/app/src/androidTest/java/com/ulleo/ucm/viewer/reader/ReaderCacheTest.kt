@@ -6,6 +6,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.ulleo.ucm.viewer.*
 import com.ulleo.ucm.viewer.shelf.Member
 import com.ulleo.ucm.viewer.shelf.ReadingStart
+import com.ulleo.ucm.viewer.shelf.ShelfCache
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlinx.coroutines.*
@@ -17,6 +18,270 @@ import org.junit.Test
 class ReaderCacheTest {
     private val prefs = InstrumentationRegistry.getInstrumentation().context.getSharedPreferences("reader-cache-test", 0)
     private val entry = ReadingStart("", Member("book", "path", readable = true), page = 3)
+
+    @Test fun remoteCanPassPendingPagesAndKeepsWidthNavigation() = runBlocking {
+        withTimeout(5000) {
+            val desktop = Desktop(null)
+            val state = ReaderState(this, desktop, prefs, entry, true, prefetchAhead = 0) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, 100))
+                awaitWork()
+                desktop.holdNext = true
+                fun press(direction: Int, vertical: Boolean) {
+                    state.readingKey(direction, true, 0, vertical)
+                    state.readingKey(direction, false, 0, vertical)
+                }
+                state.readingKey(1, true, 0)
+                assertEquals(4, desktop.pending.await().page)
+                assertEquals(4, state.placeholder?.page)
+                state.readingKey(1, true, 1)
+                assertEquals(4, state.placeholder?.page)
+                desktop.holdNext = false
+                while (state.scene?.pos?.page != 5) delay(5)
+                state.readingKey(1, false, 0)
+                press(1, true)
+                awaitWork()
+                state.page(6)
+                assertNull(state.placeholder)
+                state.layout()
+                awaitWork()
+                press(1, true)
+                awaitWork()
+                assertEquals(60, state.page(6).offset)
+                press(1, true)
+                awaitWork()
+                assertEquals(0, state.page(7).offset)
+                press(-1, false)
+                awaitWork()
+                assertEquals(60, state.page(6).offset)
+            } finally {
+                state.close()
+            }
+        }
+    }
+
+    @Test fun jumpingBackStillPrefetchesHigherPageNumbersFirst() = runBlocking {
+        for (tv in listOf(false, true)) withTimeout(5000) {
+            val desktop = Desktop(null)
+            val state = ReaderState(this, desktop, prefs, entry.copy(page = 8), tv) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, 160))
+                awaitWork()
+                state.jump(3)
+                awaitWork()
+                desktop.calls.clear()
+                state.shown(state.page(3))
+                awaitWork()
+                assertEquals(listOf(4, 2, 5, 6).map { Call("page", it, true) }, desktop.calls)
+            } finally {
+                state.close()
+            }
+        }
+    }
+
+    @Test fun smallStripReversalsKeepTheSamePrefetchInFlight() = runBlocking {
+        withTimeout(5000) {
+            val desktop = Desktop(null, total = 15, strip = true)
+            val started = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val requests = mutableListOf<Int>()
+            val remote = object : ViewerRemote by desktop {
+                override suspend fun fetch(path: String, body: String): ViewerBytes {
+                    val request = JSONObject(body)
+                    if (request.getBoolean("prefetch")) {
+                        requests += request.getInt("page")
+                        started.complete(Unit)
+                        release.await()
+                    }
+                    return desktop.fetch(path, body)
+                }
+            }
+            val state = ReaderState(this, remote, prefs, entry.copy(page = 8), false) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, 100))
+                awaitWork()
+                state.shown(state.page(8))
+                started.await()
+                suspend fun move(delta: Int, offset: Int) {
+                    state.scroll(delta.toFloat())
+                    while (state.scene?.offset != offset) yield()
+                    state.shown(state.page(8))
+                }
+                state.beginGesture()
+                move(25, 25)
+                state.beginGesture()
+                move(-5, 20)
+                move(5, 25)
+                release.complete(Unit)
+                awaitWork()
+                assertEquals(listOf(9, 7, 10, 11), requests)
+            } finally {
+                state.close()
+            }
+        }
+    }
+
+    @Test fun prefetchExtendsOnlyTowardHigherPageNumbersOrStopsEntirely() = runBlocking {
+        suspend fun requests(ahead: Int): List<Call> {
+            val desktop = Desktop(null, total = 15)
+            val reader = Reader(desktop, entry.copy(page = 8))
+            val window = ReadingWindow(reader) { Viewport(100, 160, Layout.Whole) }
+            try {
+                val scene = window.load(reader.start())
+                desktop.calls.clear()
+                window.prepare(scene, ahead)
+                return desktop.calls.toList()
+            } finally {
+                window.close()
+            }
+        }
+        fun expected(vararg pages: Int) = pages.map { Call("page", it, true) }
+        assertEquals(expected(), requests(0))
+        assertEquals(expected(9, 7), requests(1))
+        assertEquals(expected(9, 7, 10, 11), requests(3))
+        assertEquals(expected(9, 7, 10, 11, 12, 13), requests(5))
+    }
+
+    @Test fun stripPrefetchStartsBeyondBothVisibleEdges() = runBlocking {
+        val desktop = Desktop(null, total = 12)
+        val reader = Reader(desktop, entry.copy(page = 5))
+        val window = ReadingWindow(reader) { Viewport(100, 240, Layout.Strip) }
+        try {
+            val scene = window.load(reader.start(), offset = 40)
+            assertEquals(listOf(5, 6), scene.tiles.map { it.slice.pos.page })
+            desktop.calls.clear()
+            window.prepare(scene)
+            assertEquals(listOf(7, 4, 8, 9).map { Call("page", it, true) }, desktop.calls)
+        } finally {
+            window.close()
+        }
+    }
+
+    @Test fun longPrefetchKeepsBothNeighboursHotAndUsesDiskForDistantTvPages() = runBlocking {
+        val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        for (tv in listOf(false, true)) {
+            val desktop = Desktop(null, total = 15)
+            val dir = kotlin.io.path.createTempDirectory(cache.toPath()).toFile()
+            val remote = object : ViewerRemote by desktop { override val cacheDir = dir }
+            val reader = Reader(remote, entry.copy(page = 6), tv, PageCache(ShelfCache(remote, 1L shl 20)))
+            val window = ReadingWindow(reader) { Viewport(100, 160, Layout.Whole) }
+            try {
+                val start = reader.start()
+                reader.visibleBook = start.book
+                val scene = window.load(start)
+                desktop.calls.clear()
+                window.prepare(scene, ahead = 8)
+                val pages = listOf(7, 5, 8, 9, 10, 11, 12, 13, 14)
+                assertEquals(pages.map { Call("page", it, true) }, desktop.calls)
+                desktop.calls.clear()
+                assertSame(scene.tiles.single().picture, window.load(start).tiles.single().picture)
+                for (page in listOf(7, 5)) window.load(start.copy(page = page))
+                assertTrue("预读挤掉了邻页 tv=$tv ${desktop.calls}", desktop.calls.isEmpty())
+                if (tv) {
+                    assertEquals("image-14", window.load(start.copy(page = 14)).tiles.single().picture.imageId)
+                    assertEquals(listOf(Call("check", 14, false)), desktop.calls)
+                }
+            } finally {
+                window.close()
+                dir.deleteRecursively()
+            }
+        }
+    }
+
+    @Test fun diskNeedsANewSessionCheckAndCorruptPicturesAreFetchedOnce() = runBlocking {
+        val desktop = Desktop(null)
+        val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val dir = kotlin.io.path.createTempDirectory(cache.toPath()).toFile()
+        var denied = false
+        var session = 0
+        val remote = object : ViewerRemote by desktop {
+            override val cacheDir = dir
+            override suspend fun post(path: String, body: String): String {
+                val data = desktop.post(path, body)
+                if (path == "open") return JSONObject(data).put("session", "s${++session}").toString()
+                if (path == "check") {
+                    assertEquals("s$session", JSONObject(body).getString("session"))
+                    if (denied) throw ViewerFailure("updated", "漫画已更新")
+                }
+                return data
+            }
+        }
+        val page = Call("page", 3, false)
+        val check = Call("check", 3, false)
+        suspend fun load(corrupt: Boolean = false, tv: Boolean = false, prefetch: Boolean = false): String {
+            desktop.calls.clear()
+            val disk = PageCache(ShelfCache(remote, 1L shl 20))
+            val reader = Reader(remote, entry, tv, disk)
+            val window = ReadingWindow(reader) { Viewport(100, 160, Layout.Whole) }
+            try {
+                val pos = reader.start()
+                reader.visibleBook = pos.book
+                if (corrupt) disk.store(pos, 0, ViewerBytes(byteArrayOf(1), "v", "bad", contentType = "image/png"))
+                if (prefetch) reader.prefetch(pos, 0, 100)
+                return window.load(pos).tiles.single().picture.imageId
+            } finally {
+                window.close()
+            }
+        }
+        try {
+            assertEquals("image-3", load())
+            assertEquals(listOf(page), desktop.calls)
+            assertEquals("image-3", load())
+            assertEquals(listOf(check), desktop.calls)
+            assertEquals("image-3", load(prefetch = true))
+            assertEquals(listOf(Call("check", 3, true)), desktop.calls)
+            denied = true
+            assertEquals("updated", (runCatching { load() }.exceptionOrNull() as? ViewerFailure)?.code)
+            assertEquals(listOf(check), desktop.calls)
+            denied = false
+            assertEquals("image-3", load(corrupt = true))
+            assertEquals(listOf(check, page), desktop.calls)
+            assertEquals("image-3", load())
+            assertEquals(listOf(check), desktop.calls)
+            assertEquals("image-3", load(tv = true))
+            assertEquals(listOf(check), desktop.calls)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test fun phoneRetainsTheLastTwoTurnsAndCompressedPagesOfASmallBook() = runBlocking {
+        val desktop = Desktop(null)
+        var time = 0L
+        val reader = Reader(desktop, entry) { time }
+        val window = ReadingWindow(reader) { Viewport(100, 160, Layout.Whole) }
+        try {
+            val start = reader.start()
+            reader.visibleBook = start.book
+            suspend fun show(page: Int): Picture {
+                val scene = window.load(reader.jump(start, page))
+                window.prepare(scene)
+                return scene.tiles.single().picture
+            }
+            val first = show(3)
+            val second = show(4)
+            show(5)
+            // Exceed five decoded images even with tiny synthetic pages.
+            for (page in listOf(1, 2, 6, 7, 8)) reader.prefetch(start.copy(page = page), 0, 100)
+            val warmed = desktop.calls.toList()
+            assertSame(second, window.load(start.copy(page = 4)).tiles.single().picture)
+            assertSame(first, window.load(start).tiles.single().picture)
+            assertEquals(warmed, desktop.calls)
+
+            for (page in 1..8) show(page)
+            val fetched = desktop.calls.toList()
+            for (page in 8 downTo 1) window.load(start.copy(page = page))
+            assertEquals(fetched, desktop.calls)
+            time += 31_000_000_000L
+            window.load(start)
+            assertEquals(fetched + Call("check", 3, false), desktop.calls)
+        } finally {
+            window.close()
+        }
+    }
 
     @Test fun warmTurnsReuseBothPagesUntilTheReaderLeavesTheForeground() = withReader { state, desktop ->
         val pages = desktop.calls.filter { it.path == "page" && it.prefetch }.map { it.page }
@@ -170,7 +435,9 @@ class ReaderCacheTest {
 
     private data class Call(val path: String, val page: Int, val prefetch: Boolean)
 
-    private inner class Desktop(private val failure: String?) : ViewerRemote {
+    private inner class Desktop(
+        private val failure: String?, private val total: Int = 8, private val strip: Boolean = false,
+    ) : ViewerRemote {
         override val computerId = "test"
         override val library = ViewerLibrary("work", "target", "current", false)
         override val cacheDir: File get() = error("正文不可写入磁盘")
@@ -197,7 +464,7 @@ class ReaderCacheTest {
         override suspend fun post(path: String, body: String): String {
             when (path) {
                 "open" -> return Json.encodeToString(Session("session", "v", 1, listOf(entry.member),
-                    8, false, List(8) { PageSize(100, 160, 1) }))
+                    total, strip, List(total) { PageSize(100, 160, 1) }))
                 "check" -> record(path, JSONObject(body))
                 "close" -> Unit
                 else -> error(path)

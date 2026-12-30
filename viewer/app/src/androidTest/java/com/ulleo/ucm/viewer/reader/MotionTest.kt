@@ -15,6 +15,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.ulleo.ucm.viewer.*
 import com.ulleo.ucm.viewer.shelf.*
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
@@ -30,6 +33,7 @@ class MotionTest {
     private val miss = args.getString("miss") == "true"
     private val lag = args.getString("delay", "140").toLong()
     private val member = Member("sample", "path", "山海之间", readable = true, status = "packed")
+    private val progress = CopyOnWriteArrayList<Int>()
     private lateinit var activity: MainActivity
     private val view get() = activity.window.decorView
     private fun now() = SystemClock.uptimeMillis()
@@ -49,14 +53,16 @@ class MotionTest {
 
     private fun runScene(
         strip: Boolean = false, shelf: Boolean = false, offset: Float = 0f,
-        previousChapter: Boolean = false, secondPage: CompletableDeferred<Unit>? = null, body: () -> Unit,
+        previousChapter: Boolean = false, secondPage: CompletableDeferred<Unit>? = null,
+        volume: Boolean = false, body: () -> Unit,
     ) {
         assumeTrue(args.getString("motion") == "true")
         val width = if (shelf) 320 else 1080
         val height = if (shelf) 480 else if (strip) 4320 else 1800
         val data = image(width, height)
+        progress.clear()
         val prefs = test.targetContext.getSharedPreferences("motion", 0)
-        prefs.edit().clear().apply()
+        prefs.edit().clear().putBoolean("volume", volume).apply()
         val members = if (previousChapter) listOf(member.copy(bookId = "first", pathId = "first"), member)
             else listOf(member)
         val remote = object : ViewerRemote {
@@ -99,13 +105,15 @@ class MotionTest {
         val sandbox = object : ContextWrapper(activity) {
             override fun getSharedPreferences(name: String, mode: Int) = prefs
         }
+        val cache = ShelfCache(remote, CacheSize.Default.bytes(false))
         try {
             test.runOnMainSync {
                 activity.setContent {
                     CompositionLocalProvider(LocalContext provides sandbox) {
                         ViewerTheme(false) {
                             if (shelf) ShelfScreen(remote, false, {}, null)
-                            else ReaderScreen(remote, false, ReadingStart("", member, imageId = "1", offset = offset), {}, {})
+                            else ReaderScreen(remote, false, ReadingStart("", member, imageId = "1", offset = offset),
+                                { progress.add(it.page) }, {}, cache)
                         }
                     }
                 }
@@ -135,14 +143,15 @@ class MotionTest {
     }
 
     private fun gesture(
-        dx: Float, dy: Float, steps: Int, holdMs: Long = 0, whileHeld: ((Long) -> Unit)? = null,
+        dx: Float, dy: Float, steps: Int, holdMs: Long = 0,
+        centerX: Float = .5f, centerY: Float = .5f, whileHeld: ((Long) -> Unit)? = null,
     ): LongRange {
         val start = now()
         var first = 0L
         var up = 0L
         fun send(action: Int, i: Int) {
-            val x = (.5f + dx * (i.toFloat() / steps - .5f)) * view.width
-            val y = (.5f + dy * (i.toFloat() / steps - .5f)) * view.height
+            val x = (centerX + dx * (i.toFloat() / steps - .5f)) * view.width
+            val y = (centerY + dy * (i.toFloat() / steps - .5f)) * view.height
             val event = MotionEvent.obtain(start, now(), action, x, y, 0)
             test.runOnMainSync {
                 if (action == MotionEvent.ACTION_MOVE && i == 1) first = now()
@@ -401,6 +410,94 @@ class MotionTest {
         await("5 / 12")
         report("rapid delay=$lag turns=4 page=5")
         assertEquals("Black gap during rapid turns", 0, burst.darkSamples)
+    }
+
+    private fun assertWaitingForSecondPage() {
+        await("2 / 12")
+        // Sample all four sides, away from the central label and bottom badge.
+        // A half-finished turn would still show the gradient on the left.
+        val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+        val gray = Color.rgb(68, 68, 68)
+        fun filled(edge: Int) = bitmap.getPixel(edge, 2) == gray && bitmap.getPixel(2, edge) == gray
+        val end = now() + 1000
+        do {
+            val result = CompletableFuture<Int>()
+            PixelCopy.request(activity.window, bitmap, { result.complete(it) }, view.handler)
+            assertEquals(PixelCopy.SUCCESS, result.get(3, TimeUnit.SECONDS))
+            if (filled(0) && filled(7)) {
+                assertEquals(listOf(1), progress)
+                return
+            }
+            SystemClock.sleep(20)
+        } while (now() < end)
+        fail("Page 2 did not fill the viewport while waiting")
+    }
+
+    private fun awaitDrawn(page: Int) {
+        await("$page / 12")
+        val end = now() + 4000
+        while (now() < end && progress.lastOrNull() != page) SystemClock.sleep(40)
+        assertEquals(page, progress.lastOrNull())
+        assertFalse("Unloaded page recorded as read: $progress", 2 in progress)
+    }
+
+    @Test fun turnPastPendingPage() = runScene(secondPage = CompletableDeferred()) {
+        gesture(-.65f, 0f, steps = 6)
+        assertWaitingForSecondPage()
+        repeat(2) {
+            gesture(-.65f, 0f, steps = 6)
+            SystemClock.sleep(130)
+        }
+        awaitDrawn(4)
+    }
+
+    private fun volumeKey(action: Int, code: Int = KeyEvent.KEYCODE_VOLUME_DOWN) {
+        test.runOnMainSync { assertTrue(activity.window.superDispatchKeyEvent(KeyEvent(action, code))) }
+    }
+
+    @Test fun volumeTurnsPastPendingPage() = runScene(volume = true, secondPage = CompletableDeferred()) {
+        fun press(code: Int = KeyEvent.KEYCODE_VOLUME_DOWN) {
+            volumeKey(KeyEvent.ACTION_DOWN, code)
+            volumeKey(KeyEvent.ACTION_UP, code)
+        }
+        press()
+        assertWaitingForSecondPage()
+        press(KeyEvent.KEYCODE_VOLUME_UP)
+        awaitDrawn(1)
+        repeat(3) { press() }
+        awaitDrawn(4)
+    }
+
+    @Test fun heldVolumeScrollsPastPendingPage() = runScene(
+        strip = true, offset = .4f, volume = true, secondPage = CompletableDeferred(),
+    ) {
+        volumeKey(KeyEvent.ACTION_DOWN)
+        await("3 / 12")
+        volumeKey(KeyEvent.ACTION_UP)
+        awaitDrawn(3)
+        SystemClock.sleep(400)
+        assertNotNull(find("3 / 12"))
+    }
+
+    @Test fun scrollPastPendingPage() = runScene(strip = true, offset = .4f, secondPage = CompletableDeferred()) {
+        // Scroll the top edge past the remaining 2592 px of page 1
+        // and one 2220 px placeholder, 516 px into page 3.
+        repeat(3) { gesture(0f, -.8f, steps = 10, holdMs = 200) }
+        awaitDrawn(3)
+    }
+
+    @Test fun jumpPastPendingPage() = runScene(secondPage = CompletableDeferred()) {
+        fun jump(page: Int) {
+            gesture(0f, 0f, 1)
+            val slider = Rect().also { await("阅读进度").getBoundsInScreen(it) }
+            val radius = 9 * view.resources.displayMetrics.density
+            val x = slider.left + radius + (slider.width() - 2 * radius) * (page - 1) / 11
+            gesture(0f, 0f, 1, centerX = x / view.width, centerY = slider.exactCenterY() / view.height)
+        }
+        jump(2)
+        assertWaitingForSecondPage()
+        jump(10)
+        awaitDrawn(10)
     }
 
     @Test fun browse() = runScene(shelf = true) {

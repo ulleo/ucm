@@ -9,6 +9,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
@@ -16,10 +17,19 @@ import java.io.DataOutputStream
 import java.nio.ByteBuffer
 
 @Serializable
-internal data class Group(val groupId: String, val name: String, val kind: String)
+internal data class Group(val groupId: String, val name: String, val kind: String, val tag: ShelfTag? = null) {
+    val label get(): String {
+        val title = if (tag == null || name.contains(tag.label)) name else "${tag.label} · $name"
+        return if (tag?.key?.nameHash.isNullOrEmpty()) title else "$title（原名带图）"
+    }
+}
 
 @Serializable
-internal data class Catalog(val version: String, val cards: List<Card>, val groups: List<Group>) {
+internal data class Catalog(
+    val version: String, val cards: List<Card>, val groups: List<Group>,
+    // Older clients discarded group tags even when the server had sent them.
+    val storesGroupTags: Boolean = false,
+) {
     fun group(id: String) = cards.filter { id in it.groupIds }
 }
 
@@ -30,11 +40,38 @@ private data class Batch(
     val snapshotId: String, val cursor: String, val unchanged: Boolean,
 )
 
+private fun ShelfTag.identity() = JSONObject(protocol.encodeToString(key))
+
+internal class ShelfSearch(text: String = "", selected: List<ShelfTag> = emptyList()) {
+    constructor(tag: ShelfTag) : this(selected = listOf(tag))
+
+    val query = text.trim()
+    val tags = selected.distinctBy(ShelfTag::key)
+    val singleTag = tags.singleOrNull()?.takeIf { query.isEmpty() }
+
+    init { require(query.isNotEmpty() || tags.isNotEmpty()) }
+
+    // Display order and language do not affect the intersection. Keep old
+    // single-tag cache entries but distinguish full-text from title-only results.
+    val cacheName = if (singleTag != null) "tag-" + key(protocol.encodeToString(singleTag.key))
+        else "search-" + key(protocol.encodeToString(listOf(query) + tags.map { protocol.encodeToString(it.key) }.sorted()))
+
+    fun applyTo(request: JSONObject) {
+        if (query.isNotEmpty()) request.put("query", query)
+        if (singleTag != null) request.put("tag", singleTag.identity())
+        else if (tags.isNotEmpty()) request.put("tags", JSONArray(tags.map { it.identity() }))
+    }
+}
+
+@Serializable
+private data class Suggestions(val tags: List<ShelfTag>)
+
 internal class Shelf(
     private val remote: ViewerRemote, val history: History, budget: Long = 256L shl 20,
 ) {
-    private val cache = ShelfCache(remote, budget)
+    val cache = ShelfCache(remote, budget)
     private val covers = Semaphore(3)
+    private val icons = Semaphore(2)
     private val pending = mutableMapOf<String, CompletableDeferred<Unit>>()
 
     // One atomic cache entry contains both the preview and its complete
@@ -49,8 +86,28 @@ internal class Shelf(
             .putInt(preview.size).putInt(all.size).put(preview).put(all).array()
     }
 
-    suspend fun cachedCatalog(preview: (Catalog) -> Unit = {}): Catalog? {
-        val bytes = withContext(Dispatchers.IO) { cache.read("catalog") } ?: return null
+    private fun catalogName(search: ShelfSearch?) = search?.cacheName ?: "catalog"
+
+    suspend fun suggestions(text: String): List<ShelfTag> = withContext(Dispatchers.IO) {
+        val body = remote.post("tags", JSONObject().put("query", text).toString())
+        protocol.decodeFromString<Suggestions>(body).tags
+    }
+
+    suspend fun <T : Any> tagIcon(tag: ShelfTag, decode: (ByteArray) -> T?): T? = withContext(Dispatchers.IO) {
+        if (tag.icon.isBlank()) return@withContext null
+        val name = "icon-" + key(tag.icon)
+        cache.read(name) { file -> decode(file.readBytes()) }?.let { return@withContext it }
+        val request = JSONObject().put("tag", tag.identity()).put("version", tag.icon)
+        val result = icons.withPermit { remote.fetch("tag-icon", request.toString()) }
+        if (result.version != tag.icon || result.contentType != "image/png") return@withContext null
+        val decoded = decode(result.bytes) ?: return@withContext null
+        ensureActive()
+        cache.store(name, result.bytes)
+        decoded
+    }
+
+    suspend fun cachedCatalog(search: ShelfSearch? = null, preview: (Catalog) -> Unit = {}): Catalog? {
+        val bytes = withContext(Dispatchers.IO) { cache.read(catalogName(search)) } ?: return null
         var start = 0
         if (bytes.size > 8 && bytes[0] == 0.toByte()) {
             val header = ByteBuffer.wrap(bytes)
@@ -74,12 +131,20 @@ internal class Shelf(
         page
     }
 
-    suspend fun refresh(previous: Catalog?, preview: (Catalog) -> Unit = {}): Catalog {
-        val first = batch(JSONObject().put("version", previous?.version.orEmpty()).put("scan", history.scan))
+    suspend fun refresh(previous: Catalog?, search: ShelfSearch? = null, preview: (Catalog) -> Unit = {}): Catalog {
+        val valid = previous?.takeIf { it.storesGroupTags || search != null }
+        val query = JSONObject().put("version", valid?.version.orEmpty()).put("scan", history.scan)
+        search?.applyTo(query)
+        val first = try {
+            batch(query)
+        } catch (e: ViewerFailure) {
+            if (search != null && e.code == "invalid") throw ViewerFailure("unsupported", "请更新电脑端 UCM 后再搜索")
+            throw e
+        }
         if (first.unchanged) {
-            if (previous == null || previous.version != first.version || first.cursor.isNotEmpty()) invalid()
-            history.scanned(first.scan, first.removed)
-            return previous
+            if (valid == null || valid.version != first.version || first.cursor.isNotEmpty()) invalid()
+            if (search == null) history.scanned(first.scan, first.removed)
+            return valid
         }
         if (first.snapshotId.isEmpty()) invalid()
         val seen = hashSetOf<String>()
@@ -95,24 +160,30 @@ internal class Shelf(
             cursor = page.cursor
         }
         if (cards.distinctBy(Card::cardId).size != cards.size) invalid()
-        val catalog = Catalog(first.version, cards, first.groups)
+        val catalog = Catalog(first.version, cards, first.groups, storesGroupTags = true)
         withContext(Dispatchers.IO) {
             val bytes = encodeCatalog(catalog)
             ensureActive()
-            cache.store("catalog", bytes)
+            cache.store(catalogName(search), bytes)
         }
-        history.scanned(first.scan, first.removed)
+        if (search == null) history.scanned(first.scan, first.removed)
         return catalog
     }
 
-    suspend fun detail(id: String, offline: Boolean = false): Detail = withContext(Dispatchers.IO) {
-        val name = "detail-" + key(id)
-        val stored = cache.read(name)?.let {
+    suspend fun detail(id: String, offline: Boolean = false, metadata: Boolean = true): Detail = withContext(Dispatchers.IO) {
+        // List rows only need page counts. They must neither fetch notes nor
+        // overwrite the full record previously opened by the reader.
+        val basic = "detail-" + key(id)
+        val full = "metadata-" + key(id)
+        val name = if (metadata) full else basic
+        fun cached(file: String) = cache.read(file)?.let {
             runCatching { protocol.decodeFromString<DetailReply>(it.decodeToString()) }.getOrNull()
         }?.takeIf { it.card?.cardId == id }
+        val stored = cached(name)
         try {
             if (offline) throw ViewerFailure("offline", "电脑离线，重试以查看最新详情")
             val request = JSONObject().put("cardId", id).put("version", stored?.version.orEmpty())
+            request.put("operation", if (metadata) "metadata" else "counts")
             val body = remote.post("detail", request.toString())
             val reply = protocol.decodeFromString<DetailReply>(body)
             if (reply.unchanged) {
@@ -125,10 +196,16 @@ internal class Shelf(
             cache.store(name, body.encodeToByteArray())
             Detail(card)
         } catch (e: ViewerFailure) {
-            if (e.code == "gone") cache.discard(name)
-            val old = stored?.card ?: throw e
+            if (e.code == "gone") {
+                cache.discard(basic)
+                cache.discard(full)
+            }
             if (e.code !in setOf("offline", "busy", "retry")) throw e
-            val members = old.members.map { it.copy(readable = false, reason = it.reason.ifEmpty { e.message }) }
+            val old = stored?.card ?: cached(if (metadata) basic else full)?.card ?: throw e
+            val members = old.members.map {
+                // Counts omit cover IDs. A cached chapter cover is keyed by its book ID.
+                it.copy(cover = it.cover.ifEmpty { it.bookId }, readable = false, reason = it.reason.ifEmpty { e.message })
+            }
             Detail(old.copy(members = members), e.message)
         }
     }
@@ -204,7 +281,7 @@ internal class PageCounts(private val shelf: Shelf, private val offline: Boolean
     private suspend fun load(book: Card): String {
         if (book.members.none { it.readable && it.status == "packed" }) return "—"
         val members = try {
-            requests.withPermit { shelf.detail(book.cardId, offline).card.members }
+            requests.withPermit { shelf.detail(book.cardId, offline, metadata = false).card.members }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -213,11 +290,15 @@ internal class PageCounts(private val shelf: Shelf, private val offline: Boolean
         if (members.size != book.members.size || members.indices.any {
             members[it].registration != book.members[it].registration || members[it].status != book.members[it].status
         }) return "—"
-        val pages = members.sumOf { it.pageCount.coerceAtLeast(0) }
-        return when {
-            pages == 0L -> "—"
-            members.any { it.pageCount <= 0 } -> "≥ $pages"
-            else -> pages.toString()
-        }
+        return pageLabel(members)
+    }
+}
+
+internal fun pageLabel(members: List<Member>): String {
+    val pages = members.sumOf { it.pageCount.coerceAtLeast(0) }
+    return when {
+        pages == 0L -> "—"
+        members.any { it.pageCount <= 0 } -> "≥ $pages"
+        else -> pages.toString()
     }
 }

@@ -11,6 +11,8 @@ data class Member(
     val subtitle: String = "", val group: String = "", val tags: List<String> = emptyList(),
     val authors: List<String> = emptyList(), val series: List<String> = emptyList(), val cover: String = "",
     val pageCount: Long = 0,
+    val language: String = "", val category: String = "", val notes: String = "",
+    val tagDetails: List<ShelfTag>? = null,
 )
 
 data class ReadingStart(
