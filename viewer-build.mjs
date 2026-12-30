@@ -1,11 +1,11 @@
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { homedir, tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { resolveVersion } from './version.mjs'
-import { certificates, digest, protocol, applicationId, verifyAndroid, verifyManifest, verifyViewer, viewerChecksum, viewerPayload, viewerVersion } from './viewer-package.mjs'
+import { digest, protocol, applicationId, verifyAndroid, verifyManifest, verifyReleaseVersion, verifyViewer, viewerChecksum, viewerPayload, viewerVersion } from './viewer-package.mjs'
 
 const dir = 'build/viewer'
 const apkName = 'ucm-viewer.apk'
@@ -15,7 +15,7 @@ const manifestFile = join(dir, manifestName)
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const tools = join(sdk ?? '', 'build-tools', '37.0.0')
 const windows = process.platform === 'win32'
-export const notes = '支持通过内网穿透首次配对。入口过期后，可在「更换地址」粘贴新外网地址和端口，点「更新备用地址并连接」。原地址和备用地址只手动切换。'
+export const notes = '手机和电视在电脑改密后保留原地址和备用地址，选中线路即可用新密码登录。电脑身份变更后，可从局域网或内网穿透重新配对。手机离线时也能删除连接配置，保留阅读记录和收藏。手机和电视可按标题、标签原名或译名搜索，支持多个标签组合筛选。点标签快搜后用＋收藏，在书架右侧管理。单本分栏展示资料，系列汇总去重，章节缩略图查看详情，文字直接阅读。手机左侧菜单可切换夜间模式和搜索分组，左滑打开收藏。详情用封面铺满背景，竖屏从底部选章，横屏左侧固定封面，右侧查看资料、阅读和选章。请配套更新电脑端 UCM 以显示完整资料和标签图标。慢网下滑动、音量键、进度条和遥控器翻页可先到占位页，缓存和预加载可调。'
 const development = process.env.UCM_RELEASE_TAG === undefined
 
 export function sourceDigest() {
@@ -39,11 +39,10 @@ function releaseCertificate() {
   return certificate
 }
 
-function inspect(file, info) {
+function inspect(file, info, certificate = releaseCertificate()) {
   const signature = signer('verify', '--print-certs', file)
   const badging = execFileSync(join(tools, 'aapt2'), ['dump', 'badging', file], { encoding: 'utf8' })
-  const certificate = development ? certificates(signature).values().next().value : releaseCertificate()
-  verifyAndroid({ ...info, certificateSha256: certificate }, signature, badging, development)
+  verifyAndroid({ ...info, certificateSha256: certificate }, signature, badging)
   return certificate
 }
 
@@ -52,17 +51,11 @@ function readPackage(folder, expected, history = false) {
   const apk = readFileSync(file)
   const manifest = readFileSync(join(folder, manifestName))
   const info = verifyManifest(manifest, expected)
-  verifyViewer(apk, info, inspect(file, info), { development, history })
+  verifyViewer(apk, info, inspect(file, info), { history })
   return { apk, manifest, info }
 }
 
 function previousPackage(channel) {
-  if (development) {
-    if (channel !== 'stable' || !existsSync(manifestFile) || !existsSync(apkFile)) return
-    const manifest = readFileSync(manifestFile)
-    if (JSON.parse(manifest).versionName.startsWith('dev')) return readPackage(dir, digest(manifest), true).info
-    return
-  }
   releaseCertificate()
   // 只有明确确认尚未发布过 Viewer 的首版，才允许没有上一包。
   if (process.env.UCM_VIEWER_FIRST === 'true') return
@@ -102,45 +95,40 @@ function finish(file, info, key) {
   info.certificateSha256 = certificate
   info.size = apk.length
   info.sha256 = digest(apk)
-  if (key) info = signManifest(info, key)
-  verifyViewer(apk, info, certificate, { development })
+  info = signManifest(info, key)
+  verifyViewer(apk, info, certificate)
   writeFileSync(apkFile, apk)
   writeFileSync(manifestFile, JSON.stringify(info, null, 2) + '\n')
 }
 
 function prepare(version) {
+  if (development) return prepareTrial()
   mkdirSync(dir, { recursive: true })
   const stable = previousPackage('stable')
   const preview = previousPackage('preview')
-  if (!development && !stable && !preview && process.env.UCM_VIEWER_FIRST !== 'true') throw new Error('缺少 Viewer 版本历史')
+  if (!stable && !preview && process.env.UCM_VIEWER_FIRST !== 'true') throw new Error('缺少 Viewer 版本历史')
   const sourceSha256 = sourceDigest()
   const day = new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' }).replaceAll('-', '')
   const next = viewerVersion(version, day, sourceSha256, stable, preview)
   if (next === stable || next === preview) {
     if (process.env.UCM_VIEWER_STANDALONE === 'true') throw new Error('Viewer 未变，无需重复发布')
     console.log('复用已验证的 Viewer', next.versionName)
-    if (!development) {
-      const channel = next === stable ? 'stable' : 'preview'
-      for (const name of [apkName, manifestName]) copyFileSync(join('build/previous', channel, name), join(dir, name))
-    }
+    const channel = next === stable ? 'stable' : 'preview'
+    for (const name of [apkName, manifestName]) copyFileSync(join('build/previous', channel, name), join(dir, name))
     return
   }
   const info = { applicationId, ...next, notes, ...protocol, sourceSha256 }
-  const args = ['-p', 'viewer', development ? ':app:assembleDebug' : ':app:assembleRelease',
+  const args = ['-p', 'viewer', ':app:assembleRelease',
     '-PviewerVersionName=' + next.versionName, '-PviewerVersionCode=' + next.versionCode]
   if (windows) execFileSync('cmd.exe', ['/d', '/c', 'gradle', ...args], { stdio: 'inherit' })
   else execFileSync('gradle', args, { stdio: 'inherit' })
-  if (development) {
-    finish('viewer/app/build/outputs/apk/debug/app-debug.apk', info)
-  } else {
-    writeFileSync('build/viewer-plan.json', JSON.stringify(info))
-    if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'sign=true\n')
-  }
+  writeFileSync('build/viewer-plan.json', JSON.stringify(info))
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, 'sign=true\n')
 }
 
 // 发布密钥只进入独立的签名步骤，不交给 Gradle、桌面构建或发布任务。
 function sign(version) {
-  if (development) throw new Error('开发版不使用发布签名')
+  if (development) throw new Error('开发试用包请使用 viewer-trial.mjs')
   releaseCertificate()
   for (const key of ['UCM_VIEWER_KEYSTORE_BASE64', 'UCM_VIEWER_KEY_ALIAS', 'UCM_VIEWER_STORE_PASSWORD', 'UCM_VIEWER_KEY_PASSWORD']) {
     if (!process.env[key]) throw new Error('缺少 Viewer 签名配置 ' + key)
@@ -161,19 +149,51 @@ function sign(version) {
   }
 }
 
-export function desktopViewer(version) {
+// 开发版只封装本机正式签名的试用包。签名仍由原试用入口独占完成。
+function prepareTrial() {
+  if (process.platform !== 'darwin' || process.env.CI) throw new Error('仅支持在维护者的 Mac 上打包 Viewer 试用版')
+  const pin = execFileSync('gh', ['variable', 'get', 'UCM_VIEWER_CERT_SHA256', '-R', 'ulleo/ucm'],
+    { encoding: 'utf8' }).trim().replaceAll(':', '').toLowerCase()
+  const current = join(homedir(), '.config/ucm/viewer-trial/current.json')
+  const source = sourceDigest()
+  function load() {
+    if (!existsSync(current)) return
+    const manifest = readFileSync(current)
+    const info = JSON.parse(manifest)
+    verifyReleaseVersion(info, pin, { trial: true })
+    if (info.sourceSha256 !== source) return
+    const file = join('build/viewer-trial', 'ucm-viewer-' + info.versionName + '.apk')
+    if (!existsSync(file)) return
+    const apk = readFileSync(file)
+    verifyViewer(apk, info, pin, { trial: true })
+    inspect(file, info, pin)
+    return { apk, manifest, info }
+  }
+  let trial = load()
+  if (!trial) {
+    execFileSync(process.execPath, ['viewer-trial.mjs'], { stdio: 'inherit' })
+    trial = load()
+  }
+  if (!trial || sourceDigest() !== source) throw new Error('没有与当前源码一致的 Viewer 试用包')
+  mkdirSync(dir, { recursive: true })
+  writeFileSync(apkFile, trial.apk)
+  writeFileSync(manifestFile, trial.manifest)
+  console.log('封装正式签名试用版', trial.info.versionName)
+  return trial
+}
+
+export function desktopViewer() {
   const expected = process.env.UCM_VIEWER_MANIFEST_SHA256
-  if (expected !== undefined || !development) {
+  if (!development) {
     if (!expected) throw new Error('缺少已核验的 Viewer 清单摘要 UCM_VIEWER_MANIFEST_SHA256')
     return readPackage(dir, expected)
   }
-  if (!sdk || !existsSync(join(tools, 'lib', 'apksigner.jar')) ||
-      spawnSync(windows ? 'where.exe' : 'which', ['gradle']).status !== 0) {
-    console.log('未配置 Android SDK 或 Gradle，本地开发包不含 Viewer')
+  if (process.env.CI || process.platform !== 'darwin' || !sdk || !existsSync(join(tools, 'lib', 'apksigner.jar')) ||
+      !existsSync(join(homedir(), '.config/ucm/release/ucm-viewer.p12')) || spawnSync('which', ['gradle']).status !== 0) {
+    console.log('未配置本机试用签名环境，桌面开发包不含 Viewer')
     return
   }
-  prepare(version)
-  return readPackage(dir, digest(readFileSync(manifestFile)))
+  return prepareTrial()
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {

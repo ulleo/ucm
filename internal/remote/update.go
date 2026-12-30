@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 
 	"github.com/ulleo/ucm/internal/library"
@@ -66,18 +67,31 @@ func bundledPackage(data, manifest []byte) *viewerManifest {
 	return &m
 }
 
+// Legacy bundled manifests may have an arbitrary version name. Leave room
+// for the prefix and extension within a 255-byte filename.
+var apkFilenameVersion = regexp.MustCompile(`^[A-Za-z0-9._+-]{1,240}$`)
+
+func (p Package) exportFilename() string {
+	version := p.VersionName
+	if !apkFilenameVersion.MatchString(version) {
+		version = strconv.Itoa(p.VersionCode)
+	}
+	return "ucm-viewer-" + version + ".apk"
+}
+
 func (s *Service) ExportAPK() (string, error) {
 	s.mu.Lock()
 	v := s.viewer
 	s.mu.Unlock()
-	if s.options.PickAPK == nil || v == nil || !s.updates.available() {
+	apk := s.updates.selected()
+	if s.options.PickAPK == nil || v == nil || apk == nil {
 		return "", errors.New("没有可用的 Viewer 安装包，请检查桌面版本")
 	}
-	path, err := s.options.PickAPK()
+	path, err := s.options.PickAPK(apk.exportFilename())
 	if err != nil || path == "" {
 		return "", err
 	}
-	if err := v.ExportAPK(path, s.updates.selected().data); err != nil {
+	if err := v.ExportAPK(path, apk.data); err != nil {
 		return "", err
 	}
 	return path, nil

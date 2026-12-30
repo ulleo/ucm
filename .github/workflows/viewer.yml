@@ -56,10 +56,14 @@ jobs:
             jq -r 'add | map(select(.draft == false)) | max_by(.published_at,.id) | .id // ""')
           test "$current" = "$PREVIOUS_RELEASE"
           printf '%s  ucm-viewer.apk\n%s  ucm-viewer.json\n' "$VIEWER_APK" "$VIEWER_MANIFEST" | sha256sum --check --strict
-          sha256sum ucm-viewer.apk ucm-viewer.json > SHA256SUMS.txt
           version=$(jq -er '.versionName' ucm-viewer.json)
+          # 保留旧桌面版检查更新所需的固定文件名。
+          apk="ucm-viewer-$version.apk"
+          ln ucm-viewer.apk "$apk"
+          packages=("$apk" ucm-viewer.apk ucm-viewer.json)
+          sha256sum "${packages[@]}" > SHA256SUMS.txt
           jq -er '.notes' ucm-viewer.json > notes.txt
           flags=(--latest=false)
           if [[ "$tag" == *-preview.* ]]; then flags+=(--prerelease); fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file notes.txt \
-            --title "ucm Viewer $version" "${flags[@]}" ucm-viewer.apk ucm-viewer.json SHA256SUMS.txt
+            --title "ucm Viewer $version" "${flags[@]}" "${packages[@]}" SHA256SUMS.txt
