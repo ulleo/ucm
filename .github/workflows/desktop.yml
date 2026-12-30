@@ -47,7 +47,10 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name != 'push' || github.ref_type != 'tag' }}
       matrix:
-        os: [windows-latest, macos-latest]
+        os:
+          - windows-latest
+          # ARM64 托管机容量不足时，可临时用 Intel 跑原生验收。仍只排一个 macOS 作业。
+          - ${{ vars.UCM_MACOS_INTEL == 'true' && 'macos-26-intel' || 'macos-latest' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
