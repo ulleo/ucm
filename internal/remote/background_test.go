@@ -84,4 +84,31 @@ func TestBackgroundSettingRejectsFailedInstallOrSave(t *testing.T) {
 	if _, err := s.SetBackground(true, true); err == nil || s.State().LoginStart || !slices.Equal(calls, []bool{true, false}) {
 		t.Fatal("偏好保存失败应回滚启动项", err, calls)
 	}
+	if _, err := s.SetColorTrayIcon(true); err == nil || s.State().ColorTrayIcon {
+		t.Fatal("保存失败后切换了托盘图标")
+	}
+}
+
+func TestTrayIconPreferenceSurvivesRestart(t *testing.T) {
+	opt := options(t)
+	opt.SetLoginItem = func(bool, func(string) error) error { t.Fatal("图标设置不应修改登录项"); return nil }
+	s := remote.New(opt)
+	if s.State().ColorTrayIcon {
+		t.Fatal("默认应使用纯色图标")
+	}
+	if _, err := s.SetColorTrayIcon(true); err != nil {
+		t.Fatal(err)
+	}
+	if background, enabled, color := remote.TrayState(s); background || enabled || !color {
+		t.Fatal("修改图标不应开启常驻或远程阅读")
+	}
+	s.ServiceShutdown()
+	next := remote.New(opt)
+	defer next.ServiceShutdown()
+	if got, err := next.SetBackground(true, false); err != nil || !got.ColorTrayIcon {
+		t.Fatal("未沿用上次选择的彩色图标", err)
+	}
+	if got, err := next.SetColorTrayIcon(false); err != nil || got.ColorTrayIcon || !got.Background || got.Enabled {
+		t.Fatal("未能独立切回纯色图标", err)
+	}
 }

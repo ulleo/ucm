@@ -195,7 +195,7 @@ func checkViewerUpdateProxy(t *testing.T, scheme string) {
 		t.Fatal(err)
 	}
 	state = checked(t, restarted)
-	if state.APK.VersionCode != 2 || !state.Running || !strings.Contains(state.UpdateStatus, "ExHentai 网络设置") {
+	if state.APK.VersionCode != 2 || !state.Running || !strings.Contains(state.UpdateStatus, "网络与代理") {
 		t.Fatal("清空代理后应保留更新和阅读服务并提示重新配置", state.UpdateStatus)
 	}
 }
@@ -235,7 +235,7 @@ func TestViewerUpdateProxyRejectsInvalidAddressAndNeverRetriesDirectly(t *testin
 	if _, err := s.SetViewerProxy(true); err != nil {
 		t.Fatal(err)
 	}
-	check("ExHentai 网络设置", 0, 0)
+	check("网络与代理", 0, 0)
 	paths := library.Paths{Database: filepath.Join(t.TempDir(), "work.db")}
 	if _, err := opt.Books.Configure(library.Setup{Mode: "create", Paths: paths, Proxy: &fail.URL}); err != nil {
 		t.Fatal(err)
@@ -249,7 +249,7 @@ func TestViewerUpdateProxyRejectsInvalidAddressAndNeverRetriesDirectly(t *testin
 	if err := os.WriteFile(profile, bad, 0600); err != nil {
 		t.Fatal(err)
 	}
-	check("ExHentai 网络设置", 0, 1)
+	check("网络与代理", 0, 1)
 	if _, err := s.SetViewerProxy(false); err != nil {
 		t.Fatal(err)
 	}

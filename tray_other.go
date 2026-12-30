@@ -2,4 +2,4 @@
 
 package main
 
-func showInDock() {}
+func setDockVisible(bool) {}

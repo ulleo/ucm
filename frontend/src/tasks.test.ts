@@ -1071,14 +1071,12 @@ it('保存当前工作库设置后保留未提交的备注和正在查看的详�
   await click(app, '编辑')
   await app.get('textarea[aria-label="备注"]').setValue('未保存的草稿')
   await click(app, '设置')
-  const translations = app.findAll('dialog details').find(d => d.get('summary').text() === '标签翻译')!
-  await translations.get('summary').trigger('click')
-  await translations.get('input[aria-label="标签翻译"]').setValue('/sample/tags.json')
+  await app.get('dialog[open] input[aria-label="转换图片为 WebP"]').setValue(false)
   await app.get('[role="dialog"] form').trigger('submit')
   await flushPromises()
   expect(app.find('[role="dialog"]').exists()).toBe(false)
   expect(api.configure).toHaveBeenCalledWith(expect.objectContaining({
-    mode: 'save', paths: expect.objectContaining({ translations: '/sample/tags.json' }),
+    mode: 'save', paths: expect.objectContaining({ database: '/sample/work.db', disable_webp: true }),
   }))
   expect(app.get<HTMLTextAreaElement>('textarea[aria-label="备注"]').element.value).toBe('未保存的草稿')
   app.unmount()

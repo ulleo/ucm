@@ -2,17 +2,29 @@ package remote
 
 import "errors"
 
-// TrayState reads only the two switches. Rendering the menu must not probe
+// TrayState reads only local preferences. Rendering the menu must not probe
 // network shares, enumerate adapters or refresh the service's listeners.
-func TrayState(s *Service) (background, enabled bool) {
+func TrayState(s *Service) (background, enabled, colorIcon bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.closed && s.cfg.Background, !s.closed && s.cfg.Enabled
+	return !s.closed && s.cfg.Background, !s.closed && s.cfg.Enabled, s.cfg.ColorTrayIcon
 }
 
 func Background(s *Service) bool {
-	background, _ := TrayState(s)
+	background, _, _ := TrayState(s)
 	return background
+}
+
+func (s *Service) SetColorTrayIcon(color bool) (State, error) {
+	defer s.controlsChanged()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.cfg
+	next.ColorTrayIcon = color
+	if err := s.save(next); err != nil {
+		return State{}, err
+	}
+	return s.state(), nil
 }
 
 func (s *Service) controlsChanged() {

@@ -242,6 +242,26 @@ func (s *Service) protectSources(db *sql.DB, browsing bool, outputs ...string) (
 	}
 	var sources []string
 	if hasConfig { // Minimal read-only catalogs can lack the config table.
+		// An imported or newly selected workspace can name unscanned
+		// downloads even when the user overrides its paths on opening.
+		w, found, err := readWorkspaceSettings(db)
+		if err != nil {
+			return false, err
+		}
+		_, knownExport := s.sources[w.Export]
+		if found && ((w.Download != "" && !slices.Contains(s.downloads, w.Download)) || (w.Export != "" && !knownExport)) {
+			old := Paths{Download: w.Download, Export: w.Export}
+			s.activity.protect(old.Download, old.Export)
+			if len(outputs) > 0 {
+				aliases, err := old.protectedSources().check(outputs...)
+				s.activity.protect(aliases...)
+				if err != nil {
+					return false, err
+				}
+				s.remember(aliases...)
+			}
+			s.rememberConfig(old)
+		}
 		roots, err := readLocalSources(db)
 		if err != nil {
 			return false, err

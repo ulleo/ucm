@@ -37,6 +37,7 @@ type Options struct {
 
 type State struct {
 	Background     bool                    `json:"background"`
+	ColorTrayIcon  bool                    `json:"colorTrayIcon"`
 	LoginStart     bool                    `json:"loginStart"`
 	Enabled        bool                    `json:"enabled"`
 	Running        bool                    `json:"running"`
@@ -58,6 +59,7 @@ type State struct {
 
 type config struct {
 	Background, LoginStart bool
+	ColorTrayIcon          bool `json:"colorTrayIcon,omitempty"`
 	UseViewerProxy         bool `json:"useViewerProxy"`
 	ViewerTrials           bool `json:"viewerTrials"`
 	Enabled                bool
@@ -228,6 +230,7 @@ func (s *Service) Retry() (State, error) {
 func (s *Service) state() State {
 	out := State{Enabled: s.cfg.Enabled, HasPassword: len(s.cfg.Verifier) != 0, Status: "已关闭", ComputerName: s.options.ComputerName, Code: checksum(s.cfg.Root)}
 	out.Background, out.LoginStart = s.cfg.Background, s.cfg.LoginStart
+	out.ColorTrayIcon = s.cfg.ColorTrayIcon
 	out.UseViewerProxy, out.ViewerTrials = s.cfg.UseViewerProxy, s.cfg.ViewerTrials
 	out.Networks = s.refresh()
 	s.updates.state(&out)

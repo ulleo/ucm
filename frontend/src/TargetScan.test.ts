@@ -103,6 +103,25 @@ it.each(['关闭', '从 CBZ 恢复'])('仅在保存成功且书库变更后提�
   app.unmount()
 })
 
+it('首次打开空库且未设置目标时区分 UCM 备份和 CBZ 的恢复路径', async () => {
+  invoke.mockImplementation(async (method: string) => {
+    switch (method) {
+      case service + '.Settings': return { database: '/sample/workspace.db', kavita_library: '' }
+      case service + '.Resume': return { ...page, total: 0, items: [], stats: { ...page.stats, total: 0, packed: 0 } }
+      case service + '.TaskProgress': return { task_id: '' }
+      default: throw new Error(method)
+    }
+  })
+  const app = mount(App)
+  await flushPromises()
+  const list = app.get('[aria-label="漫画列表"]')
+  expect(list.text()).toContain('设置 → 备份与恢复')
+  expect(list.text()).toContain('先在「设置」中选择目标书库')
+  expect(list.text()).toContain('更多工具 → 从 CBZ 恢复')
+  expect(invoke).not.toHaveBeenCalledWith(service + '.StartTargetScan')
+  app.unmount()
+})
+
 it('只有书库时手动发现 CBZ，浏览不受影响，按扫描结果刷新列表并区分发现与完整校验', async () => {
   invoke.mockImplementation(async (method: string, id?: string) => {
     switch (method) {
@@ -120,6 +139,7 @@ it('只有书库时手动发现 CBZ，浏览不受影响，按扫描结果刷新
   await flushPromises()
   expect(app.text()).toContain('工作库中还没有漫画')
   expect(app.text()).toContain('在「更多工具」中选择「从 CBZ 恢复」')
+  expect(app.get('[aria-label="漫画列表"]').text()).not.toContain('备份与恢复')
   expect(invoke).not.toHaveBeenCalledWith(service + '.StartTargetScan')
   const restore = await restoreFromCBZ(app)
   const bar = expectTargetScan(app)

@@ -127,8 +127,10 @@ func (v *Viewer) ResumeForLogin() {
 	opened := s.path != "" || s.stopping
 	s.mu.RUnlock()
 	if !opened {
-		page, err := s.resume()
-		s.resumedForViewer = err == nil && page != nil
+		page, err := s.resume(false)
+		if err == nil && page != nil {
+			ReopeningWindow(s)
+		}
 	}
 }
 

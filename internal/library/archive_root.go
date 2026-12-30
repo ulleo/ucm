@@ -134,11 +134,8 @@ func (s *Service) saveLibrarySwitch(p Paths) (*Page, error) {
 		return nil, err
 	}
 	s.rememberConfig(p)
-	if err := s.saveProfile(s.settingsFile, p); err != nil {
+	if err := s.commitWorkspace(tx, p); err != nil {
 		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, errors.Join(err, s.saveProfile(s.settingsFile, s.current))
 	}
 	s.current = p
 	page.Writable, page.LibraryChanged = true, changed
@@ -146,32 +143,25 @@ func (s *Service) saveLibrarySwitch(p Paths) (*Page, error) {
 }
 
 // Opening or importing another working copy still verifies packed books.
-func verifyLibrarySwitch(p Paths) error {
-	db, err := openWritable(p.Database)
+func verifyLibrarySwitch(tx *sql.Tx, p Paths) error {
+	lib, err := cbz.NewLibrary(tx, p.Kavita, p.Download, p.Export)
 	if err != nil {
 		return err
 	}
-	defer db.Close()
-	return inTransaction(db, func(tx *sql.Tx) error {
-		lib, err := cbz.NewLibrary(tx, p.Kavita, p.Download, p.Export)
+	gids, err := packedOutside(tx, lib.Root())
+	if err != nil {
+		return err
+	}
+	for _, gid := range gids {
+		book, err := cbz.Load(tx, gid)
 		if err != nil {
 			return err
 		}
-		gids, err := packedOutside(tx, lib.Root())
-		if err != nil {
+		// The query above selects only books registered to a different root.
+		review := reviewArchive(tx, lib, book, "", switchLibrary)
+		if err := review.apply(tx, gid); err != nil {
 			return err
 		}
-		for _, gid := range gids {
-			book, err := cbz.Load(tx, gid)
-			if err != nil {
-				return err
-			}
-			// The query above selects only books registered to a different root.
-			review := reviewArchive(tx, lib, book, "", switchLibrary)
-			if err := review.apply(tx, gid); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }

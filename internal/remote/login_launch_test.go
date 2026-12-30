@@ -61,7 +61,7 @@ func TestLoginLaunchDefersLibraryUntilCompatibleSession(t *testing.T) {
 	opt.Books = books
 	restarted := remote.New(opt)
 	defer restarted.ServiceShutdown()
-	if background, enabled := remote.TrayState(restarted); !background || !enabled {
+	if background, enabled, _ := remote.TrayState(restarted); !background || !enabled {
 		t.Fatal("登录启动未恢复常驻与远程阅读开关")
 	}
 	state = checked(t, restarted)
@@ -104,6 +104,13 @@ func TestLoginLaunchDefersLibraryUntilCompatibleSession(t *testing.T) {
 	}
 	if got := session(); got["epoch"] != epoch {
 		t.Fatal("打开桌面主窗打断了远程阅读", got)
+	}
+	library.ReopeningWindow(books)
+	if page, err := books.Resume(); err != nil || page == nil || !page.Writable {
+		t.Fatal("重建主窗未恢复可写工作库", err)
+	}
+	if got := session(); got["epoch"] != epoch {
+		t.Fatal("重建桌面主窗打断了远程阅读", got)
 	}
 	request := fmt.Sprintf(`{"epoch":%q,"session":%q,"packageVersion":%q,"page":2,"operation":"display"}`,
 		epoch, book["session"], book["packageVersion"])

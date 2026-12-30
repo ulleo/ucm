@@ -68,7 +68,7 @@ func checkLaunches(t *testing.T, home string) {
 	if runtime.GOOS == "darwin" {
 		home = filepath.Join(home, "Library", "Application Support")
 	}
-	log, err := os.Open(filepath.Join(home, "EHV Organizer", "logs", "activity.jsonl"))
+	log, err := os.Open(filepath.Join(home, "ucm", "logs", "activity.jsonl"))
 	check(t, err)
 	defer log.Close()
 	starts, resumes := map[string]bool{}, map[string]bool{}

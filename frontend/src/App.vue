@@ -27,6 +27,10 @@ const webp = ref<InstanceType<typeof WebPDialog>>()
 const inventory = ref('')
 const paths = shallowRef<Paths>()
 const target = computed(() => paths.value?.kavita_library)
+const workspaceName = computed(() => {
+  const name = page.value?.name ?? ''
+  return /^workspace(?:-\d{8}-\d{6}(?:-\d+)?)?\.db$/i.test(name) && page.value?.writable ? '我的漫画' : name
+})
 const pathError = ref(false)
 const libraryChanged = ref(false)
 const checkSourceWebP = ref(true)
@@ -77,6 +81,7 @@ const taskDialog = ref<HTMLDialogElement>()
 const page = ref<Page>()
 const busy = ref(false)
 const error = ref('')
+const resumeError = ref('')
 
 // Closing the task notice shouldn't require another scan of a large source.
 watch(progress, task => {
@@ -167,6 +172,7 @@ function opened(result: Page) {
   readPaths()
   settings.value = false
   libraryChanged.value = false
+  resumeError.value = ''
   error.value = ''
 }
 
@@ -218,7 +224,9 @@ async function load(restore = false) {
     const result = await (restore ? resume() : openLibrary())
     if (result) opened(result)
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : '无法读取整理库，请重新选择。'
+    const message = cause instanceof Error ? cause.message : '无法读取整理库，请重新选择。'
+    if (restore) resumeError.value = message
+    else error.value = message
   } finally {
     busy.value = false
   }
@@ -233,7 +241,7 @@ async function load(restore = false) {
         <span class="shrink-0 text-lg font-semibold tracking-tight" :class="{ 'max-[1030px]:hidden': page }">ucm</span>
         <div v-if="page" class="min-w-0 min-[1031px]:ml-1 min-[1031px]:border-l min-[1031px]:border-slate-200 min-[1031px]:pl-4">
           <div class="flex items-center gap-1.5 whitespace-nowrap text-xs text-slate-600">
-            <span class="truncate text-sm font-semibold text-slate-800" :title="page.name">{{ page.name }}</span>
+            <span class="truncate text-sm font-semibold text-slate-800" :title="workspaceName">{{ workspaceName }}</span>
             <span class="size-1.5 shrink-0 rounded-full" :class="!page.writable ? 'bg-slate-400' : running ? 'bg-amber-500' : 'bg-emerald-600'"></span>
             <span class="shrink-0">{{ !page.writable ? '只读模式' : running ? '工作库 · 暂停写入' : '工作库 · 可写' }}</span>
           </div>
@@ -276,9 +284,14 @@ async function load(restore = false) {
     <TaskBar :can-review="!!ready" :has-target="!!target" :has-inventory="!!inventory" @webp="convertWebP"
              @review="openReview" @connected="browser?.refresh()" @detail="browser?.showDetail($event)" />
     <p v-if="error" role="alert" class="max-h-20 overflow-auto bg-rose-50 px-6 py-2 text-center text-sm wrap-anywhere text-rose-800">{{ error }}</p>
+    <div v-else-if="resumeError && !busy" role="alert" class="flex shrink-0 items-center justify-center gap-3 bg-rose-50 px-6 py-2 text-sm text-rose-800">
+      <span class="max-h-20 overflow-auto wrap-anywhere">{{ resumeError }}</span>
+      <button class="secondary shrink-0" :disabled="running" @click="load(true)">重试打开</button>
+    </div>
     <LibraryBrowser v-if="page" ref="browser" :key="generation" :initial="page" :no-target="!target"
                     :disable-webp="paths?.disable_webp" :can-add-source="!!paths" @sources="sources = true" />
 
+    <p v-else-if="busy" role="status" class="m-auto text-sm text-slate-600">正在打开漫画…</p>
     <section v-else class="m-auto flex min-h-0 flex-col items-center overflow-auto px-6 py-6 text-center">
       <svg aria-hidden="true" width="208" height="128" viewBox="0 0 208 128">
         <circle cx="104" cy="63" r="62" fill="#ddf2ee" />
@@ -301,7 +314,7 @@ async function load(restore = false) {
       <div class="mt-7 flex gap-3">
         <button class="secondary px-5! py-2.5!" :disabled="busy || running" @click="load()">
           <UiIcon name="folder" />
-          {{ busy ? '正在打开…' : '只读打开…' }}
+          只读打开…
         </button>
         <button class="primary px-5! py-2.5!" :disabled="busy || running" @click="settings = true">打开、新建或导入工作库</button>
       </div>
