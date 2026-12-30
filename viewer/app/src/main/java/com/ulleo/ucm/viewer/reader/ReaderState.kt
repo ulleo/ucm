@@ -50,7 +50,8 @@ internal class ReaderState(
     private var message: Job? = null
     private var retryAction: (suspend () -> Unit)? = null
     private var lastDrawn: Scene? = null
-    private var failed: Position? = null
+    private data class Failure(val issue: ViewerFailure, val target: Position?, val retrying: Boolean = false)
+    private var failure by mutableStateOf<Failure?>(null)
     private class Replacement(val issue: ViewerFailure, val resume: ReadingStart)
     private var replacement: Replacement? = null
     private var forward = 1
@@ -63,7 +64,8 @@ internal class ReaderState(
         private set
     var tools by mutableStateOf(false)
     var loading by mutableStateOf(false)
-    var problem by mutableStateOf<ViewerFailure?>(null)
+    val problem get() = failure?.takeUnless { it.retrying }?.issue
+    val onErrorPage get() = failure != null
     var notice by mutableStateOf("")
     var volume by mutableStateOf(prefs.getBoolean("volume", false))
     var zoom by mutableFloatStateOf(1f)
@@ -148,7 +150,16 @@ internal class ReaderState(
     private var pendingPosition: ReadingProgress? = null
 
     val members get() = reader.order
-    val index get() = members.indexOfFirst { it.bookId == (placeholder ?: scene?.pos)?.book?.member?.bookId }
+    // Keep the last verified scene for retrying a scroll or release. Its
+    // pixels and position are never the contents of the failed page.
+    val page: Position? get() {
+        val error = failure ?: return placeholder ?: layoutScene?.pos
+        return when (error.issue.code) {
+            "bad_page", "busy", "retry", "offline", "invalid" -> error.target
+            else -> null
+        }
+    }
+    val index get() = members.indexOfFirst { it.bookId == page?.book?.member?.bookId }
 
     private fun key(member: Member) = with(remote.library) {
         val book = "${remote.computerId}/$workspaceId/$targetId/${member.registration}"
@@ -159,7 +170,7 @@ internal class ReaderState(
         it.name == prefs.getString(key(member), null)
     } ?: ReadingMode.Auto
 
-    private fun viewport(pos: Position): Viewport {
+    fun viewport(pos: Position): Viewport {
         val mode = mode(pos.book.member)
         val strip = mode == ReadingMode.Strip || mode == ReadingMode.Auto && pos.book.data.strip
         val layout = when {
@@ -227,7 +238,8 @@ internal class ReaderState(
         work?.cancel()
         if (action != null && cancelPrefetch) ahead?.cancel()
         loading = false
-        problem = null
+        failure = if (placeholder == null) failure?.copy(retrying = true) else null
+        window.beginRequest()
         retryAction = action
         work = scope.launch(start = start) {
             // A cancelled loading indicator must not keep work active and
@@ -241,13 +253,14 @@ internal class ReaderState(
                 action?.invoke()
                 fitScene()
                 ensureActive()
+                failure = null
                 retryAction = null
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
                 ensureActive()
                 val issue = error as? ViewerFailure ?: ViewerFailure("invalid", "无法读取页面，请重试")
-                reject(issue, window.requested ?: scene?.pos)
+                reject(issue, window.requested)
             } finally {
                 timer.cancel()
                 if (isActive) {
@@ -272,12 +285,13 @@ internal class ReaderState(
             scene?.tiles?.forEach { add(it.slice.pos.book) }
             scene?.blocked?.let { add(it.book) }
             preview?.tiles?.forEach { add(it.slice.pos.book) }
-            if (problem != null) failed?.let { add(it.book) }
+            failure?.target?.let { add(it.book) }
         })
     }
 
     private suspend fun display(next: Scene) {
         currentCoroutineContext().ensureActive()
+        failure = null
         placeholder = null
         placeholderOffset = 0f
         stripTravel = null
@@ -315,7 +329,7 @@ internal class ReaderState(
     // Called after the window's content has actually been drawn. A preview,
     // failed navigation or an animation frame never advances reading history.
     fun shown(drawn: Scene) {
-        if (drawn !== scene || !foreground || drawn === lastDrawn || problem != null || placeholder != null) return
+        if (drawn !== scene || !foreground || drawn === lastDrawn || onErrorPage || placeholder != null) return
         // An intermediate seam can already be off screen when its load
         // finishes. Only record the settled set of visible tiles.
         if (drawn.strip && abs(pendingScroll) >= 1f) return
@@ -404,7 +418,8 @@ internal class ReaderState(
         // A single timer owns the hold, independent of Android key repeats.
         if (repeat != 0 || heldKey == key) return
         releaseKey()
-        if (!foreground || problem != null || scene == null) return
+        if (!foreground) return
+        if (onErrorPage || scene == null) return step(direction, vertical)
         heldKey = key
         fun advance() {
             if (tv) return step(direction, vertical)
@@ -438,31 +453,32 @@ internal class ReaderState(
 
     fun layout(mode: ReadingMode? = null) {
         stopFling()
-        val current = scene ?: return
-        val page = placeholder ?: current.pos
+        val page = page ?: return
+        pendingScroll = 0f
         tools = false
         if (mode != null) prefs.edit { putString(key(page.book.member), mode.name) }
         else wide = !wide
-        submit { display(window.load(reader.jump(page, page.page))) }
+        submit { display(window.load(window.resolve(page))) }
     }
 
     fun chapter(member: Member) {
         stopFling()
+        pendingScroll = 0f
         tools = false
         submit { display(window.load(reader.chapter(member))) }
     }
 
     fun jump(page: Int) {
         stopFling()
-        val current = scene ?: return
+        val from = this.page ?: return
         tools = false
-        val from = placeholder ?: current.pos
         if (page == from.page || page !in 1..from.book.data.total) return
         forward = page.compareTo(from.page)
         seek(from.copy(page = page))
     }
 
     fun tapPage(direction: Int) {
+        if (onErrorPage) return step(direction)
         if (turning) {
             queuedTurns += direction
             return
@@ -493,7 +509,7 @@ internal class ReaderState(
     }
 
     private suspend fun loadTarget(target: Position, previous: Scene? = null, fromBottom: Boolean = false) {
-        val page = reader.jump(target, target.page)
+        val page = window.resolve(target)
         val view = viewport(page)
         // The finger can keep moving while a part is in flight.
         fun top(): Int {
@@ -510,7 +526,7 @@ internal class ReaderState(
     }
 
     private suspend fun next(from: Position, direction: Int): Scene? {
-        val to = reader.turn(from, direction) ?: return null
+        val to = window.turn(from, direction) ?: return null
         if (tv && viewport(from).layout == Layout.Strip && viewport(to).layout != Layout.Strip) wide = false
         val view = viewport(to)
         return window.load(to, if (direction < 0) view.bottom(to) else 0)
@@ -526,27 +542,39 @@ internal class ReaderState(
 
     // An outward stroke on the first or last placeholder must not cancel
     // its only load. Adjacent chapters still need the normal eligibility check.
-    private fun waitingAtEdge(direction: Int): Boolean {
-        val page = placeholder ?: return false
-        if (page.page + direction in 1..page.book.data.total) return false
+    private fun Position.atEdge(direction: Int): Boolean {
+        if (page + direction in 1..book.data.total) return false
         val current = index
         return members.indices.none { (it - current) * direction > 0 && members[it].readable }
     }
+
+    val canSkip get() = problem?.code == "bad_page" && page?.atEdge(forward) == false
 
     private var chapterTurn: Job? = null
 
     fun step(direction: Int, vertical: Boolean = false) {
         stopFling()
+        if (!foreground) return
+        if (onErrorPage || scene == null) {
+            val from = page ?: return
+            val target = from.page + direction
+            if (target in 1..from.book.data.total) {
+                forward = direction
+                return seek(from.copy(page = target), fromBottom = direction < 0)
+            }
+            if (from.atEdge(direction)) return edge(direction)
+            return turnPast(from, direction)
+        }
         val current = scene ?: return
-        if (problem != null || !foreground) return
         if (tv && work === chapterTurn && work?.isActive == true && direction == forward) return
         forward = direction
         if (current.strip && (tv || placeholder != null)) return scrollByKey(direction)
-        if (waitingAtEdge(direction)) return edge(direction)
-        val verticalTarget = if (vertical && placeholder == null && !current.strip)
+        val waiting = placeholder
+        if (waiting?.atEdge(direction) == true) return edge(direction)
+        val verticalTarget = if (vertical && waiting == null && !current.strip)
             current.view.verticalStep(current.pos, current.offset, direction) else null
         if (tv && verticalTarget == null) {
-            val from = placeholder ?: current.pos
+            val from = waiting ?: current.pos
             val page = from.page + direction
             if (page in 1..from.book.data.total) {
                 return seek(from.copy(page = page), fromBottom = direction < 0)
@@ -569,7 +597,6 @@ internal class ReaderState(
                     display(window.load(current.pos, verticalTarget, previous = current))
                 }
                 else -> {
-                    val waiting = placeholder
                     if (tv) chapterTurn = currentCoroutineContext().job
                     val target = next(waiting ?: current.pos, direction)
                     if (target != null) display(target)
@@ -586,7 +613,7 @@ internal class ReaderState(
     // even if the rejected package belongs to a chapter farther down.
     private fun reopenLocation(): ReadingStart? {
         val current = scene
-        val target = failed ?: return current?.location()
+        val target = failure?.target ?: return current?.location()
         if (current?.tiles?.any { it.slice.pos.book == target.book } == true) return current.location()
         if (current == null && start.member.bookId == target.book.member.bookId && start.page == target.page) return start
         return ReadingStart(start.seriesId, target.book.member, target.page)
@@ -594,7 +621,7 @@ internal class ReaderState(
 
     private fun reject(error: ViewerFailure, target: Position?) {
         // A failed coast step needs its retry action just like a finger drag.
-        problem = error
+        failure = Failure(error, target)
         stopFling()
         releaseKey()
         clearTurns()
@@ -603,17 +630,16 @@ internal class ReaderState(
         stripTravel = null
         ahead?.cancel()
         reader.clearPrepared()
-        failed = target
-        if (tv || error.code == "updated") tools = false
+        tap?.cancel()
+        tools = false
         if (error.code != "updated") return
         if (replacement == null) replacement = Replacement(error, reopenLocation() ?: start)
-        tap?.cancel()
         pendingScroll = 0f
         flush()
         layoutScene = null
         scene = null
         lastDrawn = null
-        failed = null
+        failure = Failure(error, null)
         retryAction = null
         // Drop prepared bytes and sessions immediately, before any network
         // close can suspend. Do not retain a previous scene in a retry lambda.
@@ -637,14 +663,21 @@ internal class ReaderState(
 
     fun skip() {
         if (problem?.code != "bad_page") return
-        val from = failed ?: return
+        val from = page ?: return
+        if (scene == null && !canSkip) return edge(forward)
+        if (from.page + forward in 1..from.book.data.total) return step(forward)
+        turnPast(from, forward)
+    }
+
+    private fun turnPast(from: Position, direction: Int) {
+        forward = direction
         pendingScroll = 0f
         submit {
-            val after = next(from, forward)
+            val after = next(from, direction)
             if (after != null) display(after)
             else {
-                edge(forward)
-                if (scene == null) display(next(from, -forward) ?: throw ViewerFailure("bad_page", "没有其他可读页"))
+                edge(direction)
+                if (scene == null) display(next(from, -direction) ?: window.load(window.resolve(from)))
             }
         }
     }
@@ -700,7 +733,7 @@ internal class ReaderState(
         if (drag == 0f) return
         val direction = if (drag < 0) 1 else -1
         if (dragging == direction) return
-        if (waitingAtEdge(direction) && dragging == 0) {
+        if (placeholder?.atEdge(direction) == true && dragging == 0) {
             drag = 0f
             return
         }
@@ -1039,14 +1072,16 @@ internal class ReaderState(
         foreground = false
         reader.clearPrepared()
         work?.cancel()
-        if (problem == null) problem = replacement?.issue
+        if (problem == null) {
+            failure = replacement?.let { Failure(it.issue, null) } ?: failure?.copy(retrying = false)
+        }
         ahead?.cancel()
         clearTurns()
         resetDrag()
         placeholder = null
         stripTravel = null
         loading = false
-        pendingScroll = 0f
+        if (problem == null) pendingScroll = 0f
         gesture++
     }
 

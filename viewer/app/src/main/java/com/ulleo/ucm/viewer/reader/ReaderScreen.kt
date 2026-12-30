@@ -91,6 +91,7 @@ internal fun ReaderScreen(
     val scene = state.layoutScene
     val issue = state.problem
     val waiting = state.placeholder
+    val pos = state.page
 
     val leave = { state.flush(); onBack() }
     BackHandler {
@@ -134,14 +135,16 @@ internal fun ReaderScreen(
     val background = if (LocalPhoneNight.current) MaterialTheme.colorScheme.background else Color(0xFF05080A)
     Box(Modifier.fillMaxSize().background(background).onSizeChanged(state::resize)
         .onPreviewKeyEvent { state.handleKey(it, tv) }) {
-        val gestures = if (tv || issue != null) Modifier
+        val gestures = if (tv || pos == null) Modifier
             else Modifier.readerGestures(state, ScrollableDefaults.flingBehavior())
         Box(Modifier.fillMaxSize().clipToBounds().focusRequester(focus)
             .focusable(enabled = !tv || !state.tools && issue == null)
             .then(gestures)) {
-            if (scene != null) {
+            if (state.onErrorPage || scene == null && waiting != null) {
+                PageMessage(state, pos, tv, leave)
+            } else if (scene != null) {
                 val preview = state.preview
-                val active = state.foreground && issue == null
+                val active = state.foreground
                 if (active && preview == null) PagePlaceholder(scene, state, loadingInGap && waiting == null)
                 if (waiting != null) {
                     Box(Modifier.fillMaxSize().graphicsLayer { translationX = state.translation }
@@ -202,17 +205,16 @@ internal fun ReaderScreen(
                 }
             }
         }
-        if (scene != null && !state.tools && issue == null) {
+        if (pos != null && !state.tools) {
             Row(Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(if (tv) 22.dp else 12.dp)
                 .background(panel.copy(alpha = .78f), rounded).padding(9.dp, 3.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                val pos = waiting ?: scene.pos
-                if (!tv && state.loading && !loadingInGap) LoadingRing(Modifier.padding(end = 6.dp).size(14.dp))
+                if (!tv && state.loading && !loadingInGap && !state.onErrorPage) LoadingRing(Modifier.padding(end = 6.dp).size(14.dp))
                 Text("${pos.page} / ${pos.book.data.total}", color = Color.White,
                     fontSize = if (tv) 15.sp else 12.sp, lineHeight = if (tv) 20.sp else 16.sp,
                     fontWeight = FontWeight.Medium)
             }
-            if (waiting == null && scene.boundary != null && !tv) {
+            if (!state.onErrorPage && waiting == null && scene?.boundary != null && !tv) {
                 Action("进入下一章  ›", Modifier.align(Alignment.BottomCenter).padding(18.dp)) {
                     state.chapter(scene.boundary.book.member)
                 }
@@ -223,31 +225,40 @@ internal fun ReaderScreen(
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (state.loading && issue == null && !tv && scene == null) {
+        if (state.loading && !state.onErrorPage && !tv && scene == null && waiting == null) {
             LoadingRing(Modifier.align(Alignment.Center).size(24.dp))
         }
-        if (state.loading && issue == null && tv && !loadingInGap && !state.tools) {
+        if (state.loading && !state.onErrorPage && tv && !loadingInGap && !state.tools) {
             Row(Modifier.align(Alignment.Center).background(panel, rounded).padding(18.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(18.dp), color = mint, strokeWidth = 2.dp)
                 Text("  正在读取…", color = Color.White)
             }
         }
-        if (state.tools && scene != null && issue == null) {
-            if (tv) TelevisionTools(state, scene, leave)
-            else PhoneTools(state, waiting ?: scene.pos, state.loading && !loadingInGap, leave)
+        if (state.tools && pos != null) {
+            if (tv) TelevisionTools(state, pos, leave)
+            else PhoneTools(state, pos, state.loading && !loadingInGap, leave)
         }
-        if (issue != null) {
-            Column(Modifier.align(Alignment.Center).padding(22.dp).widthIn(max = 460.dp)
-                .background(panel, rounded).then(if (tv) Modifier else Modifier.verticalScroll(rememberScrollState()))
-                .padding(20.dp), verticalArrangement = Arrangement.spacedBy(if (tv) 16.dp else 12.dp)) {
-                Text(issue.message, color = Color.White, fontSize = if (tv) 17.sp else 15.sp,
-                    lineHeight = if (tv) 25.sp else 22.sp)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val size = if (tv) Modifier else Modifier.heightIn(min = 48.dp)
-                    Action(if (issue.code == "updated") "重新打开" else "重试", size, focus = true, action = state::retry)
-                    if (issue.code == "bad_page") Action("跳过此页", size, action = state::skip)
-                    Action("返回详情", size, action = leave)
+    }
+}
+
+@Composable
+private fun PageMessage(state: ReaderState, pos: Position?, tv: Boolean, leave: () -> Unit) {
+    val issue = state.problem
+    Box(Modifier.fillMaxSize().background(waitingPage).safeDrawingPadding(), contentAlignment = Alignment.Center) {
+        Column(Modifier.widthIn(max = 480.dp).padding(horizontal = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (pos != null) Text("第 ${pos.page} 页", color = muted, style = MaterialTheme.typography.titleMedium)
+            if (issue == null) {
+                if (state.loading) LoadingRing(Modifier.size(20.dp))
+            } else {
+                Text(issue.message, color = Color.White, textAlign = TextAlign.Center,
+                    fontSize = if (tv) 17.sp else 15.sp, lineHeight = if (tv) 25.sp else 22.sp)
+                if (!state.tools) FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
+                    Action(if (issue.code == "updated") "重新打开" else "重试", Modifier.heightIn(min = 48.dp),
+                        focus = tv, action = state::retry)
+                    if (pos == null) Action("返回详情", Modifier.heightIn(min = 48.dp), action = leave)
+                    else if (!tv && state.canSkip) Action("跳过此页", Modifier.heightIn(min = 48.dp), action = state::skip)
                 }
             }
         }
@@ -316,7 +327,7 @@ private fun ReaderState.handleKey(event: KeyEvent, tv: Boolean): Boolean {
         readingKey(if (code == AndroidKey.KEYCODE_VOLUME_UP) -1 else 1, down, event.nativeKeyEvent.repeatCount)
         return true
     }
-    if (problem != null || scene == null) return false
+    if (page == null) return false
     if (code == AndroidKey.KEYCODE_MENU) {
         if (down && event.nativeKeyEvent.repeatCount == 0) {
             if (tv) releaseKey()
@@ -329,6 +340,7 @@ private fun ReaderState.handleKey(event: KeyEvent, tv: Boolean): Boolean {
         AndroidKey.KEYCODE_DPAD_UP, AndroidKey.KEYCODE_DPAD_LEFT -> -1
         AndroidKey.KEYCODE_DPAD_DOWN, AndroidKey.KEYCODE_DPAD_RIGHT -> 1
         AndroidKey.KEYCODE_DPAD_CENTER, AndroidKey.KEYCODE_ENTER, AndroidKey.KEYCODE_NUMPAD_ENTER -> {
+            if (problem != null) return false
             if (down && event.nativeKeyEvent.repeatCount == 0) {
                 if (tv) releaseKey()
                 tools = true
@@ -347,6 +359,7 @@ private fun Modifier.readerGestures(state: ReaderState, fling: FlingBehavior) = 
     awaitEachGesture {
         val down = awaitFirstDown()
         val braking = state.beginGesture()
+        val message = state.onErrorPage || state.scene == null
         val tracker = if (state.scene?.strip == true) VelocityTracker().apply { addPointerInputChange(down) } else null
         var amount = Offset.Zero
         var moving = false
@@ -370,6 +383,7 @@ private fun Modifier.readerGestures(state: ReaderState, fling: FlingBehavior) = 
             if (moving && (event.changes.any { it.pressed } || finger != null && travel != Offset.Zero)) {
                 if (state.tools) state.tools = false
                 when {
+                    message || state.onErrorPage -> Unit
                     state.scene?.strip == true -> state.scroll(-travel.y)
                     pinch -> state.zoom(event.calculateZoom(), travel, event.calculateCentroid())
                     state.zoom > 1f -> state.panZoomed(travel, abs(amount.x) > abs(amount.y))
@@ -379,7 +393,19 @@ private fun Modifier.readerGestures(state: ReaderState, fling: FlingBehavior) = 
             }
         } while (event.changes.any { it.pressed })
         val elapsed = event.changes.first().uptimeMillis - down.uptimeMillis
-        if (moving) {
+        if (message != (state.onErrorPage || state.scene == null)) return@awaitEachGesture
+        if (message) {
+            val pos = state.page ?: return@awaitEachGesture
+            val strip = state.viewport(pos).layout == Layout.Strip
+            val x = down.position.x / size.width
+            if (moving && !pinch) {
+                val distance = if (strip) amount.y / size.height else amount.x / size.width
+                if (abs(distance) > (if (elapsed < 225) .09f else .26f)) state.step(-distance.compareTo(0f))
+            } else if (!moving && elapsed < viewConfiguration.longPressTimeoutMillis) {
+                if (strip || x in 0.30f..0.70f || state.tools) state.tools = !state.tools
+                else state.step(if (x < .30f) -1 else 1)
+            }
+        } else if (moving) {
             // The same touch can cross from a strip into an ordinary chapter.
             if (state.scene?.strip != true) {
                 state.settle(elapsed < 225 && abs(state.stroke) > size.width * .09f)
@@ -522,8 +548,8 @@ private fun PageSlider(pos: Position, onJump: (Int) -> Unit) {
 }
 
 @Composable
-private fun TelevisionTools(state: ReaderState, scene: Scene, onBack: () -> Unit) {
-    val pos = state.placeholder ?: scene.pos
+private fun TelevisionTools(state: ReaderState, pos: Position, onBack: () -> Unit) {
+    val layout = state.viewport(pos).layout
     val member = pos.book.member
     val total = pos.book.data.total
     val modes = remember { FocusRequester() }
@@ -554,8 +580,8 @@ private fun TelevisionTools(state: ReaderState, scene: Scene, onBack: () -> Unit
             }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (scene.strip) Action("继续阅读") { state.tools = false }
-                else Action(if (scene.view.layout == Layout.Width) "整页" else "适宽") { state.layout() }
+                if (layout == Layout.Strip) Action("继续阅读") { state.tools = false }
+                else Action(if (layout == Layout.Width) "整页" else "适宽") { state.layout() }
                 state.members.getOrNull(state.index - 1)?.let { previous ->
                     Action("上一章") { state.chapter(previous) }
                 }

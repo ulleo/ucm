@@ -159,6 +159,29 @@ class ReaderTest {
         assertNull(Viewport(600, 400, Layout.Whole).verticalStep(page, 0, 1))
     }
 
+    @Test fun tallPageCanOpenResolveAndShowItsLastPart() = runBlocking {
+        val size = PageSize(1, 65536 * 4096 + 1, 65537)
+        val desktop = Desktop().apply { partial = true; customSize = size }
+        val reader = Reader(desktop, ReadingStart("seasons", first))
+        val firstPage = reader.start()
+        assertEquals(size, firstPage.size)
+        val page = reader.jump(firstPage, 3)
+        assertEquals(size, page.size)
+        val view = Viewport(1080, 1920, Layout.Strip)
+        val last = view.slices(page, -view.bottom(page)).single()
+        assertEquals(65536, last.part)
+        assertEquals(view.height, last.bottom)
+        assertTrue(last.top < 0)
+        assertEquals("img-3", reader.page(page, last.part).imageId)
+        val whole = Viewport(1080, 30, Layout.Whole).slices(page, 0)
+        assertEquals((0 until 30).toList(), whole.map { it.top })
+        assertEquals(30, whole.last().bottom)
+        desktop.customSize = PageSize(10, 1, 2)
+        assertEquals("invalid", runCatching { reader.jump(firstPage, 4) }.code())
+        desktop.customSize = PageSize(0, 0, 1)
+        assertEquals(1, reader.jump(firstPage, 4).size.parts)
+    }
+
     @Test fun visibleSlicesFollowServerBoundariesWithoutGaps() = runBlocking {
         val reader = Reader(Desktop().apply { tall = true }, ReadingStart("seasons", combined))
         val page = reader.start()
@@ -224,6 +247,10 @@ class ReaderTest {
     private inner class Desktop : ViewerRemote {
         var problem: String? = null
         var tall = false
+        var customSize: PageSize? = null
+        private fun size() = JSONObject(kotlinx.serialization.json.Json.encodeToString(
+            customSize ?: if (tall) PageSize(600, 6003, 3) else PageSize(600, 800, 1)
+        ))
         var partial = false
         val targets = mutableListOf<Int>()
         val checks = mutableListOf<Pair<Int, Boolean>>()
@@ -258,7 +285,7 @@ class ReaderTest {
                         .put("members", JSONArray(kotlinx.serialization.json.Json.encodeToString(series)))
                         .put("pages", JSONArray(List(pages) {
                             if (partial && it >= pages / 2 && it + 1 != (if (target == -1) pages else target)) JSONObject.NULL
-                            else JSONObject().put("width", 600).put("height", if (tall) 6003 else 800).put("parts", if (tall) 3 else 1)
+                            else size()
                         })).toString()
                 }
                 "close" -> {
@@ -268,7 +295,7 @@ class ReaderTest {
                 "check" -> {
                     if (partial) {
                         checks.add(request.getInt("page") to request.optBoolean("prefetch"))
-                        request.put("size", JSONObject().put("width", 600).put("height", 800).put("parts", 1))
+                        request.put("size", size())
                     }
                     problem?.takeUnless { it == "bad_page" }?.let { throw ViewerFailure(it, it) }
                     request.toString()

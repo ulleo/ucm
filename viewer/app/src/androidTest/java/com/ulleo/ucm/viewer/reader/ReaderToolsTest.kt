@@ -210,6 +210,49 @@ class ReaderToolsTest {
         }
     }
 
+    @Test fun failedPageReplacesThePictureAndStillAcceptsPageTurns() {
+        val broken = object : ViewerRemote by desktop {
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                if (JSONObject(body).getInt("page") == 2) throw ViewerFailure("bad_page", "合成坏页")
+                return desktop.fetch(path, body)
+            }
+        }
+        for (tv in listOf(false, true)) {
+            val history = CopyOnWriteArrayList<Int>()
+            inReader(broken, tv, onProgress = { history += it.page }) { activity ->
+                val view = activity.window.decorView
+                fun next() {
+                    if (tv) return activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+                    val down = SystemClock.uptimeMillis()
+                    for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                        val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                            view.width * .88f, view.height / 2f, 0)
+                        test.sendPointerSync(event)
+                        event.recycle()
+                    }
+                }
+                next()
+                await("合成坏页")
+                await("2 / 3")
+                await("重试", focused = tv)
+                ui.waitForIdle(150, 2000)
+                val pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+                val result = CompletableFuture<Int>()
+                val x = view.width / 12
+                val y = view.height / 2
+                PixelCopy.request(activity.window, Rect(x, y, x + 1, y + 1), pixel, { result.complete(it) }, view.handler)
+                assertEquals(PixelCopy.SUCCESS, result.get(3, TimeUnit.SECONDS))
+                assertEquals(Color.DKGRAY, pixel.getPixel(0, 0))
+                assertEquals(listOf(1), history)
+                next()
+                await("3 / 3")
+                ui.waitForIdle(200, 2000)
+                assertNull(find("合成坏页"))
+                assertEquals(listOf(1, 3), history)
+            }
+        }
+    }
+
     @Test fun televisionPageFailureDismissesPreviewAndReturnsOnFirstBack() {
         val ready = CompletableDeferred<Unit>()
         var left = false

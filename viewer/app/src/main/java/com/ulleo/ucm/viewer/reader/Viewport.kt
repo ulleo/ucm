@@ -12,17 +12,21 @@ internal data class Slice(
 )
 
 internal data class Viewport(val width: Int, val height: Int, val layout: Layout) {
+    // Leave room to add scroll offsets and neighbouring pages in screen coordinates.
+    private val maxHeight get() = if (layout == Layout.Whole) height else Int.MAX_VALUE / 2
+
     fun imageHeight(pos: Position): Int {
         val size = pos.size
         if (size.width <= 0 || size.height <= 0) return height
         val full = (width.toDouble() * size.height / size.width).roundToInt().coerceAtLeast(1)
-        return if (layout == Layout.Whole) minOf(height, full) else full
+        return minOf(maxHeight, full)
     }
 
     fun imageWidth(pos: Position): Int {
         val size = pos.size
-        return if (layout == Layout.Whole && size.height > 0) {
-            (imageHeight(pos).toDouble() * size.width / size.height).roundToInt().coerceIn(1, width)
+        val full = imageHeight(pos)
+        return if (size.height > 0 && (layout == Layout.Whole || full == maxHeight)) {
+            (full.toDouble() * size.width / size.height).roundToInt().coerceIn(1, width)
         } else width
     }
 
@@ -31,19 +35,33 @@ internal data class Viewport(val width: Int, val height: Int, val layout: Layout
         val size = pos.size
         val full = imageHeight(pos)
         val w = imageWidth(pos)
+        val scale = if (layout == Layout.Whole || full == maxHeight) full.toDouble() / size.height.coerceAtLeast(1)
+            else w.toDouble() / size.width.coerceAtLeast(1)
         fun edge(i: Int): Int {
             if (i == size.parts) return y + full
             val row = i.toLong() * size.height / size.parts
-            val scale = if (layout == Layout.Whole) full.toDouble() / size.height.coerceAtLeast(1)
-                else w.toDouble() / size.width.coerceAtLeast(1)
             return y + (row * scale).roundToInt()
         }
+        // Jump over offscreen parts and runs that round to zero pixels in whole-page mode.
+        fun firstEndingAfter(start: Int, line: Int): Int {
+            if (start == size.parts || edge(start + 1) > line) return start
+            var low = start + 1
+            var high = size.parts
+            while (low < high) {
+                val mid = low + (high - low) / 2
+                if (edge(mid + 1) <= line) low = mid + 1 else high = mid
+            }
+            return low
+        }
         return buildList {
-            for (part in 0 until size.parts) {
+            var part = firstEndingAfter(0, 0)
+            while (part < size.parts) {
                 val top = edge(part)
                 if (top >= height) break
                 val bottom = edge(part + 1)
-                if (bottom > 0 && bottom > top) add(Slice(pos, part, top, bottom, w))
+                if (bottom > top) add(Slice(pos, part, top, bottom, w))
+                if (bottom >= height) break
+                part = firstEndingAfter(part + 1, bottom)
             }
         }
     }
