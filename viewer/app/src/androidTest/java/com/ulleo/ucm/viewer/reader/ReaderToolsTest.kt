@@ -26,6 +26,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -78,7 +79,7 @@ class ReaderToolsTest {
         assertTrue(name, control.performAction(AccessibilityNodeInfo.ACTION_CLICK))
     }
 
-    private fun inReader(verify: (MainActivity) -> Unit) {
+    private fun inReader(remote: ViewerRemote = desktop, verify: (MainActivity) -> Unit) {
         val intent = Intent(test.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val activity = test.startActivitySync(intent) as MainActivity
         val prefs = test.context.getSharedPreferences("reader-tools-test", 0)
@@ -92,7 +93,7 @@ class ReaderToolsTest {
                     CompositionLocalProvider(LocalContext provides context) {
                         // The host connection form can still be dismissing its IME on API 26.
                         Box(Modifier.consumeWindowInsets(WindowInsets.ime)) {
-                            ViewerTheme(false) { ReaderScreen(desktop, false, ReadingStart("", member), {}, {}) }
+                            ViewerTheme(false) { ReaderScreen(remote, false, ReadingStart("", member), {}, {}) }
                         }
                     }
                 }
@@ -161,6 +162,34 @@ class ReaderToolsTest {
         key(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_DOWN)
         await("1 / 3")
         key(KeyEvent.KEYCODE_VOLUME_UP, KeyEvent.ACTION_UP)
+    }
+
+    @Test fun aSlowVolumeTurnKeepsTheRingBesideTheToolbarPageNumber() {
+        val ready = CompletableDeferred<Unit>()
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                if (JSONObject(body).getInt("page") == 2) ready.await()
+                return desktop.fetch(path, body)
+            }
+        }
+        inReader(remote) { activity ->
+            fun key(code: Int) {
+                for (action in listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP)) {
+                    test.runOnMainSync { assertTrue(activity.window.superDispatchKeyEvent(KeyEvent(action, code))) }
+                }
+            }
+            key(KeyEvent.KEYCODE_MENU)
+            click("阅读设置")
+            click("音量键翻页")
+            key(KeyEvent.KEYCODE_VOLUME_DOWN)
+            val ring = Rect().also { await("正在读取").getBoundsInScreen(it) }
+            val page = Rect().also { await("1 / 3").getBoundsInScreen(it) }
+            assertTrue(ring.right <= page.left && ring.centerY() in page.top..page.bottom)
+            ready.complete(Unit)
+            await("2 / 3")
+            assertNull(find("正在读取"))
+            assertNotNull(find("音量键翻页"))
+        }
     }
 
     @Test fun volumeSwitchControlsBothKeysWithSettingsOpenOrClosed() = inReader { activity ->

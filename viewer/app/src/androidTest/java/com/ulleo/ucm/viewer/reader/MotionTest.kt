@@ -15,6 +15,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.ulleo.ucm.viewer.*
 import com.ulleo.ucm.viewer.shelf.*
 import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
@@ -46,13 +47,18 @@ class MotionTest {
         }.toByteArray()
     }
 
-    private fun runScene(strip: Boolean = false, shelf: Boolean = false, body: () -> Unit) {
+    private fun runScene(
+        strip: Boolean = false, shelf: Boolean = false, offset: Float = 0f,
+        previousChapter: Boolean = false, secondPage: CompletableDeferred<Unit>? = null, body: () -> Unit,
+    ) {
         assumeTrue(args.getString("motion") == "true")
         val width = if (shelf) 320 else 1080
         val height = if (shelf) 480 else if (strip) 4320 else 1800
         val data = image(width, height)
         val prefs = test.targetContext.getSharedPreferences("motion", 0)
         prefs.edit().clear().apply()
+        val members = if (previousChapter) listOf(member.copy(bookId = "first", pathId = "first"), member)
+            else listOf(member)
         val remote = object : ViewerRemote {
             override val computerId = "motion"
             override val library = ViewerLibrary("work", "target", "epoch", false)
@@ -60,8 +66,11 @@ class MotionTest {
             val cards = List(120) { Card("book:$it", "山海之间 · $it", listOf(member.copy(bookId = "$it")), cover = "c$it") }
             val groups = List(60) { Group("g$it", "分组 $it", "folder") }
             override suspend fun post(path: String, body: String): String = when (path) {
-                "open" -> Json.encodeToString(Session("s", "v", 1, listOf(member), 12, strip,
-                    List(12) { PageSize(width, height, 1) }))
+                "open" -> {
+                    val book = JSONObject(body).getString("bookId")
+                    Json.encodeToString(Session(book, "v", 1, members, 12, strip && book == member.bookId,
+                        List(12) { PageSize(width, height, 1) }))
+                }
                 "check" -> { delay(lag); body }
                 "catalog" -> """{"library":${Json.encodeToString(library)},"version":"v","snapshotId":"s",
                     "unchanged":false,"cursor":"","scan":0,"removed":[],"groups":${Json.encodeToString(groups)},
@@ -81,6 +90,7 @@ class MotionTest {
                 }
                 delay(lag)
                 if (miss && request.optBoolean("prefetch")) throw ViewerFailure("busy", "后台预取繁忙")
+                if (request.getInt("page") == 2) secondPage?.await()
                 return ViewerBytes(data, "v", request.getString("page"), request.getString("operation"), "image/png")
             }
         }
@@ -95,7 +105,7 @@ class MotionTest {
                     CompositionLocalProvider(LocalContext provides sandbox) {
                         ViewerTheme(false) {
                             if (shelf) ShelfScreen(remote, false, {}, null)
-                            else ReaderScreen(remote, false, ReadingStart("", member), {}, {})
+                            else ReaderScreen(remote, false, ReadingStart("", member, imageId = "1", offset = offset), {}, {})
                         }
                     }
                 }
@@ -109,21 +119,24 @@ class MotionTest {
         }
     }
 
+    private fun find(text: String, node: AccessibilityNodeInfo? = test.uiAutomation.rootInActiveWindow): AccessibilityNodeInfo? {
+        if (node == null || !node.refresh()) return null
+        if (node.text?.toString() == text || node.contentDescription?.toString() == text) return node
+        return (0 until node.childCount).firstNotNullOfOrNull { find(text, node.getChild(it)) }
+    }
+
     private fun await(text: String): AccessibilityNodeInfo {
-        fun find(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-            if (node == null || !node.refresh()) return null
-            if (node.text?.toString() == text || node.contentDescription?.toString() == text) return node
-            return (0 until node.childCount).firstNotNullOfOrNull { find(node.getChild(it)) }
-        }
         val end = now() + 4000
         while (now() < end) {
-            find(test.uiAutomation.rootInActiveWindow)?.let { return it }
+            find(text)?.let { return it }
             SystemClock.sleep(40)
         }
         error("未显示 $text")
     }
 
-    private fun gesture(dx: Float, dy: Float, steps: Int): LongRange {
+    private fun gesture(
+        dx: Float, dy: Float, steps: Int, holdMs: Long = 0, whileHeld: ((Long) -> Unit)? = null,
+    ): LongRange {
         val start = now()
         var first = 0L
         var up = 0L
@@ -143,15 +156,25 @@ class MotionTest {
             SystemClock.sleep((start + i * 16 - now()).coerceAtLeast(0))
             send(MotionEvent.ACTION_MOVE, i)
         }
-        send(MotionEvent.ACTION_UP, steps)
+        try {
+            if (holdMs > 0) SystemClock.sleep(holdMs)
+            whileHeld?.invoke(first)
+        } finally {
+            send(MotionEvent.ACTION_UP, steps)
+        }
         return first..up
     }
 
-    private data class Sample(val firstMs: Long, val darkSamples: Int)
+    private data class Sample(
+        val firstMs: Long, val darkSamples: Int, val tintedSamples: Int, val adjacentSamples: Int,
+    )
 
     // PixelCopy samples the last queued window buffer. Its callback time is
     // an upper bound on app feedback, not a physical display timestamp.
-    private fun sample(label: String, dx: Float, dy: Float, count: Int = 1): Sample {
+    private fun sample(
+        label: String, dx: Float, dy: Float, count: Int = 1, steps: Int = if (count == 1) 36 else 6,
+        holdMs: Long = 0, brakeAfterRelease: Boolean = false,
+    ): Sample {
         val thread = HandlerThread("pixel-sampler").apply { start() }
         val handler = Handler(thread.looper)
         val frames = mutableListOf<Long>()
@@ -160,8 +183,9 @@ class MotionTest {
         }
         val pixels = mutableListOf<Pair<Long, Int>>()
         val line = IntArray(96)
-        val edgeColors = mutableListOf<Int>()
-        val probeEdge = label == "forward" || label == "backward"
+        val edgeColors = mutableListOf<Pair<Long, Int>>()
+        val probeEdge = label.startsWith("forward") || label.startsWith("backward")
+        val positions = mutableListOf<Pair<Long, Int>>()
         var reveal = 0L
         var preview = 0L
         val y = view.height / 2
@@ -172,8 +196,15 @@ class MotionTest {
                 PixelCopy.request(activity.window, rect, pixel, {
                     if (it == PixelCopy.SUCCESS) {
                         pixel.getPixels(line, 0, line.size, 0, 0, line.size, 1)
-                        pixels.add(now() to line.contentHashCode())
-                        if (probeEdge || count > 1) edgeColors.add(line[if (dx < 0) 90 else 5])
+                        val time = now()
+                        pixels.add(time to line.contentHashCode())
+                        if (probeEdge || count > 1) {
+                            // Also catch a narrow flash before the gap reaches the inner probe.
+                            val outer = if (dx < 0) line.last() else line.first()
+                            val inner = line[if (dx < 0) 90 else 5]
+                            edgeColors.add(time to if (Color.blue(outer) < Color.blue(inner)) outer else inner)
+                        }
+                        if (brakeAfterRelease || holdMs > 0) positions.add(now() to Color.green(line[24]))
                         if (reveal == 0L && Color.blue(line.last()) >= 90 && Color.red(line.last()) < 200) {
                             reveal = now()
                         }
@@ -189,12 +220,19 @@ class MotionTest {
         handler.post(probe)
         SystemClock.sleep(90)
         val strokes = mutableListOf<LongRange>()
+        var brake = 0L
         try {
             repeat(count) {
                 if (it > 0) SystemClock.sleep(75)
-                strokes += gesture(dx, dy, if (count == 1) 36 else 6)
+                strokes += gesture(dx, dy, steps, holdMs)
+            }
+            if (brakeAfterRelease) {
+                SystemClock.sleep(160)
+                brake = now()
+                gesture(0f, 0f, 1, holdMs = 220)
             }
             SystemClock.sleep(when {
+                holdMs > 0 -> 240
                 probeEdge -> lag + 260
                 count == 1 -> 40
                 else -> 1200
@@ -222,14 +260,42 @@ class MotionTest {
             val after = pixels.filter { it.first > drag.last }.zipWithNext().count { (a, b) -> a.second != b.second }
             report("rapid strokeChanges=$changesDuring afterUpChanges=$after")
         }
-        // The synthetic page has a constant blue channel (145) and no black.
-        val blue = edgeColors.map(Color::blue)
+        if (brakeAfterRelease || holdMs > 0) {
+            // Green rises by 210 over four viewport widths. Ignore late buffers
+            // from the last move and stop sampling before the braking finger lifts.
+            fun track(from: Long, to: Long) = positions.filter { it.first in from..to }.map { it.second }
+                .also { assertTrue("Too few strip samples: $it", it.size >= 3) }
+            val stop = if (brake > 0) brake else drag.last
+            val held = track(stop + 50, stop + 210)
+            val drift = held.max() - held.min()
+            if (brake > 0) {
+                val coast = track(drag.last + 40, brake)
+                val delta = coast.last() - coast.first()
+                report("fling dy=$dy coastGreen=$delta approxPx=${delta * 4 * view.width / 210} brakeDriftGreen=$drift")
+                assertTrue("No continued strip motion after release: $coast", if (dy < 0) delta >= 3 else delta <= -3)
+            } else report("rest driftGreen=$drift")
+            assertTrue("Strip kept moving after stop: $held", drift <= 1)
+        }
+        // The synthetic page has constant blue (145). Distinguish the old
+        // blue fill, the neutral slow-load placeholder and any other tint.
+        val blue = edgeColors.map { Color.blue(it.second) }
         val dark = blue.count { it < 24 }
+        val tinted = blue.count { it in 24..141 }
+        // Red runs left to right. A stationary page followed by an instant
+        // swap would also have zero tinted samples, but never show the opposite edge.
+        val adjacent = edgeColors.count { (time, color) ->
+            strokes.any { time in it.first until it.last } && Color.blue(color) in 142..148 &&
+                (if (dx < 0) Color.red(color) < 200 else Color.red(color) > 74)
+        }
         if (blue.isNotEmpty()) {
             val transition = blue.filter { it in 90..139 }.distinct()
-            report("$label edgeSamples=${blue.size} black=$dark transition=$transition")
+            val waiting = blue.count { it in 78..82 }
+            val neutral = blue.count { it in 66..70 }
+            report("$label edgeSamples=${blue.size} black=$dark waiting=$waiting neutral=$neutral " +
+                "masked=${tinted - waiting - neutral} " +
+                "adjacent=$adjacent transition=$transition")
         }
-        return Sample(feedback, dark)
+        return Sample(feedback, dark, tinted, adjacent)
     }
 
     @Test fun strip() = runScene(strip = true) {
@@ -237,6 +303,33 @@ class MotionTest {
         SystemClock.sleep(500)
         sample("seam", 0f, -.55f)
         if (lag >= 140) assertTrue("visible strip waited for network ($first ms)", first in 0 until lag)
+    }
+
+    @Test fun fling() = runScene(strip = true, offset = .8f) {
+        // On the reference phone the drag ends ~200px before page 2.
+        // Inertia crosses the seam. A braking tap must not open the tools.
+        sample("rest", 0f, -.1f, steps = 20, holdMs = 200)
+        for (direction in listOf(-.2f, .2f)) {
+            sample("fling", 0f, direction, steps = 6, brakeAfterRelease = true)
+            await(if (direction < 0) "2 / 12" else "1 / 12")
+            assertNull("Braking opened the tools", find("阅读设置"))
+        }
+        gesture(0f, 0f, 1)
+        await("阅读设置")
+    }
+
+    @Test fun turnAfterScrollingBackIntoOrdinaryPages() = runScene(strip = true, previousChapter = true) {
+        val start = now()
+        fun touch(action: Int, x: Float, y: Float) {
+            val e = MotionEvent.obtain(start, now(), action, x * view.width, y * view.height, 0)
+            try { test.runOnMainSync { activity.dispatchTouchEvent(e) } } finally { e.recycle() }
+        }
+        touch(MotionEvent.ACTION_DOWN, .25f, .4f)
+        touch(MotionEvent.ACTION_MOVE, .25f, .52f)
+        await("12 / 12")
+        touch(MotionEvent.ACTION_MOVE, .75f, .52f)
+        touch(MotionEvent.ACTION_UP, .75f, .52f)
+        await("11 / 12")
     }
 
     @Test fun page() = runScene {
@@ -252,13 +345,55 @@ class MotionTest {
         await("3 / 12")
     }
 
+    @Test fun loadingInPageGap() {
+        for (strip in listOf(false, true)) {
+            val secondPage = CompletableDeferred<Unit>()
+            runScene(strip = strip, offset = if (strip) .4f else 0f, secondPage = secondPage) {
+                gesture(if (strip) 0f else -.5f, if (strip) -.5f else 0f, steps = 1) { moved ->
+                    SystemClock.sleep(300)
+                    assertNull(find("正在读取"))
+                    val ring = await("正在读取")
+                    val elapsed = now() - moved
+                    assertTrue("Loading appeared at $elapsed ms", elapsed >= 500)
+                    assertEquals("正在读取", ring.contentDescription?.toString())
+                    assertNull("Old loading panel", find("  正在读取…"))
+                    val bounds = Rect().also(ring::getBoundsInScreen)
+                    val dp = view.resources.displayMetrics.density
+                    // The strip starts 40% into a page four screen widths tall.
+                    val gap = if (strip) 1.5f * view.height - .6f * 4 * view.width else .5f * view.width
+                    val x = if (strip) view.width / 2f else view.width - gap / 2
+                    val y = if (strip) view.height - gap / 2 else view.height / 2f
+                    report("loading strip=$strip afterMs=$elapsed gap=$gap ring=$bounds")
+                    assertEquals(20f, bounds.width() / dp, 2f)
+                    assertEquals(20f, bounds.height() / dp, 2f)
+                    assertEquals(x, bounds.exactCenterX(), 2 * dp)
+                    assertEquals(y, bounds.exactCenterY(), 2 * dp)
+                    secondPage.complete(Unit)
+                    val end = now() + 4000
+                    while (now() < end && find("正在读取") != null) SystemClock.sleep(40)
+                    assertNull("Still loading after page arrived", find("正在读取"))
+                }
+                if (!strip) await("2 / 12")
+            }
+        }
+    }
+
     @Test fun neighbors() = runScene {
-        val forward = sample("forward", -.62f, 0f)
-        await("2 / 12")
-        SystemClock.sleep(350 + lag)
-        val backward = sample("backward", .62f, 0f)
-        await("1 / 12")
-        assertEquals("Black gap while dragging", 0, forward.darkSamples + backward.darkSamples)
+        val turns = mutableListOf<Sample>()
+        fun turn(label: String, dx: Float, steps: Int) {
+            if (turns.isNotEmpty()) SystemClock.sleep(350 + lag)
+            turns += sample(label, dx, 0f, steps = steps)
+            await(if (dx < 0) "2 / 12" else "1 / 12")
+        }
+        turn("forward", -.62f, 36)
+        turn("backward", .62f, 36)
+        turn("forwardShort", -.2f, 6)
+        turn("backwardShort", .2f, 6)
+        assertEquals("Black gap while dragging", 0, turns.sumOf { it.darkSamples })
+        if (!miss) {
+            assertEquals("Tint on a prepared page", 0, turns.sumOf { it.tintedSamples })
+            assertTrue("No adjacent pixels during a turn: $turns", turns.all { it.adjacentSamples > 0 })
+        }
     }
 
     @Test fun rapid() = runScene {

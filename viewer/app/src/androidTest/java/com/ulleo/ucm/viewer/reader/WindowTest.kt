@@ -5,6 +5,9 @@ import android.graphics.Bitmap
 import android.os.SystemClock
 import android.view.MotionEvent
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.IntSize
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ulleo.ucm.viewer.*
@@ -206,6 +209,79 @@ class WindowTest {
         }
     }
 
+    @Test fun unreadableChaptersDoNotExtendFlingBounds() = runBlocking {
+        val desktop = StripDesktop(listOf(500, 500, 500)) { it == 1 }
+        for (end in listOf(false, true)) {
+            val start = ReadingStart("", desktop.members[1], 1, "image-1", if (end) .2f else 0f)
+            val state = ReaderState(this, desktop, prefs, start, false) {}
+            try {
+                withTimeout(3000) {
+                    state.resume()
+                    state.resize(IntSize(100, 400))
+                    while (state.scene == null) delay(5)
+                    val moved = CompletableDeferred<Float>()
+                    state.fling(if (end) 1000f else -1000f, object : FlingBehavior {
+                        override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+                            moved.complete(scrollBy(initialVelocity * .04f))
+                            return 0f
+                        }
+                    })
+                    assertEquals(0f, moved.await(), 0f)
+                }
+            } finally {
+                state.close()
+            }
+        }
+    }
+
+    @Test fun brakingDropsOnlyTheInertialRequestAtASlowSeam() = runBlocking {
+        val desktop = StripDesktop(listOf(500, 500))
+        val waiting = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                val data = desktop.fetch(path, body)
+                if (data.imageId == "image-0") {
+                    waiting.complete(Unit)
+                    release.await()
+                }
+                return data
+            }
+        }
+        val start = ReadingStart("", desktop.members.last(), 1, "image-1", .1f)
+        val worker = CoroutineScope(coroutineContext + Job())
+        val state = ReaderState(worker, remote, prefs, start, false) {}
+        try {
+            withTimeout(4000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                state.beginGesture()
+                state.scroll(-20f)
+                while (state.scene!!.offset != 30) yield()
+                val held = state.scene!!
+                state.fling(-1000f, object : FlingBehavior {
+                    override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+                        scrollBy(-60f)
+                        return 0f
+                    }
+                })
+                waiting.await()
+                val braking = state.beginGesture()
+                release.complete(Unit)
+                worker.coroutineContext.job.children.toList().joinAll()
+                assertSame(held, state.scene)
+                assertEquals(0f, state.stripPreview, 0f)
+                assertTrue(braking)
+                assertNull(state.problem)
+            }
+        } finally {
+            release.complete(Unit)
+            state.close()
+            worker.cancel()
+        }
+    }
+
     @Test fun aNarrowPageMustIntersectTheViewportBeforePlaybackOrProgress() = runBlocking {
         val marks = mutableListOf<ReadingProgress>()
         val start = entry.copy(member = chapters.last())
@@ -223,10 +299,18 @@ class WindowTest {
                 state.shown(frame)
                 assertTrue(marks.isEmpty())
                 assertFalse(state.tileVisible(frame, slice))
+                assertTrue(state.tileVisible(frame, slice, reveal = 0f))
                 state.swipe(100f)
+                assertTrue(state.tileVisible(frame, slice))
                 state.shown(frame)
                 assertEquals(listOf(frame.progress), marks)
-                assertTrue(state.tileVisible(frame, slice))
+
+                // Zoom to 1200px, with the right edge exactly at the viewport.
+                state.zoom = 3f
+                state.pan = Offset(-100f, 0f)
+                val transform = state.pageTransform(frame, reveal = 0f)
+                val right = 500f + transform.shift + slice.width * transform.scale / 2
+                assertEquals(1000f, right, .01f)
             }
         } finally {
             state.close()
@@ -991,12 +1075,14 @@ class WindowTest {
         }
     }
 
-    private class StripDesktop(private val heights: List<Int>, private val pages: Int = 1) : ViewerRemote {
+    private class StripDesktop(
+        private val heights: List<Int>, private val pages: Int = 1, readable: (Int) -> Boolean = { true },
+    ) : ViewerRemote {
         var failure: String? = null
         var replaced = -1
         var replaceImage = false
         private fun version(index: Int) = if (index == replaced) "new" else "v"
-        val members = heights.indices.map { Member("chapter-$it", "id-$it", readable = true) }
+        val members = heights.indices.map { Member("chapter-$it", "id-$it", readable = readable(it)) }
         val sessions = mutableMapOf<String, Int>()
         val prefetched = CompletableDeferred<Unit>()
         private var sequence = 0
