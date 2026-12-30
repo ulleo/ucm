@@ -142,6 +142,68 @@ func TestSeriesSpecialNumberAndMembership(t *testing.T) {
 	}
 }
 
+const twoOrdinaryChapters = `
+ UPDATE manga_series SET chapter='1';
+ INSERT INTO manga(gid,title,source_path,target_folder,status,created_at,updated_at)
+ VALUES('ehv:2','春','','作者','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+ INSERT INTO manga_series VALUES('ehv:2',42,'2',8);`
+
+func TestSeriesUpdateChapterAndSpecial(t *testing.T) {
+	s, _ := editSample(t, twoOrdinaryChapters)
+	update := func(chapter *string, special *bool) {
+		t.Helper()
+		if err := s.ReorderSeries(42, []library.SeriesEdit{{GID: "ehv:1", Chapter: chapter, IsSpecial: special}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	update(new("1"), new(false))
+	checkSeriesPack(t, s, "packed")
+	update(nil, new(true))
+	checkSeriesPack(t, s, "organized")
+	series, err := s.Series(42)
+	if err != nil || len(series.Members) != 2 || series.Members[0].GID != "ehv:2" ||
+		!series.Members[1].IsSpecial || series.Members[1].SP != "SP01" || series.Members[1].SortOrder != 7 {
+		t.Fatalf("同号改为特典后应排在正篇之后并保留原排序值：%+v %v", series, err)
+	}
+	tree, err := s.Tree()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if book := tree[1].Children[0].Children[1]; !book.IsSpecial || book.Name != "SP01 原题" {
+		t.Fatalf("目录树未切换为特典：%+v", book)
+	}
+	update(new("4"), nil)
+	d, err := s.Detail("ehv:1")
+	if err != nil || !d.IsSpecial || d.Series[0].Label != "SP04" {
+		t.Fatalf("单独改编号应保留特典：%+v %v", d, err)
+	}
+	update(new("2-3"), new(false))
+	normal, err := s.Detail("ehv:1")
+	if err != nil || normal.IsSpecial || normal.Series[0].Label != "2-3" || normal.UpdatedAt == d.UpdatedAt {
+		t.Fatalf("取消特典时应同时保存新章节：%+v %v", normal, err)
+	}
+}
+
+func TestSeriesSpecialEditRequiresCurrentMembership(t *testing.T) {
+	s, _ := editSample(t, moreMembers+`
+ INSERT INTO series VALUES(43,'春夏',NULL,'社团','2026-01-01');
+ INSERT INTO manga_series VALUES('ehv:2',43,'1',1);`)
+	err := s.ReorderSeries(42, []library.SeriesEdit{
+		{GID: "ehv:1", Chapter: new("4"), IsSpecial: new(true)},
+		{GID: "ehv:2", IsSpecial: new(true)},
+	})
+	if err == nil {
+		t.Fatal("不应通过已退出的系列修改作品特典状态")
+	}
+	checkSeriesPack(t, s, "packed")
+	for gid, chapter := range map[string]string{"ehv:1": "2-3", "ehv:2": "1"} {
+		d, err := s.Detail(gid)
+		if err != nil || d.IsSpecial || d.Series[0].Chapter != chapter {
+			t.Fatalf("失败应回滚编号和特典状态：%+v %v", d, err)
+		}
+	}
+}
+
 func TestSeriesRejectStandaloneSpecial(t *testing.T) {
 	s, _ := editSample(t, moreMembers)
 	if _, err := s.SaveManga("ehv:2", library.MangaEdit{IsSpecial: new(true)}); err == nil {

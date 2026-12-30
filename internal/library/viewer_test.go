@@ -178,6 +178,38 @@ func TestViewerReadOnlyCatalogUsesCompleteSeries(t *testing.T) {
 	}
 }
 
+func TestViewerSpecialEditRefreshesCatalogAndDetail(t *testing.T) {
+	s, _ := editSample(t, twoOrdinaryChapters+"UPDATE manga SET status='organized';")
+	v := viewerAt(t, s, t.TempDir())
+	index := ask(t, v, "catalog", body{}, "")
+	card := index.Cards[0]
+	req := body{"epoch": index.Library.Epoch, "cardId": card.CardID, "operation": "metadata"}
+	detail := ask(t, v, "detail", req, "")
+	if card.Members[0].BookID != "ehv:1" || detail.Card.Members[0].Special {
+		t.Fatal("初始应为普通第 1 章", card, detail.Card)
+	}
+
+	var edits []library.SeriesEdit
+	if err := json.Unmarshal([]byte(`[{"gid":"ehv:1","is_special":true}]`), &edits); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReorderSeries(42, edits); err != nil {
+		t.Fatal(err)
+	}
+	req["version"] = detail.Version
+	next := ask(t, v, "catalog", body{"version": index.Version}, "")
+	full := ask(t, v, "detail", req, "")
+	if next.Unchanged || full.Unchanged || next.Version == index.Version || full.Version == detail.Version {
+		t.Fatal("只切换特典也应刷新书目和详情版本")
+	}
+	for _, c := range []viewerCard{next.Cards[0], full.Card} {
+		if c.Cover != "ehv:2" || len(c.Members) != 2 || c.Members[0].BookID != "ehv:2" ||
+			c.Members[1].BookID != "ehv:1" || !c.Members[1].Special || c.Members[1].Chapter != "1" {
+			t.Fatalf("特典应保留原始编号并排在普通章之后，封面跟随新首章：%+v", c)
+		}
+	}
+}
+
 func TestViewerRequestedMetadata(t *testing.T) {
 	s, _ := packSetup(t)
 	editPack(t, s, `

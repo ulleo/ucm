@@ -22,7 +22,7 @@ defineEmits<{ close: []; locate: []; searchTag: [tag: Tag] }>()
 const { writable, editor } = useLibraryViews()
 const session = editor(props.gid)
 const { item, form, load, error, editing, saving, canSave, save, discard, dirty, hasDraft, feedback, tagInputs } = session
-const { hasDraft: hasChapterDraft, saving: savingChapter } = session.chapters
+const { hasDraft: hasChapterDraft, saving: savingChapter, savingSpecial } = session.chapters
 const fields = {
   sub_title: '子标题', title: '原标题',
   title_japanese: '日文标题', category: '分类', language: '语言',
@@ -159,16 +159,20 @@ onMounted(load)
         </template>
         <dt>系列</dt>
         <dd>
+          <label v-if="editing && item.series.length" class="mb-2 flex items-center gap-2">
+            <input v-model="form.is_special" type="checkbox" aria-label="标记为特典" class="accent-teal-700"
+                   :disabled="saving || savingSpecial || !!error">
+            标记为特典（SP）
+          </label>
+          <p v-if="editing && item.series.length > 1" class="mb-2 text-xs text-slate-600">
+            特典标记适用于本作的所有系列，编号分别更新。
+          </p>
           <template v-for="series in item.series" :key="series.id">
             <SeriesMembership v-if="editing" :session="session" :gid="gid" :series="series" :special="form.is_special" />
             <div v-else>
               {{ series.name }} <span v-if="series.label ?? series.chapter" class="text-slate-600">{{ item.is_special ? '' : 'Ch.' }}{{ series.label ?? series.chapter }}</span>
             </div>
           </template>
-          <label v-if="editing && item.series.length" class="mt-2 flex items-center gap-2">
-            <input v-model="form.is_special" type="checkbox" aria-label="标记为特典" class="accent-teal-700">
-            标记为特典（SP）
-          </label>
           <span v-if="!item.series.length" class="text-slate-500">未加入系列</span>
         </dd>
         <template v-if="!editing">
@@ -217,7 +221,7 @@ onMounted(load)
         编辑
       </button>
       <template v-else>
-        <button class="shrink-0 text-slate-600 hover:bg-slate-50" :disabled="saving"
+        <button class="shrink-0 text-slate-600 hover:bg-slate-50" :disabled="saving || savingSpecial"
                 :title="hasDraft ? '仅放弃未保存的修改，已更新的章节和标签来源会保留' : undefined"
                 @click="discard">{{ hasDraft ? '放弃修改' : '返回浏览' }}</button>
         <button class="primary shrink-0" :disabled="!canSave || !dirty" @click="save()">{{ saving ? '保存中…' : '保存修改' }}</button>

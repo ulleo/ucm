@@ -391,8 +391,8 @@ test('章节草稿按作品和系列保留，保存备注不提交章节，输�
   vi.mocked(library.searchManga).mockResolvedValue(page)
   vi.mocked(library.getDetail).mockImplementation(async gid => structuredClone(gid === manga.gid ? spring : summer))
   vi.mocked(library.saveManga).mockImplementation(async (_, edit) => ({ ...spring, ...edit, tags: [] }))
-  vi.mocked(series.setChapter).mockReset().mockImplementation(async (_, __, chapter) => {
-    spring.series[0].chapter = chapter
+  vi.mocked(series.setChapter).mockReset().mockImplementation(async (_, __, { chapter }) => {
+    if (chapter !== undefined) spring.series[0].chapter = chapter
   })
   const view = mount(LibraryBrowser, { props: { initial: page } })
   await click(view, '春')
@@ -414,7 +414,7 @@ test('章节草稿按作品和系列保留，保存备注不提交章节，输�
   expect(series.setChapter).not.toHaveBeenCalled()
   await input(view, '四季章节').trigger('keydown', { key: 'Enter' })
   await flushPromises()
-  expect(series.setChapter).toHaveBeenCalledExactlyOnceWith(42, manga.gid, '2-3')
+  expect(series.setChapter).toHaveBeenCalledExactlyOnceWith(42, manga.gid, { chapter: '2-3' })
   expect(input(view, '合集章节').element.value).toBe('')
   spring.series[0].chapter = '4'
   await view.vm.refresh()
@@ -429,7 +429,7 @@ test.each(['1', '3'])('提交章节后重开详情，保存期间新输入的 %s
   let finish!: () => void
   const save = vi.mocked(series.setChapter).mockClear().mockImplementationOnce(async (_, __, submitted) => {
     await new Promise<void>(resolve => { finish = resolve })
-    current.series[0].chapter = submitted
+    if (submitted.chapter !== undefined) current.series[0].chapter = submitted.chapter
   })
   const view = mount(LibraryBrowser, { props: { initial } })
   await click(view, '春')
@@ -442,7 +442,7 @@ test.each(['1', '3'])('提交章节后重开详情，保存期间新输入的 %s
   await input(view, '四季章节').setValue(chapter)
   expect(view.text()).toContain('保存中')
   await input(view, '四季章节').trigger('keydown', { key: 'Enter' })
-  expect(save).toHaveBeenCalledExactlyOnceWith(42, manga.gid, '2')
+  expect(save).toHaveBeenCalledExactlyOnceWith(42, manga.gid, { chapter: '2' })
   await view.vm.refresh()
   finish()
   await flushPromises()
@@ -459,8 +459,8 @@ test.each(['回车', '点击'])('章节刷新时重开详情只暂停该系列�
   ] }
   const read = vi.mocked(library.getDetail).mockImplementation(async () => structuredClone(current))
   vi.mocked(library.searchManga).mockResolvedValue(initial)
-  const save = vi.mocked(series.setChapter).mockReset().mockImplementation(async (_, __, chapter) => {
-    current.series[0].chapter = chapter
+  const save = vi.mocked(series.setChapter).mockReset().mockImplementation(async (_, __, { chapter }) => {
+    if (chapter !== undefined) current.series[0].chapter = chapter
   })
   const view = mount(LibraryBrowser, { props: { initial } })
   await click(view, '春')
@@ -485,14 +485,14 @@ test.each(['回车', '点击'])('章节刷新时重开详情只暂停该系列�
     await flushPromises()
   }
   await submit()
-  expect(save).toHaveBeenCalledExactlyOnceWith(42, manga.gid, '2')
+  expect(save).toHaveBeenCalledExactlyOnceWith(42, manga.gid, { chapter: '2' })
   finish(structuredClone(current))
   await flushPromises()
   expect(view.text()).not.toContain('保存中')
   expect(field.element.value).toBe('3')
   expect(update.element.disabled).toBe(false)
   await submit()
-  expect(save.mock.calls).toEqual([[42, manga.gid, '2'], [42, manga.gid, '3']])
+  expect(save.mock.calls).toEqual([[42, manga.gid, { chapter: '2' }], [42, manga.gid, { chapter: '3' }]])
   expect(update.element.disabled).toBe(true)
   expect(input(view, '合集章节').element.value).toBe('6')
 })
@@ -523,8 +523,9 @@ test('改章时保留备注草稿，退出最后一个系列后清除特典并�
   let current = { ...manga, is_special: true, series: [{ id: 42, name: '四季', chapter: '2' }] }
   vi.mocked(library.searchManga).mockResolvedValue(initial)
   vi.mocked(library.getDetail).mockImplementation(async () => current)
-  vi.mocked(series.setChapter).mockImplementation(async (_, __, chapter) => {
-    current = { ...current, status: 'organized', series: [{ ...current.series[0], chapter }] }
+  vi.mocked(series.setChapter).mockImplementation(async (_, __, { chapter }) => {
+    const member = current.series[0]
+    current = { ...current, status: 'organized', series: [{ ...member, chapter: chapter ?? member.chapter }] }
   })
   vi.mocked(series.removeMember).mockImplementation(async () => {
     current = { ...current, series: [], is_special: false }
@@ -557,6 +558,121 @@ test('改章时保留备注草稿，退出最后一个系列后清除特典并�
   await view.vm.refresh()
   await click(view, '编辑')
   expect(input(view, '四季章节').element.value).toBe('1')
+})
+
+test('更新编号一起保存特典，失败保留草稿，成功刷新目录树且不提交其他资料和系列编号', async () => {
+  const current = { ...manga, series: [
+    { id: 42, name: '四季', chapter: '' }, { id: 43, name: '合集', chapter: '5' },
+  ] }
+  vi.mocked(library.getDetail).mockImplementation(async () => structuredClone(current))
+  const save = vi.mocked(library.saveManga).mockClear()
+  const update = vi.mocked(series.setChapter).mockReset()
+    .mockRejectedValueOnce(new Error('写入失败'))
+    .mockImplementationOnce(async (_, __, edit) => {
+      current.series[0].chapter = edit.chapter ?? current.series[0].chapter
+      current.is_special = edit.is_special ?? current.is_special
+      current.status = 'organized'
+      leaf.name = current.is_special ? 'SP01 春' : 'Ch.1'
+    })
+  const leaf = { name: '春', gid: manga.gid, status: manga.status }
+  const view = await tree([{ name: '作者', status: 'packed', children: [{
+    name: '四季', series_id: 42, status: 'packed', children: [leaf],
+  }] }])
+  await click(view, '四季')
+  await click(view, '春')
+  await click(view, '编辑')
+  await input(view, '备注').setValue('保留备注')
+  await input(view, '合集章节').setValue('6')
+  await input(view, '标记为特典').setValue(true)
+  await input(view, '四季特典编号').setValue('1')
+  await click(view, '更新编号')
+  expect(view.text()).toContain('写入失败')
+  expect(input(view, '标记为特典').element.checked).toBe(true)
+  expect(input(view, '四季特典编号').element.value).toBe('1')
+  await input(view, '四季特典编号').trigger('keydown', { key: 'Enter' })
+  await flushPromises()
+  expect(update).toHaveBeenCalledTimes(2)
+  expect(update).toHaveBeenLastCalledWith(42, manga.gid, { chapter: '1', is_special: true })
+  expect(save).not.toHaveBeenCalled()
+  expect(view.get('[aria-label="漫画目录树"]').text()).toContain('SP01 春')
+  expect(view.get('aside').text()).toContain('待重打')
+  expect(input(view, '合集特典编号').element.value).toBe('6')
+  expect(input(view, '备注').element.value).toBe('保留备注')
+  await click(view, '放弃修改')
+  expect(view.get('aside').text()).toContain('特典')
+  expect(view.get('aside').text()).not.toContain('保留备注')
+})
+
+test('只切换特典也可以更新编号，取消勾选时提交 false，不回写编号', async () => {
+  const current = { ...manga, series: [{ id: 42, name: '四季', chapter: '2' }] }
+  vi.mocked(library.getDetail).mockImplementation(async () => structuredClone(current))
+  vi.mocked(library.searchManga).mockResolvedValue(initial)
+  const update = vi.mocked(series.setChapter).mockReset().mockImplementation(async (_, __, edit) => {
+    current.is_special = edit.is_special ?? current.is_special
+  })
+  const view = mount(LibraryBrowser, { props: { initial } })
+  await click(view, '春')
+  await click(view, '编辑')
+  for (const special of [true, false]) {
+    await input(view, '标记为特典').setValue(special)
+    await click(view, '更新编号')
+    expect(update).toHaveBeenLastCalledWith(42, manga.gid, { is_special: special })
+    expect(input(view, special ? '四季特典编号' : '四季章节').element.value).toBe('2')
+    expect(view.get('aside').text()).not.toContain('放弃修改')
+  }
+})
+
+test('先保存备注不拆开编号和特典，更新后重读失败保留提交值，重试后可取消特典', async () => {
+  const current = { ...manga, series: [{ id: 42, name: '四季', chapter: '1' }] }
+  const read = vi.mocked(library.getDetail).mockImplementation(async () => structuredClone(current))
+  vi.mocked(library.searchManga).mockResolvedValue(initial)
+  const save = vi.mocked(library.saveManga).mockImplementationOnce(async (_, edit) => {
+    current.notes = edit.notes!
+    return structuredClone(current)
+  })
+  const update = vi.mocked(series.setChapter).mockReset().mockImplementation(async (_, __, edit) => {
+    current.is_special = edit.is_special ?? current.is_special
+    current.series[0].chapter = edit.chapter ?? current.series[0].chapter
+  })
+  const view = mount(LibraryBrowser, { props: { initial } })
+  await click(view, '春')
+  await click(view, '编辑')
+  await input(view, '备注').setValue('夏天')
+  await input(view, '标记为特典').setValue(true)
+  await input(view, '四季特典编号').setValue('2')
+  await click(view, '保存修改')
+  expect(save).toHaveBeenLastCalledWith(manga.gid, { notes: '夏天' })
+  read.mockRejectedValueOnce(new Error('详情读取失败'))
+  await click(view, '更新编号')
+  expect(current.is_special).toBe(true)
+  expect(input(view, '四季特典编号').element.value).toBe('2')
+  expect(input(view, '标记为特典').element.disabled).toBe(true)
+  await click(view, '重试')
+  expect(input(view, '标记为特典').element.disabled).toBe(false)
+  await input(view, '标记为特典').setValue(false)
+  await input(view, '四季章节').setValue('3')
+  await click(view, '更新编号')
+  expect(update).toHaveBeenLastCalledWith(42, manga.gid, { chapter: '3', is_special: false })
+})
+
+test('写入失败时编号已经改回原值，只保留特典勾选草稿', async () => {
+  const current = { ...manga, series: [{ id: 42, name: '四季', chapter: '1' }] }
+  vi.mocked(library.getDetail).mockResolvedValue(current)
+  let reject!: (reason: Error) => void
+  vi.mocked(series.setChapter).mockReturnValueOnce(new Promise((_, fail) => { reject = fail }))
+  const view = mount(LibraryBrowser, { props: { initial } })
+  await click(view, '春')
+  await click(view, '编辑')
+  await input(view, '标记为特典').setValue(true)
+  await input(view, '四季特典编号').setValue('2')
+  await click(view, '更新编号')
+  await input(view, '四季特典编号').setValue('1')
+  reject(new Error('写入失败'))
+  await flushPromises()
+  expect(view.get('aside').text()).not.toContain('章节编号待更新')
+  expect(input(view, '标记为特典').element.checked).toBe(true)
+  await input(view, '标记为特典').setValue(false)
+  expect(view.get('aside').text()).not.toContain('放弃修改')
 })
 
 test('标记特典和普通章节共用编号，切换类别后刷新详情', async () => {

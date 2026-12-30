@@ -77,11 +77,13 @@ function applyTags(original: Tag[], edits: TagChanges) {
   return [...result.values()]
 }
 
-function createChapterDrafts(gid: string) {
+function createChapterDrafts(gid: string, specialChange: ComputedRef<boolean | undefined>) {
   const drafts = reactive(new Map<number, { value: string; saving: boolean }>())
+  // A book has one SP flag even when its chapters belong to several series.
+  const savingSpecial = ref(false)
 
   function input(membership: () => Detail['series'][number]) {
-    const saving = computed(() => drafts.get(membership().id)?.saving ?? false)
+    const saving = computed(() => savingSpecial.value || !!drafts.get(membership().id)?.saving)
     const chapter = computed({
       get() {
         const { id, chapter } = membership()
@@ -106,17 +108,20 @@ function createChapterDrafts(gid: string) {
     }
   }
 
-  async function save(id: number, refresh: () => Promise<void>) {
+  async function save(id: number, refresh: () => Promise<boolean>) {
     const draft = drafts.get(id)
-    if (!draft || draft.saving) return
-    const submitted = draft.value
-    draft.saving = true
+    const special = specialChange.value
+    if (savingSpecial.value || draft?.saving || (!draft && special === undefined)) return
+    const submitted = draft?.value
+    if (draft) draft.saving = true
+    if (special !== undefined) savingSpecial.value = true
     try {
-      await series.setChapter(id, gid, submitted)
-      await refresh()
-      if (drafts.get(id) === draft && draft.value === submitted) drafts.delete(id)
+      await series.setChapter(id, gid, { chapter: submitted, is_special: special })
+      const reloaded = await refresh()
+      if (reloaded && draft && drafts.get(id) === draft && draft.value === submitted) drafts.delete(id)
     } finally {
-      draft.saving = false
+      if (draft) draft.saving = false
+      if (special !== undefined) savingSpecial.value = false
     }
   }
 
@@ -125,8 +130,8 @@ function createChapterDrafts(gid: string) {
     else drafts.delete(id)
   }
 
-  const saving = computed(() => Array.from(drafts.values()).some(draft => draft.saving))
-  return { input, receive, save, discard, saving, hasDraft: computed(() => drafts.size > 0) }
+  const saving = computed(() => savingSpecial.value || Array.from(drafts.values()).some(draft => draft.saving))
+  return { input, receive, save, discard, saving, savingSpecial, specialChange, hasDraft: computed(() => drafts.size > 0) }
 }
 
 function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () => void) {
@@ -135,12 +140,14 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
   const editing = ref(false)
   const error = ref('')
   const saving = ref(false)
-  const canSave = computed(() => canWrite.value && !saving.value)
   const feedback = ref('')
   const namespace = ref('')
   // The general tag field uses the empty key. Inline fields keep independent drafts.
   const tagInputs = reactive(new Map<string, string>())
-  const chapters = createChapterDrafts(gid)
+  const specialChange = computed(() => form.value?.is_special !== item.value?.is_special ? form.value?.is_special : undefined)
+  const chapters = createChapterDrafts(gid, specialChange)
+  const canSave = computed(() => canWrite.value && !saving.value && !chapters.savingSpecial.value
+    && (!error.value || specialChange.value === undefined))
   const submitting = ref<TagChanges>(new Map())
   const edits = ref<TagChanges>(new Map())
   const baselineTags = computed(() => applyTags(item.value?.tags ?? [], submitting.value))
@@ -168,10 +175,10 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
   async function load() {
     const current = ++revision
     const submission = pending
-    error.value = ''
     try {
       const detail = await getDetail(gid)
       if (current !== revision) return
+      error.value = ''
       receive(submission?.saved ? reconcile(submission.original, submission.saved, detail) : detail)
     } catch (cause) {
       if (current === revision) error.value = cause instanceof Error ? cause.message : '无法加载详情。'
@@ -204,14 +211,16 @@ function createEditor(gid: string, canWrite: ComputedRef<boolean>, changed: () =
   }
 
   const changes = computed(() => Object.fromEntries(
-    keys.filter(k => item.value?.[k] !== form.value?.[k]).map(k => [k, form.value![k]]),
+    // Keep the existing checkbox-only save, but never split it from a pending number.
+    keys.filter(k => (k !== 'is_special' || !chapters.hasDraft.value) && item.value?.[k] !== form.value?.[k])
+      .map(k => [k, form.value![k]]),
   ))
   const dirty = computed(() => edits.value.size > 0 || Object.keys(changes.value).length > 0)
   // The tag input and chapter numbers are drafts too, but are not part of saveManga.
   const hasDraft = computed(() => dirty.value || tagInputs.size > 0 || chapters.hasDraft.value)
 
   function discard() {
-    if (saving.value || !item.value) return
+    if (saving.value || chapters.savingSpecial.value || !item.value) return
     // Start from the latest confirmed state, including background and separate updates.
     form.value = { ...item.value }
     edits.value.clear()
@@ -286,8 +295,8 @@ export function provideLibraryViews(writable: boolean, reloadPage: () => Promise
   let active: { session: Editor } | undefined
   let reloadTree: (() => Promise<void>) | undefined
 
-  async function refresh(detail = true) {
-    await Promise.all([reloadPage(), reloadTree?.(), detail && active?.session.load()])
+  async function refresh(detail: Editor | false | undefined = active?.session) {
+    await Promise.all([reloadPage(), reloadTree?.(), detail && detail.load()])
   }
 
   function registerTree(load: () => Promise<void>) {
@@ -303,8 +312,16 @@ export function provideLibraryViews(writable: boolean, reloadPage: () => Promise
   async function saveChapter(id: number, gid: string) {
     const session = drafts.get(gid)
     if (!session) return
-    await session.chapters.save(id, refresh)
-    releaseIfClean(gid, session)
+    try {
+      await session.chapters.save(id, async () => {
+        await refresh(session)
+        return !session.error.value
+      })
+    } finally {
+      // Input may have returned to the confirmed value during a failed write.
+      if (!session.error.value && session.item.value) session.chapters.receive(session.item.value.series)
+      releaseIfClean(gid, session)
+    }
   }
 
   async function removeMember(id: number, gid: string) {
