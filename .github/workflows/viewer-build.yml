@@ -76,8 +76,12 @@ jobs:
         run: |
           node --test viewer-package.test.mjs
           gradle -p viewer :app:testDebugUnitTest
+      - name: 验证未签名的 Release 构建
+        if: steps.history.outcome == 'skipped'
+        run: gradle -p viewer :app:assembleRelease
       - name: 复用已核验的原包或构建一份新 APK
         id: prepare
+        if: steps.history.outcome == 'success'
         run: node viewer-build.mjs prepare
       - name: 签名并核验新的发布 APK
         if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created && steps.prepare.outputs.sign == 'true'
@@ -89,6 +93,7 @@ jobs:
         run: node viewer-build.mjs sign
       - name: 固定本次桌面封装和独立下载的文件摘要
         id: checksums
+        if: steps.history.outcome == 'success'
         working-directory: build/viewer
         run: |
           test -s ucm-viewer.json
@@ -96,6 +101,7 @@ jobs:
           echo "manifest=$(sha256sum ucm-viewer.json | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "apk=$(sha256sum ucm-viewer.apk | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
+        if: steps.history.outcome == 'success'
         with:
           name: ucm-viewer-${{ github.sha }}
           path: |

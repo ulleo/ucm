@@ -35,7 +35,7 @@ if (dev) {
   process.exit(0)
 }
 
-const viewer = desktopViewer(version)
+const viewer = desktopViewer()
 const svg = readFileSync('frontend/dist/ucm.svg')
 const png = size => new Resvg(svg, {
   font: { loadSystemFonts: false },

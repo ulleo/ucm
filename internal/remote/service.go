@@ -24,7 +24,7 @@ type Options struct {
 	Version         string
 	APK, Manifest   []byte
 	UpdateTransport http.RoundTripper
-	PickAPK         func() (string, error)
+	PickAPK         func(filename string) (string, error)
 	Interfaces      func() []Interface
 	Publish         func(Interface, string, int) (func(), error)
 	StopMonitor     func()

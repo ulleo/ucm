@@ -266,7 +266,12 @@ func TestOnlyVerifiedBundledAPKCanBeExportedAndDownloaded(t *testing.T) {
 	opt.Manifest = []byte(`{"applicationId":"com.ulleo.ucm.viewer","versionName":"0.1.1+20261229.1","versionCode":2,"preview":false,"notes":"手机和电视","size":3,"sha256":"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad","connectionMin":1,"connectionMax":1,"readingMin":1,"readingMax":1}`)
 	path := filepath.Join(t.TempDir(), "viewer.apk")
 	opt.Books = library.NewDesktop(nil, filepath.Join(t.TempDir(), "desktop.yaml"))
-	opt.PickAPK = func() (string, error) { return path, nil }
+	opt.PickAPK = func(name string) (string, error) {
+		if name != "ucm-viewer-0.1.1+20261229.1.apk" {
+			t.Fatalf("内嵌包的默认文件名有误 %q", name)
+		}
+		return path, nil
+	}
 	s := remote.New(opt)
 	if got, err := s.ExportAPK(); err != nil || got != path {
 		t.Fatalf("导出 %s %v", got, err)
@@ -310,6 +315,29 @@ func TestOnlyVerifiedBundledAPKCanBeExportedAndDownloaded(t *testing.T) {
 	defer broken.ServiceShutdown()
 	if _, err := broken.ExportAPK(); err == nil || broken.State().APK != nil {
 		t.Fatal("不应导出摘要不符的 APK")
+	}
+}
+
+func TestExportAPKUnsafeBundledVersion(t *testing.T) {
+	opt := options(t)
+	opt.Books = library.NewDesktop(nil, filepath.Join(t.TempDir(), "desktop.yaml"))
+	defer opt.Books.ServiceShutdown()
+	opt.APK = []byte("bundled")
+	opt.PickAPK = func(name string) (string, error) {
+		if name != "ucm-viewer-7.apk" {
+			t.Fatalf("无效版本名应回退到构建号，得到 %q", name)
+		}
+		return filepath.Join(t.TempDir(), name), nil
+	}
+	p := publisher(t)
+	for _, version := range []string{"../escape", `a\b`, "a:b", strings.Repeat("a", 241)} {
+		opt.Manifest = p.manifest(t, opt.APK, 7, version, 1)
+		s := remote.New(opt)
+		_, err := s.ExportAPK()
+		s.ServiceShutdown()
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

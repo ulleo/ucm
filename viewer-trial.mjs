@@ -1,4 +1,4 @@
-// 仅在维护者的 Mac 上显式运行。内部 Debug 和公开发布均不调用此入口。
+// 仅在维护者的 Mac 上单独运行或由本机桌面开发打包调用。公开发布不调用此入口。
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { closeSync, constants, copyFileSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -81,7 +81,7 @@ function assemble(info, tools) {
       execFileSync('java', ['-jar', jar, 'sign', '--ks', key, '--ks-key-alias', alias, '--ks-pass', 'stdin',
         '--out', signed, file], { input: password })
       const signature = execFileSync('java', ['-jar', jar, 'verify', '--print-certs', signed], { encoding: 'utf8' })
-      verifyAndroid(info, signature, badging(signed), false)
+      verifyAndroid(info, signature, badging(signed))
       const apk = readFileSync(signed)
       const manifest = signManifest({ ...info, size: apk.length, sha256: digest(apk) }, key, { password, alias })
       return { apk, manifest }

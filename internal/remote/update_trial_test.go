@@ -30,9 +30,17 @@ func TestLocalTrialOptInAndAuthenticatedUpdate(t *testing.T) {
 	opt.Books = library.NewDesktop(nil, filepath.Join(t.TempDir(), "desktop.yaml"))
 	defer opt.Books.ServiceShutdown()
 	export := filepath.Join(t.TempDir(), "viewer.apk")
-	opt.PickAPK = func() (string, error) { return export, nil }
 	p := publisher(t)
 	p.desktop(t, &opt)
+	opt.PickAPK = func(name string) (string, error) {
+		if name != "ucm-viewer-0.1.0-dev+20261230.1.apk" {
+			t.Fatalf("试用包的默认文件名有误 %q", name)
+		}
+		// A new trial lands while the save dialog is open.
+		next := []byte("another trial")
+		stageTrial(t, opt.TrialDir, next, p.manifest(t, next, 5, "0.1.0-dev+20261230.2", 1))
+		return export, nil
+	}
 	const tag = "android-0.1.0-1"
 	stable := []byte("published")
 	opt.UpdateTransport = feed(t, []string{release(tag, 2)}, map[string][]byte{
@@ -71,9 +79,15 @@ func TestLocalTrialOptInAndAuthenticatedUpdate(t *testing.T) {
 	if err := s.ServiceShutdown(); err != nil {
 		t.Fatal(err)
 	}
+	opt.PickAPK = func(name string) (string, error) {
+		if name != "ucm-viewer-0.1.0+20261230.1.apk" {
+			t.Fatalf("公开包的默认文件名有误 %q", name)
+		}
+		return export, nil
+	}
 	restarted := remote.New(opt)
 	defer restarted.ServiceShutdown()
-	if got := restarted.State(); !got.ViewerTrials || got.APK.VersionCode != 4 {
+	if got := restarted.State(); !got.ViewerTrials || got.APK.VersionCode != 5 {
 		t.Fatal(got)
 	}
 	if _, err := restarted.SetViewerTrials(false); err != nil {

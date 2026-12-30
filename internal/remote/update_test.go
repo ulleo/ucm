@@ -140,7 +140,7 @@ func TestViewerUpdateWhileServingAndOfflineExport(t *testing.T) {
 	p := publisher(t)
 	p.desktop(t, &opt)
 	path := filepath.Join(t.TempDir(), "viewer.apk")
-	opt.PickAPK = func() (string, error) { return path, nil }
+	opt.PickAPK = func(string) (string, error) { return path, nil }
 	opt.Books = library.NewDesktop(nil, filepath.Join(t.TempDir(), "desktop.yaml"))
 	defer opt.Books.ServiceShutdown()
 	next := []byte("verified")
@@ -338,7 +338,7 @@ func TestViewerUpdateCachedProofAndVersionRequired(t *testing.T) {
 	opt.Books = library.NewDesktop(nil, filepath.Join(t.TempDir(), "desktop.yaml"))
 	defer opt.Books.ServiceShutdown()
 	path := filepath.Join(t.TempDir(), "export.apk")
-	opt.PickAPK = func() (string, error) { return path, nil }
+	opt.PickAPK = func(string) (string, error) { return path, nil }
 	fresh := []byte("new")
 	broken := []byte("bad")
 	for _, tc := range []struct {
@@ -382,7 +382,7 @@ func TestViewerUpdateRetryAfterRestoringSettings(t *testing.T) {
 	opt.Books = library.NewDesktop(nil, filepath.Join(t.TempDir(), "desktop.yaml"))
 	defer opt.Books.ServiceShutdown()
 	export := filepath.Join(t.TempDir(), "viewer.apk")
-	opt.PickAPK = func() (string, error) { return export, nil }
+	opt.PickAPK = func(string) (string, error) { return export, nil }
 	cache, err := library.NewViewerSettings(opt.StateDir)
 	if err != nil {
 		t.Fatal(err)

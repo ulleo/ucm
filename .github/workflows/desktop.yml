@@ -35,7 +35,6 @@ jobs:
     env:
       EXPORT_INSTALLERS: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
       UCM_VIEWER_CERT_SHA256: ${{ vars.UCM_VIEWER_CERT_SHA256 }}
-      UCM_VIEWER_MANIFEST_SHA256: ${{ needs.viewer.outputs.manifest }}
     strategy:
       fail-fast: false
       matrix:
@@ -55,6 +54,7 @@ jobs:
           distribution: temurin
           java-version: 21
       - uses: android-actions/setup-android@v4
+        if: needs.viewer.outputs.manifest != ''
         with:
           accept-android-sdk-licenses: false
           packages: 'build-tools;37.0.0'
@@ -65,13 +65,17 @@ jobs:
       - run: npm ci
       - run: npm test
       - uses: actions/download-artifact@v8
+        if: needs.viewer.outputs.manifest != ''
         with:
           name: ucm-viewer-${{ github.sha }}
           path: build/viewer
       - name: 指定构建与启动验收版本
         shell: bash
+        env:
+          VIEWER_MANIFEST: ${{ needs.viewer.outputs.manifest }}
         run: |
           if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag ]]; then
+            echo "UCM_VIEWER_MANIFEST_SHA256=${VIEWER_MANIFEST:?}" >> "$GITHUB_ENV"
             echo "UCM_RELEASE_TAG=$GITHUB_REF_NAME" >> "$GITHUB_ENV"
             echo "UCM_EXPECT_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
           else
@@ -179,7 +183,11 @@ jobs:
           mv ucm-macOS-arm64.dmg "$arm"
           mv ucm-macOS-x64.dmg "$intel"
           mv ucm.zip "$zip"
-          packages=("$arm" "$intel" "$zip" ucm-viewer.apk ucm-viewer.json)
+          # 复用旧包时沿用 APK 自己的版本，旧桌面版更新仍下载固定文件名。
+          version=$(jq -er '.versionName' ucm-viewer.json)
+          apk="ucm-viewer-$version.apk"
+          ln ucm-viewer.apk "$apk"
+          packages=("$arm" "$intel" "$zip" "$apk" ucm-viewer.apk ucm-viewer.json)
           sha256sum "${packages[@]}" > SHA256SUMS.txt
           flags=()
           if [[ -n "$PREVIOUS_DESKTOP" ]]; then flags+=(--notes-start-tag "$PREVIOUS_DESKTOP"); fi

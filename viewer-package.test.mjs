@@ -111,11 +111,10 @@ test('次日从正式版发新版预览包，日序号归一，构建号继续�
     { versionName: '0.2.1-preview.1+20261229.1', versionCode: 1000, preview: true })
 })
 
-test('内部调试构建号仍从本地旧包逐次加一', () => {
-  const first = viewerVersion('dev', '20261229', 'a')
-  assert.equal(first.versionCode, 1)
-  assert.deepEqual(viewerVersion('dev', '20261229', 'b', first),
-    { versionName: 'dev+20261229.2', versionCode: 2, preview: false })
+test('发布流程不为旧调试包分配或复用版本', () => {
+  assert.throws(() => viewerVersion('dev', '20261229', 'a'), /发布标签/)
+  const old = { ...protocol, versionName: 'dev-422533a-dirty+20261230.11', versionCode: 11, preview: false, sourceSha256: 'a' }
+  assert.throws(() => viewerVersion('0.1.0', '20261230', 'a', old), /发布标签/)
 })
 
 test('拒绝日期倒退、非法日期、预览标记不符或构建号溢出，不能从头计数', () => {
@@ -271,12 +270,13 @@ test('试用投放拒绝链接、无关清单和构建期间替换的目录', { 
 test('核验 Android SDK 查出的签名人、应用标识、版本和调试标记，拒绝错误签名或调试包冒充发布包', () => {
   const signature = 'V2 Signer: certificate SHA-256 digest: ' + signer
   const badging = "package: name='com.ulleo.ucm.viewer' versionCode='1' versionName='0.2.0-preview.1+20261228.1'"
-  const check = (certs, manifest = badging) => verifyAndroid(info, certs, manifest, false)
+  const check = (certs, manifest = badging) => verifyAndroid(info, certs, manifest)
   check(signature)
   assert.throws(() => check(''), /签名/)
   assert.throws(() => check('Signer #1 certificate SHA-256 digest: ' + 'f'.repeat(64)), /签名/)
   assert.throws(() => check(signature + '\nV2 Signer: certificate SHA-256 digest: ' + 'b'.repeat(64)), /签名/)
   assert.throws(() => check(signature, badging + '\napplication-debuggable'), /调试/)
+  assert.throws(() => check(signature + '\nSigner #1 certificate DN: CN=Android Debug'), /调试/)
   assert.throws(() => check(signature, badging.replace('viewer', 'other')), /标识/)
   assert.throws(() => check(signature, badging.replace("Code='1'", "Code='2'")), /版本/)
   assert.throws(() => check(signature, badging.replace('preview.1', 'preview.2')), /版本/)
@@ -311,10 +311,11 @@ test('打包入口在没有上游校验时拒绝发布并允许开发版独立�
       if (key.startsWith('UCM_VIEWER_') || ['ANDROID_HOME', 'ANDROID_SDK_ROOT', 'UCM_RELEASE_TAG'].includes(key)) delete env[key]
     }
     return spawnSync(process.execPath, ['--input-type=module', '-e',
-      "import { desktopViewer } from './viewer-build.mjs'; desktopViewer(process.env.UCM_RELEASE_TAG?.slice(1) ?? 'dev')"],
+      "import { desktopViewer } from './viewer-build.mjs'; if (desktopViewer()) throw Error('不应内置 APK')"],
       { cwd: import.meta.dirname, env: { ...env, ...extra }, encoding: 'utf8' })
   }
   assert.equal(run({}).status, 0)
+  assert.equal(run({ CI: 'true', ANDROID_HOME: process.env.ANDROID_HOME || 'sdk', UCM_VIEWER_MANIFEST_SHA256: 'old' }).status, 0)
   const release = run({ UCM_RELEASE_TAG: 'v0.2.0' })
   assert.notEqual(release.status, 0)
   assert.match(release.stderr, /UCM_VIEWER_MANIFEST_SHA256/)

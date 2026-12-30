@@ -91,9 +91,9 @@ func main() {
 		LoginLaunch: login, SetLoginItem: loginitem.SetEnabled,
 		ControlsChanged: func() { application.InvokeAsync(tray.update) },
 		APK:             viewerAPK, Manifest: viewerManifest,
-		PickAPK: func() (string, error) {
+		PickAPK: func(filename string) (string, error) {
 			return app.Dialog.SaveFile().SetMessage("导出 ucm Viewer 安装包").
-				SetFilename("ucm-viewer.apk").AddFilter("Android 安装包", "*.apk").
+				SetFilename(filename).AddFilter("Android 安装包", "*.apk").
 				CanCreateDirectories(false).PromptForSingleSelection()
 		},
 	})
