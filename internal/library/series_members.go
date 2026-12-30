@@ -9,6 +9,7 @@ import (
 type SeriesEdit struct {
 	GID       string  `json:"gid"`
 	Chapter   *string `json:"chapter"`
+	IsSpecial *bool   `json:"is_special"` // ReorderSeries edits this flag for the whole book.
 	SortOrder *int    `json:"sort_order"`
 }
 
@@ -61,9 +62,15 @@ func (s *Service) ReorderSeries(id int, edits []SeriesEdit) error {
 func (e SeriesEdit) apply(tx *sql.Tx, id int) error {
 	const chosen = "SELECT series_id FROM manga_series WHERE manga_gid=? ORDER BY sort_order,series_id LIMIT 1"
 	var chapter string
+	var special bool
 	var before int
-	err := tx.QueryRow("SELECT coalesce(chapter,''),("+chosen+") FROM manga_series WHERE series_id=? AND manga_gid=?", e.GID, id, e.GID).Scan(&chapter, &before)
+	err := tx.QueryRow(`SELECT coalesce(ms.chapter,''),m.is_special,(`+chosen+`)
+ FROM manga_series ms JOIN manga m ON m.gid=ms.manga_gid
+ WHERE ms.series_id=? AND ms.manga_gid=?`, e.GID, id, e.GID).Scan(&chapter, &special, &before)
 	if errors.Is(err, sql.ErrNoRows) {
+		if e.IsSpecial != nil {
+			return errors.New("漫画已不在此系列。")
+		}
 		return nil
 	}
 	if err != nil {
@@ -71,6 +78,12 @@ func (e SeriesEdit) apply(tx *sql.Tx, id int) error {
 	}
 	if e.Chapter != nil {
 		if _, err := tx.Exec("UPDATE manga_series SET chapter=nullif(?,'') WHERE series_id=? AND manga_gid=?", *e.Chapter, id, e.GID); err != nil {
+			return err
+		}
+	}
+	specialChanged := e.IsSpecial != nil && *e.IsSpecial != special
+	if specialChanged {
+		if _, err := tx.Exec("UPDATE manga SET is_special=?,updated_at=? WHERE gid=?", *e.IsSpecial, timestamp(), e.GID); err != nil {
 			return err
 		}
 	}
@@ -83,7 +96,7 @@ func (e SeriesEdit) apply(tx *sql.Tx, id int) error {
 			return err
 		}
 	}
-	if before != after || e.Chapter != nil && *e.Chapter != chapter {
+	if specialChanged || before != after || e.Chapter != nil && *e.Chapter != chapter {
 		return MarkStale(tx, e.GID)
 	}
 	return nil

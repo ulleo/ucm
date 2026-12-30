@@ -56,8 +56,8 @@ export function deleteSeries(id: number): Promise<void> {
   return Call.ByName(service + '.DeleteSeries', id)
 }
 
-export function setChapter(id: number, gid: string, chapter: string): Promise<void> {
-  return Call.ByName(service + '.ReorderSeries', id, [{ gid, chapter }])
+export function setChapter(id: number, gid: string, edit: { chapter?: string; is_special?: boolean }): Promise<void> {
+  return Call.ByName(service + '.ReorderSeries', id, [{ gid, ...edit }])
 }
 
 interface DetectedMember {

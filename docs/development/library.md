@@ -141,6 +141,7 @@ EhViewer 同步期间，若已入库作品因书库离线或单包路径不安�
 - [系列目录](../../internal/library/series.go) 由成员实际分组决定，只有空系列使用 `series.target_folder`。一本漫画可加入多个系列，打包按 `manga_series.sort_order, series_id` 取第一条。界面按章序展示不改变该选择。
 - [系列详情](../../frontend/src/SeriesPanel.vue)按全系列章序取首本封面。只读工作库按本目录成员显示本数和已入库数，用[目录树](../../internal/library/tree.go)的 `cover_gid` 定位全系列首本，包含其他目录和待整理成员。树中只传编号，打开详情才[读取封面](../../internal/library/cover.go)。
 - [成员关系](../../internal/library/series_members.go) 按作品和系列保存。单章 `1`、范围 `2-3` 均存为 `chapter` 字符串。特典标志 `manga.is_special` 属于作品，编号 `4` 输出为 `SP04`。退出最后一个系列才自动清除此标志。
-- [界面改章](../../frontend/src/series.ts)只提交作品编号和章节，保留 `manga_series.sort_order`。章号参与详情展示和连读排序。章节实际变化、增删成员关系、系列改名会让相关的已入库作品待重打。仅改排序时，打包选中的系列发生变化才回退。移出成员或删除系列会保留作品和原 CBZ。
+- [更新编号](../../frontend/src/SeriesMembership.vue)和回车走同一条 [`ReorderSeries` 调用](../../frontend/src/series.ts)。只提交有变化的 `chapter` 和 `is_special`，同一事务校验成员关系并保存，保留 `manga_series.sort_order`。省略编号沿用原值，空字符串清空编号，`false` 取消特典。[编辑器](../../frontend/src/editor.ts)有编号草稿时不把特典标记单独交给 `SaveManga`。保存失败可重试，其他系列的编号和资料草稿保留。
+- 章号和特典标记参与详情展示和连读排序。修改编号或特典标记、增删成员关系、系列改名会让相关的已入库作品待重打。仅改排序时，打包选中的系列发生变化才回退。移出成员或删除系列会保留作品和原 CBZ。
 
 验证见 [自动整理与移动](../../internal/library/organize_test.go)、[预览失效与同名候选](../../internal/library/detect_test.go)、[系列成员变更](../../internal/library/series_test.go) 和 [界面章序与草稿](../../frontend/src/series.test.ts)。

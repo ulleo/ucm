@@ -50,6 +50,7 @@
 - **每册固定一个来源**　原件可列出图片时优先读原件，否则尝试已登记且归属匹配的 CBZ。封面可以单独回退，正文遇到坏页则保留页码，避免把两个版本拼在一起。浏览当前原件无需复核导入指纹，打包仍须核对已确认的图片。见[原件与登记包测试](../../internal/library/reader_test.go)。
 - **JPEG 兼容解码**　部分 JPEG 的两个色度分量采样方向或密度不同，Go 1.26 的解码器无法表达。阅读、封面和转码共用[兼容入口](../../internal/pagecodec/jpeg.go)，使用 Go 1.27 标准库按分量解码，沿用各自的尺寸、色彩和完整性要求。
 - **动图仅在当前页播放**　封面取静态首帧，预读邻页不消耗播放次数。翻回从头播放，结束后停在本页。超过安全播放范围时尽量显示首帧并提示。播放原始 GIF 时，按各帧实际更新区域和累计画布开销分别设限。转码逐帧合成完整画布，单独设限。保留原 GIF 的转码警告不影响阅读器判断，预览回退不改动图片。见[预览测试](../../internal/pagecodec/preview_test.go)和[翻页测试](../../frontend/src/MangaReader.test.ts)。
+- **特典归属**　特典标记属于作品，编号属于作品在某个系列中的成员关系。手动更新编号时一并保存勾选状态，避免特典与同号正篇混淆。作品加入多个系列时，其他系列沿用自己的编号。退出最后一个系列会清除特典标记。见[系列成员更新](../../internal/library/series_members.go)。
 - **章节顺序**　按 ucm 打包后的卷章含义参考 [Kavita 默认连读](https://github.com/Kareadita/Kavita/blob/v0.9.2/Kavita.Database/Extensions/ChapterQueryExtensions.cs#L14-L30)。未编号正篇作为第 1 卷，之后依次是散章和特典。范围取较小端，数字前缀与后缀采用[两步章序计算](../../internal/library/chapter_order.go)。特典中只要有正数 SP，未编号按 0 排，否则按预计文件名自然排序。相同章号沿用本地次序。该规则不依赖服务器状态，不改 `sort_order`、卷章原文、文件名或 ComicInfo。
 - **连读采用全系列章序**　系列封面和连读都覆盖跨目录及待整理成员。作品属于多个系列时，沿用户所选系列阅读。未指定系列时，按打包采用的 `sort_order, series_id` 选定一个系列。打开时固定章序，避免整理过程中跳章。向前或向后换章均从第 1 页开始。见[章序测试](../../internal/library/reader_series_test.go)和[阅读交互测试](../../frontend/src/MangaReader.test.ts)。
 

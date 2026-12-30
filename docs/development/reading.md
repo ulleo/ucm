@@ -129,6 +129,8 @@ GitHub 列表接口返回 403 或 429 且剩余额度为零时，在当前进程
 
 Viewer 按册解析分组，旧服务或缓存缺少分组时从结构化标签还原。只有文字时去除图片标记，不猜测标签身份。单列统计使用 `operation=counts`，仅取书目卡片和核验后的页数、可读状态，缓存与完整详情分开。系列沿用当前详情的成员和章序，按[资料分栏](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/Metadata.kt)汇总。
 
+[书目和详情](../../internal/library/viewer_catalog.go)都包含章节编号 `chapter` 和作品特典标记 `special`。手机和电视选章共用显示规则。编号同为 `1` 时，正篇显示「第 1 章」，特典显示「特典 1」。仅改标记也会更新书目与详情版本。用 [`TestViewerSpecialEditRefreshesCatalogAndDetail`](../../internal/library/viewer_test.go) 验证带旧版本请求时返回新标记、章序和封面。
+
 [顶部资料](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/DetailFields.kt)在封面右侧。手机单本、系列和章节详情省去导航行，封面和资料从系统安全区内开始，保留错误提示和重试。系统返回按当前层级关闭抽屉或退出详情。电视保留顶部返回焦点。手机上方用文字链接，下方每类占一行，标签保留紧凑底色。用交错的角色、原作和自定义标签检查分行、换行与同名标签的精确搜索，切到章节详情时只显示该章的标签。
 
 详情封面与背景共用[同一张已解码的缩略图](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/Widgets.kt)，背景用 `ContentScale.Crop` 居中铺满整窗。检查无标签和长备注样本，旋转或滚动时核对状态栏、按钮周边和底边无留白，切章不得残留旧封面。
