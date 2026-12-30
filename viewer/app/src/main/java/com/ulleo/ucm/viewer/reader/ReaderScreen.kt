@@ -33,6 +33,8 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -55,10 +57,11 @@ import com.ulleo.ucm.viewer.ViewerRemote
 import com.ulleo.ucm.viewer.shelf.ReadingProgress
 import com.ulleo.ucm.viewer.shelf.ReadingStart
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val waitingPage = Color(0xFF354850)
+private val waitingPage = Color(0xFF444444)
 private val panel = Color(0xF0121E25)
 private val mint = Color(0xFF84EBC8)
 private val muted = Color(0xFFC0D3D8)
@@ -114,20 +117,27 @@ fun ReaderScreen(
     LaunchedEffect(state.tools, issue) {
         if (!state.tools && issue == null) focus.requestFocus()
     }
+    val minGap = with(LocalDensity.current) { 32.dp.toPx() }
+    val loadingInGap by remember(state, minGap) {
+        derivedStateOf { state.loading && abs(state.gap) >= minGap }
+    }
     Box(Modifier.fillMaxSize().background(Color(0xFF05080A)).onSizeChanged(state::resize)
         .onPreviewKeyEvent { state.handleKey(it, tv) }) {
-        val gestures = if (tv || issue != null) Modifier else Modifier.readerGestures(state)
+        val gestures = if (tv || issue != null) Modifier
+            else Modifier.readerGestures(state, ScrollableDefaults.flingBehavior())
         Box(Modifier.fillMaxSize().clipToBounds().focusRequester(focus).focusable()
             .then(gestures)) {
             if (scene != null) {
                 val preview = state.preview
                 val active = state.foreground && issue == null
-                if (!tv && active && preview == null) PagePlaceholder(scene, state)
+                val reveal = pageReveal(scene, state)
+                if (!tv && active && preview == null) PagePlaceholder(scene, state, reveal, loadingInGap)
                 // Keep playback keyed by the decoded image through pan, zoom and tool changes.
                 Box(Modifier.fillMaxSize().graphicsLayer {
-                    translationX = state.pan.x + state.translation
+                    val transform = state.pageTransform(scene, reveal.value)
+                    translationX = transform.shift
                     translationY = state.pan.y
-                    scaleX = state.zoom
+                    scaleX = transform.scale
                     scaleY = state.zoom
                 }.drawWithContent {
                     // Same tiles, different strip offset. Read the current
@@ -137,29 +147,18 @@ fun ReaderScreen(
                     translate(top = (scene.offset - frame.offset) - state.stripPreview) {
                         this@drawWithContent.drawContent()
                     }
-                    if (active) state.shown(frame)
+                    if (active) state.shown(frame, reveal.value)
                 }) {
                     for (tile in scene.tiles) key(tile.picture) {
-                        val visible = tile.picture.movie == null || remember(state, scene, tile) {
-                            derivedStateOf { state.tileVisible(scene, tile.slice) }
+                        val visible = tile.picture.movie == null || remember(state, scene, tile, reveal) {
+                            derivedStateOf { state.tileVisible(scene, tile.slice, reveal.value) }
                         }.value
                         PageTile(tile, active && visible)
                     }
                 }
                 if (preview != null) {
-                    // Fade the waiting surface off the verified page. Never
-                    // blend through the black background or delay the finger.
-                    val cover = remember(preview) {
-                        Animatable(if (abs(state.translation) > scene.view.width * .08f) .85f else 0f)
-                    }
-                    LaunchedEffect(cover) {
-                        if (cover.value > 0f) cover.animateTo(0f, tween(80, easing = LinearEasing))
-                    }
                     Box(Modifier.fillMaxSize().graphicsLayer {
-                        translationX = state.translation + (if (state.drag < 0) size.width else -size.width)
-                    }.drawWithContent {
-                        drawContent()
-                        if (cover.value > 0f) drawRect(waitingPage, alpha = cover.value)
+                        translationX = state.translation * reveal.value + (if (state.drag < 0) size.width else -size.width)
                     }) {
                         for (tile in preview.tiles) key(tile.picture) { PageTile(tile, false) }
                     }
@@ -168,10 +167,14 @@ fun ReaderScreen(
         }
         if (scene != null && !state.tools && issue == null) {
             if (!tv) {
-                Text("${scene.pos.page} / ${scene.pos.book.data.total}",
-                    Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(12.dp)
-                        .background(panel.copy(alpha = .78f), rounded).padding(9.dp, 3.dp),
-                    color = Color.White, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
+                Row(Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(12.dp)
+                    .background(panel.copy(alpha = .78f), rounded).padding(9.dp, 3.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    // A tap or jump can leave the old page fully visible.
+                    if (state.loading && !loadingInGap) LoadingRing(Modifier.padding(end = 6.dp).size(14.dp))
+                    Text("${scene.pos.page} / ${scene.pos.book.data.total}",
+                        color = Color.White, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
+                }
             }
             if (scene.boundary != null && !tv) {
                 Action("进入下一章  ›", Modifier.align(Alignment.BottomCenter).padding(18.dp)) {
@@ -184,7 +187,10 @@ fun ReaderScreen(
                     maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (state.loading && issue == null) {
+        if (state.loading && issue == null && !tv && scene == null) {
+            LoadingRing(Modifier.align(Alignment.Center).size(24.dp))
+        }
+        if (state.loading && issue == null && tv) {
             Row(Modifier.align(Alignment.Center).background(panel, rounded).padding(18.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(18.dp), color = mint, strokeWidth = 2.dp)
@@ -193,7 +199,7 @@ fun ReaderScreen(
         }
         if (state.tools && scene != null) {
             if (tv) TelevisionTools(state, scene, leave)
-            else if (issue == null) PhoneTools(state, scene.pos, leave)
+            else if (issue == null) PhoneTools(state, scene.pos, state.loading && !loadingInGap, leave)
         }
         if (issue != null) {
             Column(Modifier.align(Alignment.Center).padding(22.dp).widthIn(max = 460.dp)
@@ -212,14 +218,38 @@ fun ReaderScreen(
     }
 }
 
+// A warm page follows the very first drag frame. Only expose a placeholder
+// if the wait outlasts a short decode. Never tint an incoming picture.
+@Composable
+private fun pageReveal(scene: Scene, state: ReaderState): State<Float> {
+    val direction by remember(state) { derivedStateOf { state.drag.compareTo(0f) } }
+    val ready = state.preview != null
+    val reveal = remember(scene, direction) { Animatable(if (scene.strip || ready) 1f else 0f) }
+    if (direction != 0 && !scene.strip) LaunchedEffect(reveal, ready) {
+        if (reveal.value < 1f) {
+            if (!ready) delay(160)
+            reveal.animateTo(1f, tween(56, easing = LinearEasing))
+        }
+    }
+    return reveal.asState()
+}
+
+@Composable
+private fun LoadingRing(modifier: Modifier) {
+    CircularProgressIndicator(modifier.semantics { contentDescription = "正在读取" },
+        color = mint, strokeWidth = 2.dp)
+}
+
 // Only the page number is speculative. Keep the progress label and
 // accessibility tree on the confirmed page until the new scene is drawn.
 @Composable
-private fun BoxScope.PagePlaceholder(scene: Scene, state: ReaderState) {
+private fun BoxScope.PagePlaceholder(
+    scene: Scene, state: ReaderState, reveal: State<Float>, loading: Boolean,
+) {
     // Fill the exposed area from the first pixel, before the gap is
     // wide enough to fit a number. Do not tint the current page.
     Canvas(Modifier.fillMaxSize()) {
-        val gap = state.gap
+        val gap = state.gap * reveal.value
         if (gap == 0f) return@Canvas
         if (scene.strip) {
             drawRect(waitingPage, Offset(0f, if (gap > 0f) size.height - gap else 0f), Size(size.width, abs(gap)))
@@ -227,13 +257,24 @@ private fun BoxScope.PagePlaceholder(scene: Scene, state: ReaderState) {
             drawRect(waitingPage, Offset(if (gap > 0f) size.width - gap else 0f, 0f), Size(abs(gap), size.height))
         }
     }
-    val direction by remember(state) {
+    val direction by remember(state, reveal) {
         derivedStateOf {
-            val gap = state.gap
-            if (abs(gap) < 32f) 0 else gap.compareTo(0f)
+            val gap = state.gap * reveal.value
+            if (abs(gap) < 1f) 0 else gap.compareTo(0f)
         }
     }
     if (direction == 0) return
+    // The ring follows the centre of the exposed rectangle. Only the
+    // number moves below it, and only when there is room for both.
+    fun Modifier.inGap(below: Boolean = false) = align(Alignment.Center).graphicsLayer {
+        val gap = state.gap * reveal.value
+        val dy = if (below) size.height / 2 + 16.dp.toPx() else 0f
+        val required = if (scene.strip) size.height + dy * 2 else size.width
+        alpha = ((abs(gap) - required) / 12.dp.toPx()).coerceIn(0f, 1f)
+        translationY = dy + if (scene.strip) (direction * scene.view.height - gap) / 2f else 0f
+        if (!scene.strip) translationX = (direction * scene.view.width - gap) / 2f
+    }
+    if (loading) LoadingRing(Modifier.inGap().size(20.dp))
     val edge = (if (direction > 0) scene.tiles.last() else scene.tiles.first()).slice
     val samePage = scene.strip && edge.part + direction in 0 until edge.pos.size.parts
     val page = if (samePage) edge.pos.page else edge.pos.page + direction
@@ -243,14 +284,8 @@ private fun BoxScope.PagePlaceholder(scene: Scene, state: ReaderState) {
         direction > 0 && state.index < state.members.lastIndex -> "下一章"
         else -> return
     }
-    Text(label, Modifier.align(Alignment.Center).clearAndSetSemantics {}.graphicsLayer {
-        val gap = state.gap
-        val available = abs(gap)
-        val required = if (scene.strip) size.height else size.width
-        alpha = ((available - required) / 32.dp.toPx()).coerceIn(0f, 1f)
-        if (scene.strip) translationY = (direction * scene.view.height - gap) / 2f
-        else translationX = (direction * scene.view.width - gap) / 2f
-    }, color = muted, style = MaterialTheme.typography.titleSmall)
+    Text(label, Modifier.inGap(below = loading).clearAndSetSemantics {},
+        color = muted, style = MaterialTheme.typography.titleSmall)
 }
 
 private fun ReaderState.handleKey(event: KeyEvent, tv: Boolean): Boolean {
@@ -280,10 +315,11 @@ private fun ReaderState.handleKey(event: KeyEvent, tv: Boolean): Boolean {
     return true
 }
 
-private fun Modifier.readerGestures(state: ReaderState) = pointerInput(state) {
+private fun Modifier.readerGestures(state: ReaderState, fling: FlingBehavior) = pointerInput(state, fling) {
     awaitEachGesture {
         val down = awaitFirstDown()
-        state.beginGesture()
+        val braking = state.beginGesture()
+        val tracker = if (state.scene?.strip == true) VelocityTracker().apply { addPointerInputChange(down) } else null
         var amount = Offset.Zero
         var moving = false
         var pinch = false
@@ -294,6 +330,7 @@ private fun Modifier.readerGestures(state: ReaderState) = pointerInput(state) {
             // calculatePan excludes a lifting finger. Include its last
             // displacement, and the distance accumulated before touch slop.
             val finger = event.changes.singleOrNull()?.takeUnless { pinch }
+            if (finger != null) tracker?.addPointerInputChange(finger)
             val delta = if (finger != null) finger.position - finger.previousPosition else event.calculatePan()
             amount += delta
             val travel = if (moving || pinch) delta else amount
@@ -315,8 +352,15 @@ private fun Modifier.readerGestures(state: ReaderState) = pointerInput(state) {
         } while (event.changes.any { it.pressed })
         val elapsed = event.changes.first().uptimeMillis - down.uptimeMillis
         if (moving) {
-            state.settle(elapsed < 225 && abs(state.stroke) > size.width * .09f)
-        } else if (elapsed < viewConfiguration.longPressTimeoutMillis) {
+            // The same touch can cross from a strip into an ordinary chapter.
+            if (state.scene?.strip != true) {
+                state.settle(elapsed < 225 && abs(state.stroke) > size.width * .09f)
+            } else if (tracker != null && !pinch && elapsed >= 16) {
+                val speed = -tracker.calculateVelocity().y
+                val max = viewConfiguration.maximumFlingVelocity
+                if (abs(speed) >= viewConfiguration.minimumFlingVelocity) state.fling(speed.coerceIn(-max, max), fling)
+            }
+        } else if (!braking && elapsed < viewConfiguration.longPressTimeoutMillis) {
             val x = down.position.x / size.width
             when {
                 state.scene == null -> Unit
@@ -330,7 +374,7 @@ private fun Modifier.readerGestures(state: ReaderState) = pointerInput(state) {
 }
 
 @Composable
-private fun PhoneTools(state: ReaderState, pos: Position, onBack: () -> Unit) {
+private fun PhoneTools(state: ReaderState, pos: Position, loading: Boolean, onBack: () -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     BackHandler(expanded) { expanded = false }
     val total = pos.book.data.total
@@ -345,6 +389,7 @@ private fun PhoneTools(state: ReaderState, pos: Position, onBack: () -> Unit) {
                 Text(pos.book.member.caption(), Modifier.weight(1f).padding(end = 8.dp),
                     color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyLarge,
                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (loading) LoadingRing(Modifier.padding(end = 6.dp).size(14.dp))
                 Text("${pos.page} / $total", Modifier.padding(end = 12.dp), color = mint,
                     fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
             }

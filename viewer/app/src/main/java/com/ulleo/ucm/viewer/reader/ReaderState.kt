@@ -4,6 +4,8 @@ import android.content.SharedPreferences
 import android.view.ViewConfiguration
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.FlingBehavior
+import androidx.compose.foundation.gestures.ScrollScope
 import androidx.compose.runtime.*
 import androidx.core.content.edit
 import androidx.compose.ui.geometry.Offset
@@ -75,16 +77,20 @@ internal class ReaderState(
     val stripPreview: Float get() {
         val current = scene ?: return 0f
         if (!current.strip || problem != null) return 0f
-        val first = current.tiles.first().slice
-        val last = current.tiles.last().slice
-        val height = current.view.height
-        val atStart = first.part == 0 && first.pos.page == 1 && first.pos.book.member == members.firstOrNull()
+        return current.limitScroll(pendingScroll)
+    }
+
+    private fun Scene.limitScroll(distance: Float): Float {
+        val first = tiles.first().slice
+        val last = tiles.last().slice
+        val height = view.height
+        val atStart = first.part == 0 && first.pos.page == 1 && first.pos.book.member == members.firstOrNull { it.readable }
         val atEnd = last.part + 1 == last.pos.size.parts && last.pos.page == last.pos.book.data.total &&
-            last.pos.book.member == members.lastOrNull()
+            last.pos.book.member == members.lastOrNull { it.readable }
         val lower = if (atStart) first.top.coerceAtMost(0) else -height
-        val upper = if (atEnd || current.boundary != null || current.blocked != null)
+        val upper = if (atEnd || boundary != null || blocked != null)
             (last.bottom - height).coerceAtLeast(0) else height
-        return pendingScroll.coerceIn(lower.toFloat(), upper.toFloat())
+        return distance.coerceIn(lower.toFloat(), upper.toFloat())
     }
 
     // Signed amount of empty space at the leading (-) or trailing (+) edge.
@@ -151,6 +157,7 @@ internal class ReaderState(
 
     fun resize(size: IntSize) {
         if (size == targetSize || size.width == 0 || size.height == 0) return
+        stopFling()
         targetSize = size
         fitWindow()
     }
@@ -193,7 +200,7 @@ internal class ReaderState(
         message = scope.launch { delay(1800); notice = "" }
     }
 
-    private fun submit(action: (suspend () -> Unit)? = null) {
+    private fun submit(start: CoroutineStart = CoroutineStart.DEFAULT, action: (suspend () -> Unit)? = null) {
         if (turning) {
             clearTurns()
             resetDrag()
@@ -204,7 +211,7 @@ internal class ReaderState(
         loading = false
         problem = null
         retryAction = action
-        work = scope.launch {
+        work = scope.launch(start = start) {
             // A cancelled loading indicator must not keep work active and
             // swallow the first scroll after the scene has been displayed.
             val request = coroutineContext.job
@@ -270,13 +277,28 @@ internal class ReaderState(
         retainWindow()
     }
 
-    fun tileVisible(layout: Scene, slice: Slice): Boolean {
+    data class PageTransform(val shift: Float, val scale: Float)
+
+    // Keep drawing, playback and progress on the same geometry. While
+    // waiting, resist the pull and keep the far edge inside the viewport.
+    fun pageTransform(layout: Scene, reveal: Float): PageTransform {
+        // The page may be narrower than the window before zooming.
+        val width = layout.tiles.first().slice.width
+        val x = translation
+        val shift = x * reveal
+        val distance = x - shift
+        val pull = distance / (1f + abs(distance) / (width * .016f))
+        return PageTransform(pan.x + shift + pull, zoom + 2 * abs(pull) / width)
+    }
+
+    fun tileVisible(layout: Scene, slice: Slice, reveal: Float = 1f): Boolean {
         if (!layout.strip) {
             // A narrow picture can leave a landscape viewport before the page does.
             val width = layout.view.width
             val center = width / 2f
-            val left = center + pan.x + translation + ((width - slice.width) / 2 - center) * zoom
-            return left < width && left + slice.width * zoom > 0f
+            val transform = pageTransform(layout, reveal)
+            val left = center + transform.shift + ((width - slice.width) / 2 - center) * transform.scale
+            return left < width && left + slice.width * transform.scale > 0f
         }
         val current = scene ?: return false
         val shift = current.offset - layout.offset + stripPreview
@@ -285,12 +307,12 @@ internal class ReaderState(
 
     // Called after the window's content has actually been drawn. A preview,
     // failed navigation or an animation frame never advances reading history.
-    fun shown(drawn: Scene) {
+    fun shown(drawn: Scene, reveal: Float = 1f) {
         if (drawn !== scene || !foreground || drawn === lastDrawn || problem != null) return
         // An intermediate seam can already be off screen when its load
         // finishes. Only record the settled set of visible tiles.
         if (drawn.strip && abs(pendingScroll) >= 1f) return
-        if (!drawn.strip && !tileVisible(drawn, drawn.tiles.first().slice)) return
+        if (!drawn.strip && !tileVisible(drawn, drawn.tiles.first().slice, reveal)) return
         val previous = lastDrawn
         val last = previous?.anchor
         lastDrawn = drawn
@@ -391,6 +413,7 @@ internal class ReaderState(
     }
 
     fun layout(mode: ReadingMode? = null) {
+        stopFling()
         val current = scene ?: return
         tools = false
         if (mode != null) prefs.edit { putString(key(current.pos.book.member), mode.name) }
@@ -399,11 +422,13 @@ internal class ReaderState(
     }
 
     fun chapter(member: Member) {
+        stopFling()
         tools = false
         submit { display(window.load(reader.chapter(member))) }
     }
 
     fun jump(page: Int) {
+        stopFling()
         val current = scene ?: return
         tools = false
         if (page != current.pos.page) {
@@ -428,6 +453,7 @@ internal class ReaderState(
     }
 
     fun step(direction: Int, vertical: Boolean = false) {
+        stopFling()
         val current = scene ?: return
         if (problem != null || !foreground) return
         forward = direction
@@ -464,11 +490,13 @@ internal class ReaderState(
     }
 
     private fun reject(error: ViewerFailure, target: Position?) {
+        // A failed coast step needs its retry action just like a finger drag.
+        problem = error
+        stopFling()
         releaseVolume()
         clearTurns()
         resetDrag()
         reader.clearPrepared()
-        problem = error
         failed = target
         if (error.code != "updated") return
         if (replacement == null) replacement = Replacement(error, reopenLocation() ?: start)
@@ -498,7 +526,7 @@ internal class ReaderState(
                 val reopened = reader.reopen(resume)
                 display(window.load(reopened, resume = resume))
             }
-        } else retryAction?.let { submit(it) } ?: if (current == null) startReading()
+        } else retryAction?.let { submit(action = it) } ?: if (current == null) startReading()
         else submit { display(window.load(current.pos, resume = current.location())) }
     }
 
@@ -571,7 +599,9 @@ internal class ReaderState(
         previewFailed = false
         preview = null
         forward = direction
-        submit {
+        // A fresh, decoded neighbour can be published in this input event.
+        // A cache miss suspends on the usual network or decode dispatcher.
+        submit(start = CoroutineStart.UNDISPATCHED) {
             val adjacent = try {
                 next(current.pos, direction)
             } catch (failure: ViewerFailure) {
@@ -604,7 +634,9 @@ internal class ReaderState(
                 // motion while the next page is being checked, just as during
                 // a live drag. Only the page number can fill the gap so far.
                 val target = coroutineScope {
-                    val incoming = async { next(current.pos, direction) }
+                    val incoming = async {
+                        next(current.pos, direction).also { preview = it }
+                    }
                     animate(0f, -direction * bounds.width * .5f, animationSpec = tween(95)) { value, _ ->
                         drag = value
                     }
@@ -747,13 +779,58 @@ internal class ReaderState(
         }
     }
 
-    fun beginGesture() {
+    private var coast: Job? = null
+    private var coastLoad: Job? = null
+
+    private fun stopFling(): Boolean {
+        // A seam request can outlive the decay. Withdraw only a pending
+        // frame started by inertia, never a finger drag or volume step.
+        val pending = coastLoad?.isActive == true && work === coastLoad && problem == null
+        val braking = coast?.isActive == true || pending
+        coast?.cancel()
+        coast = null
+        coastLoad = null
+        if (pending) {
+            pendingScroll = 0f
+            work?.cancel()
+            loading = false
+            retryAction = null
+        }
+        return braking
+    }
+
+    // Use the same decay as Compose lists. One frame may start a seam
+    // load, but never queue several screens of motion behind slow I/O.
+    fun fling(velocity: Float, behavior: FlingBehavior) {
+        if (!foreground || tv || problem != null || scene?.strip != true) return
+        stopFling()
+        coast = scope.launch {
+            val strip = object : ScrollScope {
+                override fun scrollBy(pixels: Float): Float {
+                    val frame = scene ?: return 0f
+                    if (!frame.strip || problem != null || work?.isActive == true) return 0f
+                    val move = frame.limitScroll(pixels)
+                    if (move != 0f) {
+                        scroll(move)
+                        coastLoad = work?.takeIf { it.isActive }
+                    }
+                    return move
+                }
+            }
+            with(behavior) { strip.performFling(velocity) }
+        }
+    }
+
+    fun beginGesture(): Boolean {
+        val braking = stopFling()
         initialDrag = 0f
         releaseVolume()
         gesture++
+        return braking
     }
 
     fun pause() {
+        stopFling()
         releaseVolume()
         flush()
         tap?.cancel()
