@@ -5,12 +5,12 @@
 ## 决策与文档同步
 
 - 需求或实现决策确定、变更时，及时在对应项目文档记录结论、原因和适用边界，替换已失效的说明。将待讨论的设想与已实现行为分开。
-- 在同一项改动中同步更新受影响的文档。用户操作、默认值和限制写入 [README](README.md)，实现流程、代码入口和验证方法写入[开发速查](docs/development.md)，领域规则与关键取舍写入[领域文档](docs/agents/domain.md)。
+- 在同一项改动中同步更新受影响的文档。[README](README.md) 只介绍应用、安装与快速上手，开发内容只保留一个文档入口。详细操作、默认值和限制写入[操作手册](docs/operations.md)，实现流程、代码入口、验证和发布写入[开发文档](docs/development.md)，领域规则与关键取舍写入[领域文档](docs/agents/domain.md)。
 - 交付前对照实际差异、界面文案和测试核对文档，确认相关说明一致、链接有效。
 
 ## 安装与验证
 
-从仓库根目录执行，依赖 Go 1.27+、Node.js 22 和 npm。平台要求、工作库设置和启动验收见 [README.md](README.md)。
+从仓库根目录执行，依赖 Go 1.27+、Node.js 22 和 npm。按需查阅[构建环境](docs/development.md#本地构建与启动)、[工作库设置](docs/operations.md#新建工作库)和[启动验收](docs/development.md#在本地验证应用启动和工作库恢复)。
 
 ```sh
 npm ci
