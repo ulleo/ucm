@@ -151,7 +151,8 @@ internal class ReaderState(
     val index get() = members.indexOfFirst { it.bookId == (placeholder ?: scene?.pos)?.book?.member?.bookId }
 
     private fun key(member: Member) = with(remote.library) {
-        "${remote.computerId}/$workspaceId/$targetId/${member.registration}"
+        val book = "${remote.computerId}/$workspaceId/$targetId/${member.registration}"
+        if (tv) "tv/$book" else book
     }
 
     fun mode(member: Member) = ReadingMode.entries.firstOrNull {
@@ -159,7 +160,7 @@ internal class ReaderState(
     } ?: ReadingMode.Auto
 
     private fun viewport(pos: Position): Viewport {
-        val mode = if (tv) ReadingMode.Auto else mode(pos.book.member)
+        val mode = mode(pos.book.member)
         val strip = mode == ReadingMode.Strip || mode == ReadingMode.Auto && pos.book.data.strip
         val layout = when {
             strip -> Layout.Strip
@@ -281,8 +282,8 @@ internal class ReaderState(
         placeholderOffset = 0f
         stripTravel = null
         val before = scene
+        if (tv && next.strip) wide = false
         if (before != null && before.pos.book != next.pos.book) {
-            if (next.strip && tv) wide = false
             hint(next.pos.book.member.caption())
         }
         if (before?.pos != next.pos || before.view != next.view) {
@@ -510,7 +511,7 @@ internal class ReaderState(
 
     private suspend fun next(from: Position, direction: Int): Scene? {
         val to = reader.turn(from, direction) ?: return null
-        if (viewport(from).layout == Layout.Strip && !to.book.data.strip && tv) wide = false
+        if (tv && viewport(from).layout == Layout.Strip && viewport(to).layout != Layout.Strip) wide = false
         val view = viewport(to)
         return window.load(to, if (direction < 0) view.bottom(to) else 0)
     }
@@ -603,10 +604,10 @@ internal class ReaderState(
         ahead?.cancel()
         reader.clearPrepared()
         failed = target
+        if (tv || error.code == "updated") tools = false
         if (error.code != "updated") return
         if (replacement == null) replacement = Replacement(error, reopenLocation() ?: start)
         tap?.cancel()
-        tools = false
         pendingScroll = 0f
         flush()
         layoutScene = null

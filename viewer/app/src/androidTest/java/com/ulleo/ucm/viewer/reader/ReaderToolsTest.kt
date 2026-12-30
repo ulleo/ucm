@@ -15,16 +15,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ulleo.ucm.viewer.*
 import com.ulleo.ucm.viewer.shelf.Member
+import com.ulleo.ucm.viewer.shelf.ReadingProgress
 import com.ulleo.ucm.viewer.shelf.ReadingStart
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.Json
@@ -64,13 +68,15 @@ class ReaderToolsTest {
         return (0 until root.childCount).firstNotNullOfOrNull { find(name, root.getChild(it)) }
     }
 
-    private fun await(name: String): AccessibilityNodeInfo {
+    private fun await(name: String, focused: Boolean = false): AccessibilityNodeInfo {
         val deadline = SystemClock.uptimeMillis() + 5000
         while (SystemClock.uptimeMillis() < deadline) {
-            find(name)?.let { return it }
+            find(name)?.let { node ->
+                if (!focused || generateSequence(node) { it.parent }.any { it.isFocused }) return node
+            }
             SystemClock.sleep(50)
         }
-        error("未显示 $name")
+        error(if (focused) "焦点未到达 $name" else "未显示 $name")
     }
 
     private fun click(name: String) {
@@ -79,28 +85,36 @@ class ReaderToolsTest {
         assertTrue(name, control.performAction(AccessibilityNodeInfo.ACTION_CLICK))
     }
 
-    private fun inReader(remote: ViewerRemote = desktop, verify: (MainActivity) -> Unit) {
+    private fun inReader(
+        remote: ViewerRemote = desktop, tv: Boolean = false, total: Int = 3, short: Boolean = false,
+        onProgress: (ReadingProgress) -> Unit = {}, onBack: () -> Unit = {}, verify: (MainActivity) -> Unit,
+    ) {
         val intent = Intent(test.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val activity = test.startActivitySync(intent) as MainActivity
+        val wasInTouchMode = activity.window.decorView.isInTouchMode
         val prefs = test.context.getSharedPreferences("reader-tools-test", 0)
         prefs.edit().clear().apply()
         val context = object : ContextWrapper(activity) {
             override fun getSharedPreferences(name: String, mode: Int) = prefs
         }
         try {
+            // Dispatching keys directly bypasses Android's switch to D-pad focus.
+            if (tv) test.setInTouchMode(false)
             test.runOnMainSync {
                 activity.setContent {
                     CompositionLocalProvider(LocalContext provides context) {
-                        // The host connection form can still be dismissing its IME on API 26.
-                        Box(Modifier.consumeWindowInsets(WindowInsets.ime)) {
-                            ViewerTheme(false) { ReaderScreen(remote, false, ReadingStart("", member), {}, {}) }
+                        // The host connection form can still be dismissing its IME.
+                        val bounds = if (short) Modifier.requiredHeight(210.dp) else Modifier
+                        Box(bounds.consumeWindowInsets(WindowInsets.ime)) {
+                            ViewerTheme(tv) { ReaderScreen(remote, tv, ReadingStart("", member), onProgress, onBack) }
                         }
                     }
                 }
             }
-            await("1 / 3")
+            await("1 / $total")
             verify(activity)
         } finally {
+            if (tv) test.setInTouchMode(wasInTouchMode)
             test.runOnMainSync { activity.finish() }
         }
     }
@@ -144,6 +158,153 @@ class ReaderToolsTest {
         override suspend fun fetch(path: String, body: String): ViewerBytes {
             if (JSONObject(body).getInt("page") == 2) ready.await()
             return desktop.fetch(path, body)
+        }
+    }
+
+    private fun MainActivity.remoteKey(code: Int, action: Int? = null) {
+        val actions = if (action == null) listOf(KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP) else listOf(action)
+        for (event in actions) test.runOnMainSync { window.superDispatchKeyEvent(KeyEvent(event, code)) }
+    }
+
+    private fun MainActivity.openTools() {
+        remoteKey(KeyEvent.KEYCODE_DPAD_CENTER)
+        await("阅读进度", focused = true)
+    }
+
+    private fun MainActivity.confirm() {
+        remoteKey(KeyEvent.KEYCODE_DPAD_CENTER)
+        ui.waitForIdle(150, 2000)
+        assertNull(find("阅读进度"))
+    }
+
+    @Test fun televisionSliderPreviewsCancelsAndJumpsPastPendingPages() {
+        val ready = CompletableDeferred<Unit>()
+        val history = CopyOnWriteArrayList<Int>()
+        inReader(slowSecondPage(ready), tv = true, onProgress = { history += it.page }) { activity ->
+            activity.openTools()
+            assertNull(find("音量键翻页"))
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_LEFT)
+            await("第 1 页")
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+            await("第 2 页")
+            assertNotNull(find("1 / 3"))
+            test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+            ui.waitForIdle(150, 2000)
+            assertNull(find("阅读进度"))
+            activity.openTools()
+            await("第 1 页")
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+            activity.confirm()
+            await("2 / 3")
+            await("第 2 页")
+            assertEquals(listOf(1), history)
+            activity.openTools()
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+            await("第 3 页")
+            activity.confirm()
+            await("3 / 3")
+            ready.complete(Unit)
+            ui.waitForIdle(250, 3000)
+            assertNotNull(find("3 / 3"))
+            assertEquals(listOf(1, 3), history)
+        }
+    }
+
+    @Test fun televisionPageFailureDismissesPreviewAndReturnsOnFirstBack() {
+        val ready = CompletableDeferred<Unit>()
+        var left = false
+        inReader(slowSecondPage(ready), tv = true, onBack = { left = true }) { activity ->
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+            await("2 / 3")
+            activity.openTools()
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+            await("第 3 页")
+            ready.completeExceptionally(ViewerFailure("offline", "连接已断开"))
+            await("重试", focused = true)
+            assertNull(find("阅读进度"))
+            assertFalse(left)
+            test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+            assertTrue(left)
+        }
+    }
+
+    private fun book(
+        total: Int, members: List<Member> = listOf(member), remote: ViewerRemote = desktop,
+    ) = object : ViewerRemote by remote {
+        override suspend fun post(path: String, body: String): String {
+            if (path != "open") return desktop.post(path, body)
+            return Json.encodeToString(Session(JSONObject(body).getString("bookId"), "v", 1, members, total,
+                false, List(total) { PageSize(300, 100, 1) }))
+        }
+    }
+
+    @Test fun televisionSliderAcceleratesAndStopsOnRelease() {
+        val ready = CompletableDeferred<Unit>()
+        val shown = CompletableFuture<Unit>()
+        inReader(book(60, remote = slowSecondPage(ready)), tv = true, total = 60,
+            onProgress = { if (it.page == 2) shown.complete(Unit) }) { activity ->
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+            await("2 / 60")
+            activity.openTools()
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.ACTION_DOWN)
+            await("第 3 页")
+            // The first repeat advances by three pages. Some Android
+            // versions only expose the target through its visible label.
+            fun accelerated() = (6 until 60 step 3).firstOrNull { find("第 $it 页") != null }
+            val deadline = SystemClock.uptimeMillis() + 3000
+            while (accelerated() == null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.ACTION_UP)
+            ui.waitForIdle(150, 2000)
+            val page = requireNotNull(accelerated())
+            ready.complete(Unit)
+            shown.get(3, TimeUnit.SECONDS)
+            SystemClock.sleep(400)
+            assertNotNull(find("第 $page 页"))
+            assertNotNull(find("2 / 60"))
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_LEFT)
+            await("第 ${page - 1} 页")
+            activity.confirm()
+            await("${page - 1} / 60")
+        }
+    }
+
+    @Test fun televisionModesAndChapterControlsFollowFocus() {
+        val second = Member("other", "other-path", "合成第二章", readable = true)
+        inReader(book(3, listOf(member, second)), tv = true, short = true) { activity ->
+            fun focus(code: Int, label: String) {
+                activity.remoteKey(code)
+                await(label, focused = true)
+            }
+            activity.openTools()
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "自动识别")
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "适宽")
+            activity.confirm()
+            activity.openTools()
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "自动识别")
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "整页")
+            focus(KeyEvent.KEYCODE_DPAD_UP, "自动识别")
+            focus(KeyEvent.KEYCODE_DPAD_RIGHT, "左右翻页")
+            focus(KeyEvent.KEYCODE_DPAD_RIGHT, "上下连读")
+            activity.confirm()
+            activity.openTools()
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "自动识别")
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "继续阅读")
+            focus(KeyEvent.KEYCODE_DPAD_RIGHT, "下一章")
+            activity.confirm()
+            activity.openTools()
+            await(second.title)
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "自动识别")
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "适宽")
+            activity.confirm()
+            activity.openTools()
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "自动识别")
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "整页")
+            focus(KeyEvent.KEYCODE_DPAD_RIGHT, "上一章")
+            activity.confirm()
+            activity.openTools()
+            await(member.title)
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "自动识别")
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "继续阅读")
         }
     }
 
