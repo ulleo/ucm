@@ -1093,6 +1093,46 @@ class WindowTest {
         assertEquals(chapters[2], regular.pos.book.member)
     }
 
+    @Test fun televisionRemembersEachBooksModeSeparatelyFromPhone() = runBlocking {
+        val modes = InstrumentationRegistry.getInstrumentation().context.getSharedPreferences("tv-reader-modes", 0)
+        modes.edit().clear().apply()
+        fun reader(tv: Boolean) = ReaderState(this, Desktop(), modes, entry, tv) {}
+        val original = reader(true)
+        try {
+            withTimeout(3000) {
+                original.resume()
+                original.resize(IntSize(100, 400))
+                while (original.scene == null) delay(5)
+                assertTrue(original.scene!!.strip)
+                original.layout(ReadingMode.Pages)
+                while (original.scene!!.strip) delay(5)
+                assertEquals(ReadingMode.Auto, reader(false).mode(chapters.first()))
+            }
+        } finally {
+            original.close()
+        }
+        val reopened = reader(true)
+        try {
+            withTimeout(3000) {
+                reopened.resume()
+                reopened.resize(IntSize(100, 400))
+                while (reopened.scene == null) delay(5)
+                assertFalse(reopened.scene!!.strip)
+                reopened.step(1)
+                while (reopened.index != 1) delay(5)
+                assertTrue(reopened.scene!!.strip)
+                reopened.step(-1)
+                while (reopened.index != 0) delay(5)
+                assertFalse(reopened.scene!!.strip)
+                reopened.layout(ReadingMode.Auto)
+                while (!reopened.scene!!.strip) delay(5)
+            }
+        } finally {
+            reopened.close()
+            modes.edit().clear().apply()
+        }
+    }
+
     @Test fun phoneOffersOrdinaryChapterAfterAnExactOrOversizedScrollAndTvTurns() = runBlocking {
         for (input in listOf("volume", "touch", "overshoot", "tv")) withTimeout(3000) {
             val tv = input == "tv"

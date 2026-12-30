@@ -14,6 +14,7 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -28,6 +29,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -35,7 +37,10 @@ import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -56,6 +61,7 @@ import com.ulleo.ucm.viewer.shelf.ReadingProgress
 import com.ulleo.ucm.viewer.shelf.ReadingStart
 import com.ulleo.ucm.viewer.shelf.ShelfCache
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -116,7 +122,9 @@ internal fun ReaderScreen(
             }
         }
     }
+    val input = LocalInputModeManager.current
     LaunchedEffect(state.tools, issue) {
+        if (tv) input.requestInputMode(InputMode.Keyboard)
         if (!state.tools && issue == null) focus.requestFocus()
     }
     val minGap = with(LocalDensity.current) { 32.dp.toPx() }
@@ -128,7 +136,8 @@ internal fun ReaderScreen(
         .onPreviewKeyEvent { state.handleKey(it, tv) }) {
         val gestures = if (tv || issue != null) Modifier
             else Modifier.readerGestures(state, ScrollableDefaults.flingBehavior())
-        Box(Modifier.fillMaxSize().clipToBounds().focusRequester(focus).focusable()
+        Box(Modifier.fillMaxSize().clipToBounds().focusRequester(focus)
+            .focusable(enabled = !tv || !state.tools && issue == null)
             .then(gestures)) {
             if (scene != null) {
                 val preview = state.preview
@@ -194,15 +203,14 @@ internal fun ReaderScreen(
             }
         }
         if (scene != null && !state.tools && issue == null) {
-            if (!tv) {
-                Row(Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(12.dp)
-                    .background(panel.copy(alpha = .78f), rounded).padding(9.dp, 3.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    val pos = waiting ?: scene.pos
-                    if (state.loading && !loadingInGap) LoadingRing(Modifier.padding(end = 6.dp).size(14.dp))
-                    Text("${pos.page} / ${pos.book.data.total}",
-                        color = Color.White, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.Medium)
-                }
+            Row(Modifier.align(Alignment.BottomEnd).safeDrawingPadding().padding(if (tv) 22.dp else 12.dp)
+                .background(panel.copy(alpha = .78f), rounded).padding(9.dp, 3.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                val pos = waiting ?: scene.pos
+                if (!tv && state.loading && !loadingInGap) LoadingRing(Modifier.padding(end = 6.dp).size(14.dp))
+                Text("${pos.page} / ${pos.book.data.total}", color = Color.White,
+                    fontSize = if (tv) 15.sp else 12.sp, lineHeight = if (tv) 20.sp else 16.sp,
+                    fontWeight = FontWeight.Medium)
             }
             if (waiting == null && scene.boundary != null && !tv) {
                 Action("进入下一章  ›", Modifier.align(Alignment.BottomCenter).padding(18.dp)) {
@@ -225,9 +233,9 @@ internal fun ReaderScreen(
                 Text("  正在读取…", color = Color.White)
             }
         }
-        if (state.tools && scene != null) {
+        if (state.tools && scene != null && issue == null) {
             if (tv) TelevisionTools(state, scene, leave)
-            else if (issue == null) PhoneTools(state, waiting ?: scene.pos, state.loading && !loadingInGap, leave)
+            else PhoneTools(state, waiting ?: scene.pos, state.loading && !loadingInGap, leave)
         }
         if (issue != null) {
             Column(Modifier.align(Alignment.Center).padding(22.dp).widthIn(max = 460.dp)
@@ -514,52 +522,136 @@ private fun PageSlider(pos: Position, onJump: (Int) -> Unit) {
 }
 
 @Composable
-private fun BoxScope.TelevisionTools(state: ReaderState, scene: Scene, onBack: () -> Unit) {
+private fun TelevisionTools(state: ReaderState, scene: Scene, onBack: () -> Unit) {
     val pos = state.placeholder ?: scene.pos
     val member = pos.book.member
     val total = pos.book.data.total
-    Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().background(panel).padding(30.dp, 12.dp),
-        verticalAlignment = Alignment.CenterVertically) {
-        Action("‹  返回", action = onBack)
-        Text(member.caption(), Modifier.weight(1f).padding(horizontal = 12.dp), fontWeight = FontWeight.SemiBold,
-            color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (state.loading) LoadingRing(Modifier.padding(end = 8.dp).size(18.dp))
-        Text("${pos.page} / $total", color = mint, fontWeight = FontWeight.Bold)
-    }
-    Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(panel)
-        .heightIn(max = 300.dp).verticalScroll(rememberScrollState()).padding(30.dp, 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (!scene.strip) {
-                Action(if (scene.view.layout == Layout.Width) "整页" else "适宽", focus = true) { state.layout() }
+    val modes = remember { FocusRequester() }
+    val current = state.mode(member)
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().background(panel).padding(30.dp, 12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Action("‹  返回", action = onBack)
+            Text(member.caption(), Modifier.weight(1f).padding(horizontal = 12.dp), fontWeight = FontWeight.SemiBold,
+                color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (state.loading) LoadingRing(Modifier.padding(end = 8.dp).size(18.dp))
+            Text("${pos.page} / $total", color = mint, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.weight(1f))
+        Column(Modifier.fillMaxWidth().background(panel).verticalScroll(rememberScrollState()).padding(30.dp, 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (total > 1) TelevisionProgress(state, pos, modes)
+            Text("本册阅读模式", color = muted, fontSize = 14.sp)
+            FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (mode in ReadingMode.entries) {
+                    val first = mode == ReadingMode.Auto
+                    Action(mode.label, if (first) Modifier.focusRequester(modes) else Modifier,
+                        focus = first && total == 1, selected = mode == current) {
+                        if (mode == current) state.tools = false else state.layout(mode)
+                    }
+                }
             }
-            if (scene.strip) Action("继续阅读", focus = true) { state.tools = false }
-            state.members.getOrNull(state.index - 1)?.let { previous ->
-                Action("上一章") { state.chapter(previous) }
-            }
-            state.members.getOrNull(state.index + 1)?.let { next ->
-                Action("下一章") { state.chapter(next) }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (scene.strip) Action("继续阅读") { state.tools = false }
+                else Action(if (scene.view.layout == Layout.Width) "整页" else "适宽") { state.layout() }
+                state.members.getOrNull(state.index - 1)?.let { previous ->
+                    Action("上一章") { state.chapter(previous) }
+                }
+                state.members.getOrNull(state.index + 1)?.let { next ->
+                    Action("下一章") { state.chapter(next) }
+                }
             }
         }
-        Text(if (scene.strip) "方向键上下滚动" else "左右翻页  ·  上下阅读  ·  返回收起工具",
-            fontSize = 14.sp, color = muted)
+    }
+}
+
+@Composable
+private fun TelevisionProgress(state: ReaderState, pos: Position, modes: FocusRequester) {
+    val total = pos.book.data.total
+    // Follow incoming pages until the user starts seeking. A delayed
+    // scroll within this book must not replace the chosen target.
+    var preview by remember(pos.book) { mutableStateOf<Int?>(null) }
+    fun page() = preview ?: pos.page
+    var held by remember(pos.book) { mutableIntStateOf(0) }
+    val focus = remember { FocusRequester() }
+    val manager = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    val active = focused && state.foreground && LocalWindowInfo.current.isWindowFocused
+    val timeout = LocalViewConfiguration.current.longPressTimeoutMillis
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    // Some remotes do not send repeat events. A hold covers the book in
+    // around twenty steps, without issuing a page request until confirmation.
+    LaunchedEffect(pos.book, active, held) {
+        if (!active) held = 0
+        if (held == 0) return@LaunchedEffect
+        delay(timeout)
+        val step = (total / 20).coerceAtLeast(1)
+        while (held != 0) {
+            val next = (page() + held * step).coerceIn(1, total)
+            if (next == page()) break
+            preview = next
+            delay(180)
+        }
+    }
+    fun handle(event: KeyEvent): Boolean {
+        val down = event.type == KeyEventType.KeyDown
+        val first = down && event.nativeKeyEvent.repeatCount == 0
+        when (val code = event.nativeKeyEvent.keyCode) {
+            AndroidKey.KEYCODE_DPAD_LEFT, AndroidKey.KEYCODE_DPAD_RIGHT -> {
+                val direction = if (code == AndroidKey.KEYCODE_DPAD_LEFT) -1 else 1
+                if (first && held != direction) {
+                    held = direction
+                    preview = (page() + direction).coerceIn(1, total)
+                } else if (!down && held == direction) held = 0
+            }
+            // Material's default slider also changes its value on up/down.
+            AndroidKey.KEYCODE_DPAD_UP, AndroidKey.KEYCODE_DPAD_DOWN -> if (first) {
+                if (code == AndroidKey.KEYCODE_DPAD_DOWN) modes.requestFocus()
+                else manager.moveFocus(FocusDirection.Up)
+            }
+            AndroidKey.KEYCODE_DPAD_CENTER, AndroidKey.KEYCODE_ENTER, AndroidKey.KEYCODE_NUMPAD_ENTER ->
+                if (first) state.jump(page())
+            else -> return false
+        }
+        return true
+    }
+    Column(Modifier.fillMaxWidth().background(if (focused) Color(0xFF263941) else Color.Transparent, rounded)
+        .border(2.dp, if (focused) mint else Color.Transparent, rounded).padding(horizontal = 14.dp, vertical = 6.dp)) {
+        Text("左右选页  ·  长按快进或快退  ·  确认跳页  ·  返回取消", color = muted, fontSize = 14.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Slider(page().toFloat(), { preview = it.roundToInt() }, valueRange = 1f..total.toFloat(),
+                onValueChangeFinished = { state.jump(page()) },
+                modifier = Modifier.weight(1f).focusRequester(focus).onFocusChanged {
+                    focused = it.isFocused
+                    if (!focused) {
+                        held = 0
+                        preview = null
+                    }
+                }.onPreviewKeyEvent(::handle).semantics { contentDescription = "阅读进度" })
+            Text("第 ${page()} 页", Modifier.padding(start = 12.dp), color = mint, fontWeight = FontWeight.Bold)
+        }
     }
 }
 
 @Composable
 private fun Action(
     label: String, modifier: Modifier = Modifier,
-    focus: Boolean = false, action: () -> Unit,
+    focus: Boolean = false, selected: Boolean? = null, action: () -> Unit,
 ) {
     val request = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     if (focus) LaunchedEffect(Unit) { request.requestFocus() }
     val bg = if (focused) mint else Color(0xFF263941)
-    Box(modifier.focusRequester(request).onFocusChanged { focused = it.isFocused }
-        .background(bg, rounded).clickable(onClick = action).heightIn(min = 46.dp)
-        .padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-        Text(label, fontWeight = FontWeight.SemiBold, color = if (focused) panel else Color.White,
+    val color = if (focused) panel else if (selected == true) mint else Color.White
+    val control = if (selected == null) Modifier.clickable(onClick = action)
+        else Modifier.selectable(selected, role = Role.RadioButton, onClick = action)
+    Row(modifier.focusRequester(request).onFocusChanged { focused = it.isFocused }
+        .background(bg, rounded).then(control).heightIn(min = 46.dp)
+        .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (selected == true) Icon(Icons.Filled.Check, null, Modifier.padding(end = 4.dp).size(16.dp), tint = color)
+        Text(label, fontWeight = FontWeight.SemiBold, color = color,
             fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
