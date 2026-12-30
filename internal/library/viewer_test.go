@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -95,6 +96,7 @@ type viewerMember struct {
 	Tags, Authors, Series                                        []string
 	Language, Category, Notes                                    string
 	TagDetails                                                   []viewerTag
+	TagGroups                                                    []library.ShelfTagGroup
 }
 type viewerTag struct{ Namespace, Name, DisplayName, Icon, NameHash string }
 type viewerCard struct {
@@ -196,13 +198,13 @@ func TestViewerRequestedMetadata(t *testing.T) {
 	v := viewerAt(t, s, t.TempDir())
 	index := ask(t, v, "catalog", body{"operation": "metadata"}, "")
 	card := index.Cards[0]
-	if m := card.Members[0]; m.Notes != "" || m.TagDetails != nil || m.Language != "" || m.Category != "" {
+	if m := card.Members[0]; m.Notes != "" || m.TagDetails != nil || m.TagGroups != nil || m.Language != "" || m.Category != "" {
 		t.Fatal("书目不应返回详情资料", m)
 	}
 	req := body{"epoch": index.Library.Epoch, "cardId": card.CardID}
 	legacy := ask(t, v, "detail", req, "")
 	old := legacy.Card.Members[0]
-	if old.Notes != "" || old.TagDetails != nil || old.Language != "" || old.Category != "" {
+	if old.Notes != "" || old.TagDetails != nil || old.TagGroups != nil || old.Language != "" || old.Category != "" {
 		t.Fatal("普通详情请求不应返回扩展资料", old)
 	}
 	req["operation"], req["version"] = "counts", legacy.Version
@@ -211,7 +213,7 @@ func TestViewerRequestedMetadata(t *testing.T) {
 		t.Fatal("列表页数不可复用包含图标原文的旧详情", counts)
 	}
 	for _, m := range counts.Card.Members {
-		if m.Tags != nil || m.Authors != nil || m.TagDetails != nil || m.Series != nil || m.Group != "" || m.Notes != "" {
+		if m.Tags != nil || m.Authors != nil || m.TagDetails != nil || m.TagGroups != nil || m.Series != nil || m.Group != "" || m.Notes != "" {
 			t.Fatal("列表统计不应包含作品资料", m)
 		}
 	}
@@ -238,20 +240,35 @@ func TestViewerRequestedMetadata(t *testing.T) {
 		old.Tags[0] != "![](https://example.invalid/a)甲" || old.Authors[0] != old.Tags[0] {
 		t.Fatal("扩展资料应清理图标并保留标签身份和关联顺序，普通请求仍沿用原字段", first, old)
 	}
-	if second.Chapter != "2-3" || second.Notes != "夏日" || second.TagDetails == nil || len(second.TagDetails) != 0 {
+	wantGroups := []library.ShelfTagGroup{
+		{Namespace: "artist", Indexes: []int{0}}, {Namespace: "group", Indexes: []int{1}},
+		{Namespace: "cosplayer", Indexes: []int{2}}, {Namespace: "custom", Indexes: []int{3}},
+	}
+	if !reflect.DeepEqual(first.TagGroups, wantGroups) {
+		t.Fatal("完整详情应按册返回标签分组索引", first.TagGroups)
+	}
+	if second.Chapter != "2-3" || second.Notes != "夏日" || second.TagDetails == nil || len(second.TagDetails) != 0 ||
+		second.TagGroups == nil || len(second.TagGroups) != 0 {
 		t.Fatal("应按册读取资料，缺少标签时返回空数组", second)
 	}
 	req["version"] = got.Version
 	if !ask(t, v, "detail", req, "").Unchanged {
 		t.Fatal("扩展详情版本不稳定")
 	}
+	editPack(t, s, "UPDATE tag_definitions SET namespace='language' WHERE id=4")
+	updated := ask(t, v, "detail", req, "")
+	wantGroups[3].Namespace = "language"
+	if updated.Unchanged || updated.Version == got.Version || !reflect.DeepEqual(updated.Card.Members[0].TagGroups, wantGroups) {
+		t.Fatal("只改标签类型也应更新扩展详情版本和分组", updated)
+	}
+	req["version"] = updated.Version
 	editPack(t, s, "UPDATE manga SET notes='改后' WHERE gid='ehv:43'")
 	if changed := ask(t, v, "detail", req, ""); changed.Unchanged || changed.Card.Members[1].Notes != "改后" {
 		t.Fatal("备注变更未使扩展详情失效", changed)
 	}
 	req["operation"], req["version"] = "other", legacy.Version
 	if !ask(t, v, "detail", req, "").Unchanged {
-		t.Fatal("备注变更不应影响普通详情版本")
+		t.Fatal("普通详情内容未变时应复用原版本")
 	}
 }
 
@@ -1068,7 +1085,7 @@ func TestViewerBasicReadOnlyCopy(t *testing.T) {
 		t.Fatal(detail)
 	}
 	req := body{"epoch": got.Library.Epoch, "cardId": got.Cards[0].CardID, "operation": "metadata"}
-	if m := ask(t, v, "detail", req, "").Card.Members[0]; m.Language != "中文" || m.Notes != "" || m.TagDetails == nil || m.Readable {
+	if m := ask(t, v, "detail", req, "").Card.Members[0]; m.Language != "中文" || m.Notes != "" || m.TagDetails == nil || m.TagGroups == nil || m.Readable {
 		t.Fatal("缺少备注列和标签表的只读库仍应返回已有资料", m)
 	}
 	ask(t, v, "open", body{"epoch": got.Library.Epoch, "pathId": "fake", "bookId": "ehv:9"}, "unavailable")

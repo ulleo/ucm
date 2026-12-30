@@ -19,11 +19,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -74,15 +71,6 @@ internal fun FieldRow(
             verticalArrangement = Arrangement.spacedBy(if (tv) 4.dp else 0.dp),
             itemVerticalAlignment = Alignment.CenterVertically) {
             for (tag in if (compact) field.tags.take(2) else field.tags) {
-                val label = buildAnnotatedString {
-                    if (field.includeKind && tag.kind.isNotBlank()) {
-                        withStyle(if (tv) SpanStyle() else SpanStyle(fontSize = 12.sp, fontWeight = FontWeight.Normal)) {
-                            append(tag.kind)
-                            append(" · ")
-                        }
-                    }
-                    append(field.labels[tag])
-                }
                 val content = when {
                     tv -> Modifier.background(colors.surfaceVariant, corners).padding(horizontal = 10.dp, vertical = 7.dp)
                     link -> Modifier.padding(vertical = 3.dp)
@@ -93,7 +81,7 @@ internal fun FieldRow(
                     .heightIn(min = height), contentAlignment = Alignment.CenterStart) {
                     Row(content, verticalAlignment = Alignment.CenterVertically) {
                         TagIcon(tag)
-                        Text(label, color = colors.primary, fontSize = if (primary || tv) 14.sp else 13.sp,
+                        Text(field.labels[tag], color = colors.primary, fontSize = if (primary || tv) 14.sp else 13.sp,
                             fontWeight = FontWeight.Medium, lineHeight = if (primary || tv) 20.sp else 18.sp,
                             maxLines = if (compact) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
                     }

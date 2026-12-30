@@ -2,6 +2,7 @@ package library_test
 
 import (
 	"os"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -70,6 +71,45 @@ func TestShelfReadOnlySearchAndReopen(t *testing.T) {
 	}
 	if _, err := shelf.Detail(cardID); err == nil {
 		t.Error("重开同一库后旧书架不应再返回详情")
+	}
+}
+
+func TestShelfDetailTagGroups(t *testing.T) {
+	books := openBrowsingSample(t, `
+ INSERT INTO manga(gid,title,status,updated_at) VALUES ('ehv:1','春','pending',CURRENT_TIMESTAMP);
+ INSERT INTO tag_definitions VALUES
+ (1,'z','za',NULL),(2,'tag','tea',NULL),(3,'other','blue',NULL),(4,'female','sun',NULL),
+ (5,'male','moon',NULL),(6,'parody','summer',NULL),(7,'character','spring',NULL),
+ (8,'language','zh',NULL),(9,'cosplayer','green',NULL),(10,'group','sky',NULL),
+ (11,'artist','rain',NULL),(12,'a','aa',NULL),(13,'tag','snow',NULL),(14,'z','zb',NULL),(15,'','wind',NULL);
+ INSERT INTO tags SELECT id,'ehv:1',id,NULL FROM tag_definitions;`)
+	shelf, err := library.OpenShelf(books)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err := shelf.Detail("book:ehv:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []library.ShelfTagGroup{
+		{Namespace: "artist", Indexes: []int{10}}, {Namespace: "group", Indexes: []int{9}},
+		{Namespace: "cosplayer", Indexes: []int{8}}, {Namespace: "language", Indexes: []int{7}},
+		{Namespace: "character", Indexes: []int{6}}, {Namespace: "parody", Indexes: []int{5}},
+		{Namespace: "male", Indexes: []int{4}}, {Namespace: "female", Indexes: []int{3}},
+		{Namespace: "other", Indexes: []int{2}}, {Namespace: "tag", Indexes: []int{1, 12}},
+		{Namespace: "z", Indexes: []int{0, 13}}, {Namespace: "a", Indexes: []int{11}},
+		{Namespace: "", Indexes: []int{14}},
+	}
+	member := card.Members[0]
+	if !reflect.DeepEqual(member.TagGroups, want) {
+		t.Fatal("内置类型按固定顺序，自定义类型按首次出现顺序，同组保留关联顺序", member.TagGroups)
+	}
+	for _, group := range member.TagGroups {
+		for _, i := range group.Indexes {
+			if member.TagDetails[i].Namespace != group.Namespace {
+				t.Fatal("分组索引应对应本册原顺序中的标签", group, member.TagDetails)
+			}
+		}
 	}
 }
 

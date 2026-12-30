@@ -41,6 +41,9 @@ internal data class ShelfTagKey(
 ) : java.io.Serializable
 
 @Serializable
+data class ShelfTagGroup(val namespace: String, val indexes: List<Int>)
+
+@Serializable
 data class ShelfTag(
     val namespace: String, val name: String, val displayName: String = "", val icon: String = "",
     val nameHash: String = "",
@@ -88,7 +91,6 @@ internal class TagLabels(tags: List<ShelfTag>) {
 
 internal data class DetailField(
     val label: String, val text: String = "", val tags: List<ShelfTag> = emptyList(),
-    val includeKind: Boolean = false,
 ) {
     val labels = TagLabels(tags)
 }
@@ -101,19 +103,51 @@ internal class WorkInfo(val primary: List<DetailField>, val additional: List<Det
 }
 
 private val creators = listOf("artist", "group", "cosplayer")
+private val additionalKinds = listOf("character", "parody", "male", "female", "other", "tag")
+
+// Indexes refer to one member's tagDetails, even when showing the whole series.
+private fun Member.indexedTags(): Map<String, List<ShelfTag>>? {
+    val tags = tagDetails ?: return null
+    val groups = tagGroups ?: return null
+    val seen = BooleanArray(tags.size)
+    val result = linkedMapOf<String, List<ShelfTag>>()
+    for (group in groups) {
+        if (group.namespace in result) return null
+        result[group.namespace] = group.indexes.map { index ->
+            if (index !in tags.indices || seen[index] || tags[index].namespace != group.namespace) return null
+            seen[index] = true
+            tags[index]
+        }
+    }
+    return result.takeIf { seen.all { it } }
+}
 
 internal fun detailFields(members: List<Member>, series: Boolean): WorkInfo {
     fun lines(values: List<String>, separator: String = " · ") =
         values.map(String::trim).filter(String::isNotEmpty).distinct().joinToString(separator)
     fun MutableList<DetailField>.field(
-        title: String, text: String = "", tags: List<ShelfTag> = emptyList(), includeKind: Boolean = false,
+        title: String, text: String = "", tags: List<ShelfTag> = emptyList(),
     ) {
-        if (text.isNotEmpty() || tags.isNotEmpty()) add(DetailField(title, text, tags, includeKind))
+        if (text.isNotEmpty() || tags.isNotEmpty()) add(DetailField(title, text, tags))
     }
 
-    val tags = members.flatMap { it.tagDetails.orEmpty() }.distinctBy(ShelfTag::key)
-        .filter { (it.key.name.isNotBlank() || it.key.nameHash.isNotEmpty()) && it.label.isNotBlank() }
-    val languages = tags.filter { it.namespace == "language" }
+    val tags = linkedMapOf<String, MutableList<ShelfTag>>()
+    val seen = mutableSetOf<ShelfTagKey>()
+    var orderKinds = series
+    for (member in members) {
+        val groups = member.indexedTags() ?: run {
+            orderKinds = true
+            member.tagDetails.orEmpty().groupBy(ShelfTag::namespace)
+        }
+        for ((namespace, values) in groups) {
+            for (tag in values) {
+                if (tag.key.name.isBlank() && tag.key.nameHash.isEmpty()) continue
+                if (tag.label.isBlank() || !seen.add(tag.key)) continue
+                tags.getOrPut(namespace.ifBlank { "" }) { mutableListOf() }.add(tag)
+            }
+        }
+    }
+    val languages = tags.remove("language").orEmpty()
     val languageNames = languages.flatMap { listOf(it.key.name, cleanTagText(it.displayName), it.label) }
         .map { it.trim().lowercase() }.toSet()
     // Legacy responses only have translated strings. Do not infer namespaces
@@ -122,8 +156,8 @@ internal fun detailFields(members: List<Member>, series: Boolean): WorkInfo {
     val names = old.flatMap(Member::authors).map(::cleanTagText).toSet()
     val primary = buildList<DetailField> {
         for (kind in creators) {
-            val values = tags.filter { it.namespace == kind }
-            if (values.isNotEmpty()) field(values.first().kind, tags = values)
+            val values = tags.remove(kind) ?: continue
+            field(values.first().kind, tags = values)
         }
         field("作者 / 社团 / Coser", lines(names.toList()))
         field("语言", lines(members.map(Member::language).filterNot { it.trim().lowercase() in languageNames }), languages)
@@ -131,8 +165,16 @@ internal fun detailFields(members: List<Member>, series: Boolean): WorkInfo {
     }
     val additional = buildList<DetailField> {
         if (!series) field("所属系列", lines(members.flatMap(Member::series)))
-        field("其他标签", lines(old.flatMap(Member::tags).map(::cleanTagText).filterNot { it in names }),
-            tags.filterNot { it.namespace in creators || it.namespace == "language" }, includeKind = true)
+        val unclassified = tags.remove("").orEmpty()
+        // A later chapter may introduce an earlier kind, and old servers send no order.
+        if (orderKinds) {
+            for (kind in additionalKinds) {
+                val values = tags.remove(kind) ?: continue
+                field(values.first().kind, tags = values)
+            }
+        }
+        for (values in tags.values) field(values.first().kind, tags = values)
+        field("其他标签", lines(old.flatMap(Member::tags).map(::cleanTagText).filterNot { it in names }), unclassified)
         field("额外备注", lines(members.map(Member::notes), "\n\n"))
         field("目标分组", lines(members.map { cleanTagText(it.group) }))
     }

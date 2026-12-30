@@ -1,5 +1,6 @@
 package com.ulleo.ucm.viewer.shelf
 
+import com.ulleo.ucm.viewer.protocol
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -23,7 +24,7 @@ class MetadataTest {
             DetailField("分类", "画集"),
         ), fields.primary)
         assertEquals(listOf(
-            DetailField("其他标签", tags = listOf(season, character), includeKind = true),
+            DetailField("角色", tags = listOf(character)), DetailField("通用标签", tags = listOf(season)),
             DetailField("额外备注", "第一行\n第二行\n\n补记"),
         ), fields.additional)
         assertEquals(same, author.label)
@@ -40,7 +41,7 @@ class MetadataTest {
         val old = Member("old", authors = listOf(tag.displayName), tags = listOf(tag.displayName, icon + "乙"))
         val fields = detailFields(listOf(old, old), series = true)
         assertEquals(listOf(DetailField("作者 / 社团 / Coser", "甲")), fields.primary)
-        assertEquals(listOf(DetailField("其他标签", "乙", includeKind = true)), fields.additional)
+        assertEquals(listOf(DetailField("其他标签", "乙")), fields.additional)
         assertEquals("甲乙", cleanTagText("甲![图](https://example.invalid/x(1(2)).jpg)乙"))
         assertEquals("甲乙", cleanTagText("甲![](https://example.invalid/a\\)b)乙"))
         val picture = "晴![小[图]字\\]样](https://example.invalid/private-marker.png)天"
@@ -48,6 +49,49 @@ class MetadataTest {
         assertEquals(ShelfTagKey("tag", "晴天", key(picture)), ShelfTag("tag", picture).key)
         assertEquals("甲", cleanTagText("甲" + icon.dropLast(1)))
         assertEquals("alpha", tag.copy(displayName = "![](https://example.invalid/(nested)").label)
+    }
+
+    @Test fun eachChapterResolvesItsOwnGroupsAndSeriesMergeByOriginalKey() {
+        val sunrise = ShelfTag("mood", "sunrise", "清晨")
+        val dawn = ShelfTag("mood", "dawn", "清晨")
+        val spring = ShelfTag("tag", "spring", "春")
+        val character = spring.copy(namespace = "character")
+        val first = Member("a", tagDetails = listOf(sunrise, spring, dawn), tagGroups = listOf(
+            ShelfTagGroup("tag", listOf(1)), ShelfTagGroup("mood", listOf(0, 2)),
+        ))
+        val second = Member("b", tagDetails = listOf(character, sunrise, spring), tagGroups = listOf(
+            ShelfTagGroup("character", listOf(0)), ShelfTagGroup("tag", listOf(2)), ShelfTagGroup("mood", listOf(1)),
+        ))
+        val chapter = detailFields(listOf(first), series = false).additional
+        assertEquals(listOf(
+            DetailField("通用标签", tags = listOf(spring)),
+            DetailField("自定义「mood」", tags = listOf(sunrise, dawn)),
+        ), chapter)
+        assertEquals("清晨（sunrise）", chapter.last().labels[sunrise])
+        assertEquals("清晨（dawn）", chapter.last().labels[dawn])
+        val series = detailFields(listOf(first, second), series = true).additional
+        assertEquals(listOf(DetailField("角色", tags = listOf(character))) + chapter, series)
+        assertEquals(chapter, detailFields(listOf(first.copy(tagGroups = null)), series = false).additional)
+    }
+
+    @Test fun groupedDetailsFollowServerOrderAndRecoverFromIncompleteIndexes() {
+        val rain = ShelfTag("weather", "rain")
+        val spring = ShelfTag("season", "spring")
+        val blank = ShelfTag("", "unknown")
+        val book = protocol.decodeFromString<Member>("""{
+            "bookId":"a",
+            "tagDetails":[{"namespace":"weather","name":"rain"},{"namespace":"season","name":"spring"},
+                          {"namespace":"","name":"unknown"}],
+            "tagGroups":[{"namespace":"season","indexes":[1]},{"namespace":"weather","indexes":[0]},
+                         {"namespace":"","indexes":[2]}]
+        }""")
+        val fields = detailFields(listOf(book), series = false).additional
+        assertEquals(listOf("自定义「season」", "自定义「weather」", "其他标签"), fields.map { it.label })
+        assertEquals(listOf(spring, rain, blank), fields.flatMap { it.tags })
+        for (indexes in listOf(listOf(0), listOf(0, 2), listOf(0, 0), listOf(3))) {
+            val invalid = book.copy(tagGroups = listOf(ShelfTagGroup("weather", indexes)))
+            assertEquals(book.tagDetails, detailFields(listOf(invalid), series = false).additional.flatMap { it.tags })
+        }
     }
 
     @Test fun translationsOnlyNeedOriginalNamesWhenDifferentTagsOfTheSameKindWouldLookIdentical() {
