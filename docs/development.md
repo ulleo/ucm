@@ -244,6 +244,7 @@ EhViewer 同步期间，若已入库作品因书库离线或单包路径不安�
 | 入口 | 核对行为与回归测试 |
 | --- | --- |
 | [远程阅读设置](../frontend/src/RemoteSettings.vue)与[桌面服务](../internal/remote/service.go) | 主实例注册服务。设置页每 4 秒刷新状态，后台任务期间仍可停服、改密、撤权。服务端口取已授权且实际监听的网卡地址，同端口合并，端口不同时显示网卡和 IP。启停及未监听时不沿用配置中的端口。完全退出时先停监听和发现，再等待工作库写入。见[设置界面](../frontend/src/RemoteSettings.test.ts)与[写锁期间撤权](../internal/remote/library_test.go) |
+| [服务端口](../internal/remote/network.go)与[切换测试](../internal/remote/port_test.go) | `State.fixedPort` 和 `SetPort` 以 0 表示自动，1–65535 表示手动。旧版 `remote.json` 只有 `Port` 时仍自动分配，只有 `manualPort` 为真才固定。运行中先在已授权地址上预留新端口，全部成功且写入配置后再切换监听和自动发现。固定现有端口不重启监听。核对占用、保存失败、重开、登录沿用及切回自动，轮询不覆盖输入。 |
 | [主窗](../main.go)、[托盘](../tray.go)和[后台设置](../internal/remote/background.go) | 主窗关窗钩子在 UI 线程清空窗口引用并结束桌面阅读会话。未常驻时显式退出，常驻时交给 Wails 销毁原生窗口，保留进程、任务和远程服务。Windows 禁用最后一个窗口关闭时自动退出，macOS 在零窗口时[收起 Dock 图标](../tray_darwin.go)。托盘左键或二次启动复用现有主窗，关闭后重新创建。右键保留菜单。 |
 | [托盘图标](../frontend/tray.svg)与[构建](../frontend/vite.config.ts) | 本机 `colorTrayIcon` 默认关闭。纯色用 macOS 模板图标或 Windows 亮暗两份 PNG。切换样式时重建托盘项，清除 macOS 模板标记。用[设置测试](../frontend/src/RemoteSettings.test.ts)和[后台测试](../internal/remote/background_test.go)核对即时切换、保存失败及重启。 |
 | [登录项](../internal/loginitem/)及[开关回归](../internal/remote/background_test.go) | 当前账户的 macOS LaunchAgent 或 Windows HKCU Run 用绝对路径和 `--viewer-background` 启动。仅在登录开关变化时写入，保存偏好失败尝试回滚。验收用临时用户目录、合成工作库、独立单实例标识和替代登录项，核对静默启动、重复打开、关窗后原生窗口数归零、反复重开获得新窗口 ID、菜单启停、常驻关闭后退出、失效启动项拒绝恢复。不要操作真实系统登录项。 |

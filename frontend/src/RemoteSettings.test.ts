@@ -10,7 +10,7 @@ vi.mock('@wailsio/runtime', () => ({ Call: { ByName: invoke }, Events: { On: () 
 const remote = 'github.com/ulleo/ucm/internal/remote.Service.'
 const off = {
   background: false, loginStart: false, colorTrayIcon: false,
-  enabled: false, hasPassword: false, running: false, status: '已关闭', computerName: '书房电脑',
+  enabled: false, fixedPort: 0, hasPassword: false, running: false, status: '已关闭', computerName: '书房电脑',
   code: '', networks: [], devices: [], apk: null, bindings: [],
   canCheckUpdate: false, checkingUpdate: false, updateStatus: '', useViewerProxy: false,
   viewerTrials: false, trialStatus: '',
@@ -217,6 +217,108 @@ it('同一端口只显示一次，轮询时更新实际端口，监听失败不�
   await vi.advanceTimersByTimeAsync(4000)
   expect(panel.get('dl dd').text()).toBe('尚未监听')
   expect(panel.text()).not.toContain('192.168.1.10:0')
+})
+
+it('默认自动分配，停服时可校验并保存手动端口，再切回自动分配', async () => {
+  await open(off)
+  const mode = panel.get<HTMLSelectElement>('#port-mode')
+  expect(mode.element.value).toBe('auto')
+  expect(button('应用端口').element.matches(':disabled')).toBe(true)
+  await mode.setValue('manual')
+  const input = panel.get<HTMLInputElement>('[aria-label="端口号"]')
+  expect(input.element.value).toBe('')
+  for (const invalid of ['', '0', '-1', '65536', '1.5', '1e3', '0x50']) {
+    await input.setValue(invalid)
+    expect(panel.text()).toContain('请输入 1 到 65535 之间的整数')
+    expect(button('应用端口').element.matches(':disabled')).toBe(true)
+    await input.trigger('keydown', { key: 'Enter' })
+  }
+  await input.setValue('1')
+  expect(panel.text()).toContain('开启服务并允许网络后才会检查占用')
+  expect(button('应用端口').element.matches(':disabled')).toBe(false)
+  await input.setValue('65535')
+  expect(invoke).not.toHaveBeenCalledWith(remote + 'SetPort', expect.anything())
+  invoke.mockResolvedValueOnce({ ...off, fixedPort: 65535 })
+  await click('应用端口')
+  expect(invoke).toHaveBeenLastCalledWith(remote + 'SetPort', 65535)
+  expect(button('应用端口').element.matches(':disabled')).toBe(true)
+  await input.trigger('keydown', { key: 'Enter' })
+  expect(invoke.mock.calls.filter(([name]) => name === remote + 'SetPort')).toHaveLength(1)
+  expect(panel.get('dl dd').text()).toBe('服务已关闭')
+  await mode.setValue('auto')
+  expect(panel.text()).toContain('当前固定为 65535')
+  invoke.mockResolvedValueOnce(off)
+  await click('应用端口')
+  expect(invoke).toHaveBeenLastCalledWith(remote + 'SetPort', 0)
+  expect(panel.find('[aria-label="端口号"]').exists()).toBe(false)
+  expect(button('应用端口').element.matches(':disabled')).toBe(true)
+})
+
+it('手动指定时可直接固定共用的监听端口，应用期间锁定输入并隐藏旧地址', async () => {
+  const shared = { ...active, networks: [allowed, { ...vpn, mode: 'once', address: '10.0.0.5:8912' }] }
+  await open(shared)
+  const mode = panel.get<HTMLSelectElement>('#port-mode')
+  await mode.setValue('manual')
+  const input = panel.get<HTMLInputElement>('[aria-label="端口号"]')
+  expect(input.element.value).toBe('8912')
+  let finish!: (state: object) => void
+  invoke.mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+  await input.trigger('keydown', { key: 'Enter' })
+  expect(invoke).toHaveBeenLastCalledWith(remote + 'SetPort', 8912)
+  expect(mode.element.disabled).toBe(true)
+  expect(input.element.disabled).toBe(true)
+  expect(panel.find('dl code').exists()).toBe(false)
+  expect(panel.text()).not.toContain(allowed.address)
+  finish({ ...shared, fixedPort: 8912 })
+  await flushPromises()
+  expect(panel.get('dl dd').text()).toBe('8912')
+  expect(button('应用端口').element.matches(':disabled')).toBe(true)
+})
+
+it('各网卡端口不同时不替用户选择，轮询和占用报错都保留草稿，实际地址仍取自服务', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  await open({ ...active, networks: [allowed, { ...vpn, mode: 'once', address: '10.0.0.5:9123' }] })
+  await panel.get('#port-mode').setValue('manual')
+  const input = panel.get<HTMLInputElement>('[aria-label="端口号"]')
+  expect(input.element.value).toBe('')
+  await input.setValue('9180')
+  invoke.mockResolvedValueOnce(active)
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(input.element.value).toBe('9180')
+  expect(panel.get('dl dd').text()).toBe('8912')
+  invoke.mockRejectedValueOnce(new Error('端口 9180 已被占用')).mockResolvedValueOnce(active)
+  await click('应用端口')
+  expect(panel.get('[role=alert]').text()).toContain('端口 9180 已被占用')
+  expect(panel.text()).toContain('当前为自动分配')
+  expect(input.element.value).toBe('9180')
+  expect(panel.get('dl dd').text()).toBe('8912')
+  invoke.mockResolvedValueOnce({ ...active, fixedPort: 9180, networks: [{ ...allowed, address: '192.168.1.10:9180' }] })
+  await click('应用端口')
+  expect(panel.find('[role=alert]').exists()).toBe(false)
+  expect(panel.get('dl dd').text()).toBe('9180')
+  expect(panel.text()).toContain('192.168.1.10:9180')
+})
+
+it('状态轮询失败后重新读取，不覆盖编辑中的端口号', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  await open({ ...active, fixedPort: 8912 })
+  await panel.get('[aria-label="端口号"]').setValue('9180')
+  invoke.mockRejectedValueOnce(new Error('暂时无法读取状态'))
+  await vi.advanceTimersByTimeAsync(4000)
+  expect(panel.get('[role=alert]').text()).toContain('暂时无法读取状态')
+  await click('重试')
+  expect(panel.get<HTMLInputElement>('[aria-label="端口号"]').element.value).toBe('9180')
+  expect(panel.get('dl dd').text()).toBe('8912')
+})
+
+it('已保存的手动端口启动时被占用，仍可修改设置，不显示为实际监听端口', async () => {
+  const issue = '端口 9191 已被占用'
+  await open({ ...waiting, fixedPort: 9191, status: issue, networks: [{ ...allowed, address: '', issue }] })
+  expect(panel.get<HTMLSelectElement>('#port-mode').element.value).toBe('manual')
+  expect(panel.get<HTMLInputElement>('[aria-label="端口号"]').element.value).toBe('9191')
+  expect(panel.get('dl dd').text()).toBe('尚未监听')
+  expect(panel.text()).toContain(issue)
+  expect(button('重试').element.matches(':disabled')).toBe(false)
 })
 
 it('启动和关闭期间不显示端口，操作完成后按实际监听状态显示', async () => {

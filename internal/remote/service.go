@@ -41,6 +41,7 @@ type State struct {
 	LoginStart     bool                    `json:"loginStart"`
 	Enabled        bool                    `json:"enabled"`
 	Running        bool                    `json:"running"`
+	FixedPort      int                     `json:"fixedPort"`
 	HasPassword    bool                    `json:"hasPassword"`
 	Status         string                  `json:"status"`
 	ComputerName   string                  `json:"computerName"`
@@ -66,7 +67,8 @@ type config struct {
 	Salt, Verifier         []byte
 	Root, Sealed           []byte
 	Networks               map[string]bool
-	Port                   int
+	Port                   int  // Last automatic choice, or the requested port when ManualPort is set.
+	ManualPort             bool `json:"manualPort,omitempty"`
 	Grants                 []grant
 }
 
@@ -152,7 +154,8 @@ func (s *Service) load() error {
 		config
 		Enabled *bool
 	}
-	if json.Unmarshal(data, &loaded) != nil || loaded.Enabled == nil {
+	if json.Unmarshal(data, &loaded) != nil || loaded.Enabled == nil ||
+		loaded.ManualPort && (loaded.Port < 1 || loaded.Port > 65535) {
 		return errors.New("无法读取远程阅读设置，请检查设置文件后重试")
 	}
 	cfg := loaded.config
@@ -231,6 +234,9 @@ func (s *Service) state() State {
 	out := State{Enabled: s.cfg.Enabled, HasPassword: len(s.cfg.Verifier) != 0, Status: "已关闭", ComputerName: s.options.ComputerName, Code: checksum(s.cfg.Root)}
 	out.Background, out.LoginStart = s.cfg.Background, s.cfg.LoginStart
 	out.ColorTrayIcon = s.cfg.ColorTrayIcon
+	if s.cfg.ManualPort {
+		out.FixedPort = s.cfg.Port
+	}
 	out.UseViewerProxy, out.ViewerTrials = s.cfg.UseViewerProxy, s.cfg.ViewerTrials
 	out.Networks = s.refresh()
 	s.updates.state(&out)

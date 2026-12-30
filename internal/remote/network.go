@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"maps"
@@ -117,11 +118,11 @@ func (s *Service) refresh() []Network {
 		if l.server != nil && time.Now().After(l.renew) {
 			l.stop()
 		}
-		if !s.cfg.Enabled || s.identity == nil || s.failure != nil || l.Mode == "deny" {
+		if !s.canListen(l) {
 			l.stop()
 		} else if l.server == nil {
 			if err := s.listen(l, nic); err != nil {
-				l.Issue = "无法监听，请检查网络和防火墙后重试"
+				l.Issue = err.Error()
 			}
 		}
 		out = append(out, l.Network)
@@ -129,15 +130,77 @@ func (s *Service) refresh() []Network {
 	return out
 }
 
-func (s *Service) listen(l *link, nic Interface) error {
-	cert, err := s.identity.certificate(net.ParseIP(l.IP))
+func (s *Service) canListen(l *link) bool {
+	return !s.closed && s.cfg.Enabled && s.identity != nil && s.failure == nil && l.Mode != "deny"
+}
+
+// SetPort selects one port for all approved addresses. Zero restores automatic
+// allocation, keeping the current port as a preference while it remains free.
+func (s *Service) SetPort(port int) (State, error) {
+	if port < 0 || port > 65535 {
+		return State{}, errors.New("请输入 1 至 65535 之间的端口号")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	// Reserve all replacements before saving or withdrawing a working address.
+	pending := make(map[Interface]net.Listener)
+	defer func() {
+		for _, ln := range pending {
+			ln.Close()
+		}
+	}()
+	if port != 0 {
+		s.refresh()
+		for nic, l := range s.links {
+			if !s.canListen(l) || l.Address == net.JoinHostPort(l.IP, strconv.Itoa(port)) {
+				continue
+			}
+			ln, err := s.bind(l.IP, port, true)
+			if err != nil {
+				return State{}, err
+			}
+			pending[nic] = ln
+		}
+	}
+	next := s.cfg
+	next.ManualPort = port != 0
+	if next.ManualPort {
+		next.Port = port
+	}
+	if err := s.save(next); err != nil {
+		return State{}, err
+	}
+	for nic, ln := range pending {
+		l := s.links[nic]
+		l.stop()
+		s.serve(l, nic, ln)
+		delete(pending, nic)
+	}
+	return s.state(), nil
+}
+
+func (s *Service) bind(ip string, port int, manual bool) (net.Listener, error) {
+	ln, err := net.Listen("tcp", net.JoinHostPort(ip, strconv.Itoa(port)))
+	if err != nil && manual {
+		return nil, fmt.Errorf("无法监听 %s 的端口 %d，请检查端口占用和权限，或更换端口", ip, port)
+	}
+	if err != nil && port != 0 {
+		ln, err = net.Listen("tcp", net.JoinHostPort(ip, "0"))
+	}
 	if err != nil {
-		return err
+		return nil, errors.New("无法监听，请检查网络和防火墙后重试")
 	}
-	ln, err := net.Listen("tcp", net.JoinHostPort(l.IP, strconv.Itoa(s.cfg.Port)))
-	if err != nil && s.cfg.Port != 0 {
-		ln, err = net.Listen("tcp", net.JoinHostPort(l.IP, "0"))
+	cert, err := s.identity.certificate(net.ParseIP(ip))
+	if err != nil {
+		ln.Close()
+		return nil, errors.New("无法生成远程阅读证书，请重试")
 	}
+	return tls.NewListener(ln, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}}), nil
+}
+
+func (s *Service) listen(l *link, nic Interface) error {
+	ln, err := s.bind(l.IP, s.cfg.Port, s.cfg.ManualPort)
 	if err != nil {
 		return err
 	}
@@ -147,9 +210,14 @@ func (s *Service) listen(l *link, nic Interface) error {
 		next.Port = port
 		if err := s.save(next); err != nil {
 			ln.Close()
-			return err
+			return errors.New("无法保存服务端口，请检查远程阅读设置后重试")
 		}
 	}
+	s.serve(l, nic, ln)
+	return nil
+}
+
+func (s *Service) serve(l *link, nic Interface, ln net.Listener) {
 	ctx, cancel := context.WithCancel(context.Background())
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -166,17 +234,17 @@ func (s *Service) listen(l *link, nic Interface) error {
 		ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 12 * time.Second, WriteTimeout: 90 * time.Second, IdleTimeout: time.Minute,
 		MaxHeaderBytes: 8192, ErrorLog: log.New(io.Discard, "", 0),
 	}
-	listener := tls.NewListener(ln, &tls.Config{MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert}})
 	l.cancel, l.server, l.Address, l.Issue = cancel, server, ln.Addr().String(), ""
 	l.renew = time.Now().AddDate(0, 2, 0)
 	if s.options.Publish != nil {
-		l.withdraw, err = s.options.Publish(nic, s.options.ComputerName, port)
+		var err error
+		l.withdraw, err = s.options.Publish(nic, s.options.ComputerName, ln.Addr().(*net.TCPAddr).Port)
 		if err != nil {
 			l.Issue = "无法发布自动发现，请手填地址或重试"
 		}
 	}
 	go func() {
-		if err := server.Serve(listener); err != nil {
+		if err := server.Serve(ln); err != nil {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			if l.server == server {
@@ -185,7 +253,6 @@ func (s *Service) listen(l *link, nic Interface) error {
 			}
 		}
 	}()
-	return nil
 }
 
 func (s *Service) AllowNetwork(id, mode string) (State, error) {
