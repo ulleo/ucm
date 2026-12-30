@@ -9,6 +9,7 @@ import com.ulleo.ucm.viewer.shelf.ReadingStart
 import com.ulleo.ucm.viewer.shelf.ShelfCache
 import java.io.ByteArrayOutputStream
 import java.io.File
+import kotlin.math.sqrt
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
@@ -146,17 +147,21 @@ class ReaderCacheTest {
     }
 
     @Test fun stripPrefetchStartsBeyondBothVisibleEdges() = runBlocking {
-        val desktop = Desktop(null, total = 12)
-        val reader = Reader(desktop, entry.copy(page = 5))
-        val window = ReadingWindow(reader) { Viewport(100, 240, Layout.Strip) }
-        try {
-            val scene = window.load(reader.start(), offset = 40)
-            assertEquals(listOf(5, 6), scene.tiles.map { it.slice.pos.page })
-            desktop.calls.clear()
-            window.prepare(scene)
-            assertEquals(listOf(7, 4, 8, 9).map { Call("page", it, true) }, desktop.calls)
-        } finally {
-            window.close()
+        for (tv in listOf(false, true)) {
+            val desktop = Desktop(null, total = 12)
+            val reader = Reader(desktop, entry.copy(page = 5), tv)
+            val window = ReadingWindow(reader) { Viewport(100, 240, Layout.Strip) }
+            try {
+                val scene = window.load(reader.start(), offset = 40)
+                reader.visibleBook = scene.pos.book
+                assertEquals(listOf(5, 6), scene.tiles.map { it.slice.pos.page })
+                desktop.calls.clear()
+                window.prepare(scene)
+                assertEquals(listOf(7, 4, 8, 9).map { Call("page", it, true) }, desktop.calls)
+                assertTrue("预取后两张可见图片不应重复复核 tv=$tv", reader.ready(scene))
+            } finally {
+                window.close()
+            }
         }
     }
 
@@ -188,6 +193,56 @@ class ReaderCacheTest {
                 window.close()
                 dir.deleteRecursively()
             }
+        }
+    }
+
+    @Test fun tvPrefetchKeepsNextPictureWhenOnlyOneBitmapFits() = runBlocking {
+        // One ARGB bitmap consumes about 60% of the TV allowance. Solid
+        // synthetic PNGs leave enough space for all five compressed pages.
+        val budget = minOf(24L shl 20, Runtime.getRuntime().maxMemory() / 12)
+        val side = sqrt(budget * .6 / 4).toInt()
+        val desktop = Desktop(null, pageSize = IntSize(side, side))
+        val reader = Reader(desktop, entry, tv = true)
+        val window = ReadingWindow(reader) { Viewport(side, side, Layout.Whole) }
+        try {
+            val start = reader.start()
+            reader.visibleBook = start.book
+            val current = window.load(start)
+            val next = reader.jump(start, 4)
+            val warmed = window.load(next).tiles.single().picture
+            assertTrue(warmed.first.allocationByteCount > budget / 2)
+            window.prepare(current)
+            assertTrue("当前页仍应能在授权期内复用", reader.ready(current))
+            assertSame("预读上一页挤掉了已解码的下一页", warmed, window.load(next).tiles.single().picture)
+        } finally {
+            window.close()
+        }
+    }
+
+    @Test fun tvRetainsTwoRecentTurnsWithoutAnotherDiskCheck() = runBlocking {
+        val desktop = Desktop(null)
+        val cache = InstrumentationRegistry.getInstrumentation().targetContext.cacheDir
+        val dir = kotlin.io.path.createTempDirectory(cache.toPath()).toFile()
+        val remote = object : ViewerRemote by desktop { override val cacheDir = dir }
+        val disk = PageCache(ShelfCache(remote, 1L shl 20))
+        var time = 0L
+        val reader = Reader(remote, entry, tv = true, pageCache = disk) { time }
+        val window = ReadingWindow(reader) { Viewport(100, 160, Layout.Whole) }
+        try {
+            val start = reader.start()
+            reader.visibleBook = start.book
+            for (page in 3..5) window.prepare(window.load(reader.jump(start, page)))
+            assertTrue("第三张预取应保留在磁盘", disk.contains(start.copy(page = 8), 0))
+            desktop.calls.clear()
+            // Two quick reverse turns before any new prefetch finishes.
+            for (page in 4 downTo 3) window.load(reader.jump(start, page))
+            assertTrue("回看刚读过的两页又访问了电脑 ${desktop.calls}", desktop.calls.isEmpty())
+            time += 31_000_000_000L
+            window.load(start)
+            assertEquals(listOf(Call("check", 3, false)), desktop.calls)
+        } finally {
+            window.close()
+            dir.deleteRecursively()
         }
     }
 
@@ -437,6 +492,7 @@ class ReaderCacheTest {
 
     private inner class Desktop(
         private val failure: String?, private val total: Int = 8, private val strip: Boolean = false,
+        private val pageSize: IntSize = IntSize(100, 160),
     ) : ViewerRemote {
         override val computerId = "test"
         override val library = ViewerLibrary("work", "target", "current", false)
@@ -446,7 +502,7 @@ class ReaderCacheTest {
         val pending = CompletableDeferred<Call>()
         val reply = CompletableDeferred<String?>()
         private val png = ByteArrayOutputStream().apply {
-            val bitmap = Bitmap.createBitmap(100, 160, Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(pageSize.width, pageSize.height, Bitmap.Config.ARGB_8888)
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, this)
             bitmap.recycle()
         }.toByteArray()
@@ -464,7 +520,7 @@ class ReaderCacheTest {
         override suspend fun post(path: String, body: String): String {
             when (path) {
                 "open" -> return Json.encodeToString(Session("session", "v", 1, listOf(entry.member),
-                    total, strip, List(total) { PageSize(100, 160, 1) }))
+                    total, strip, List(total) { PageSize(pageSize.width, pageSize.height, 1) }))
                 "check" -> record(path, JSONObject(body))
                 "close" -> Unit
                 else -> error(path)
