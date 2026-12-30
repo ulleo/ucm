@@ -10,12 +10,14 @@ android {
 
     defaultConfig {
         applicationId = "com.ulleo.ucm.viewer"
-        minSdk = 26
+        minSdk = 30
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = providers.gradleProperty("viewerVersionCode").orElse("1").get().toInt()
         versionName = providers.gradleProperty("viewerVersionName").orElse("0.0.0-dev+local.1").get()
     }
+    // Keep DEX compressed for APKs downloaded from the desktop.
+    packaging { dex { useLegacyPackaging = true } }
     buildFeatures {
         compose = true
         buildConfig = true

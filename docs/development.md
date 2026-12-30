@@ -30,7 +30,7 @@
 
 启动图标、电视横幅和应用内标志沿用[桌面 UCM 图标](../frontend/public/ucm.svg)。更换原图时同步更新[矢量路径](../viewer/app/src/main/res/values/ucm_paths.xml)和[应用内图标](../viewer/app/src/main/res/drawable/viewer_icon.xml)。[自适应启动图标](../viewer/app/src/main/res/mipmap-anydpi/viewer_launcher.xml)的彩色前景和主题图标使用同一份透明标志。
 
-[Android 工程](../viewer/app/build.gradle.kts)最低 API 26，目标 API 37。[CI](../.github/workflows/viewer-build.yml) 使用 JDK 21、Gradle 9.6.0、Android SDK Platform 37.0、Build Tools 36.0.0 和 37.0.0。首次构建需联网下载依赖。
+[Android 工程](../viewer/app/build.gradle.kts)最低 Android 11（API 30），目标 API 37。保留 DEX 压缩以控制传输包大小。构建后用 `aapt2 dump badging` 检查最低和目标版本，用 `unzip -v` 检查 `classes*.dex` 的压缩方式。[CI](../.github/workflows/viewer-build.yml) 使用 JDK 21、Gradle 9.6.0、Android SDK Platform 37.0、Build Tools 36.0.0 和 37.0.0。首次构建需联网下载依赖。
 
 #### 本机环境核对
 
@@ -339,7 +339,7 @@ go test ./internal/library -run '^$' -bench '^BenchmarkViewerCatalog' -benchtime
 go test ./internal/pagecodec -run '^TestViewer' -bench '^BenchmarkViewerPNGPart' -benchmem -benchtime=3x
 ```
 
-[双设备撤权回归](../internal/remote/reading_test.go)用真实导入和打包流程，经回环 HTTPS 验证两台设备不能互用会话，撤权后服务端立即拒绝该设备复核和重新取图。设备本地已确认的正文仍受上述 30 秒复用期限限制。开发期用 API 26 和 37 模拟器联调过登录、独立续读和撤权。回环绕过实际局域网发现，电视入口模拟也无法验证遥控器和电视系统安装限制。书目基准不含网络、解码和渲染。
+[双设备撤权回归](../internal/remote/reading_test.go)用真实导入和打包流程，经回环 HTTPS 验证两台设备不能互用会话，撤权后服务端立即拒绝该设备复核和重新取图。设备本地已确认的正文仍受上述 30 秒复用期限限制。历史版本曾用 API 26 和 37 模拟器联调登录、独立续读和撤权。当前最低系统用 API 30 回归。回环绕过实际局域网发现，电视入口模拟也无法验证遥控器和电视系统安装限制。书目基准不含网络、解码和渲染。
 
 **正式验收待实测**　按 [#60 的验收路线与性能目标](https://github.com/ulleo/ucm/issues/60)记录设备、系统、版本、网络、初始状态、预期、实得和计时。仅用隔离配置、临时工作库和合成图片，前后核对原件，纯浏览还要比对书目与 CBZ。
 
