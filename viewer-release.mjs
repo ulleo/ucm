@@ -3,7 +3,7 @@ import { appendFileSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { releaseVersion } from './version.mjs'
 
-function parseTag(tag) {
+export function parseTag(tag) {
   const android = /^android-(.+)-[1-9]\d*$/.exec(tag)
   const desktop = android ? 'v' + android[1] : tag
   releaseVersion(desktop)

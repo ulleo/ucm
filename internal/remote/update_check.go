@@ -18,6 +18,7 @@ type viewerUpdates struct {
 	workers sync.WaitGroup
 	ready   chan struct{}
 	current *viewerAPK
+	trial   trialSource
 	cache   *library.ViewerSettings
 	source  releaseSource
 	last    time.Time
@@ -82,7 +83,7 @@ func (u *viewerUpdates) restore() {
 	u.schedule(time.Now())
 }
 
-func (u *viewerUpdates) selected() *viewerAPK {
+func (u *viewerUpdates) published() *viewerAPK {
 	u.mu.Lock()
 	if ready := u.ready; ready != nil {
 		u.mu.Unlock()
@@ -96,10 +97,11 @@ func (u *viewerUpdates) selected() *viewerAPK {
 func (u *viewerUpdates) state(out *State) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.current != nil {
-		p := u.current.Package
+	if selected := u.chosenLocked(); selected != nil {
+		p := selected.Package
 		out.APK = &p
 	}
+	out.TrialStatus = u.trial.status
 	out.CanCheckUpdate = !u.closed && u.cache != nil
 	out.CheckingUpdate, out.UpdateStatus = u.cancel != nil, u.status
 }
@@ -150,7 +152,7 @@ func (u *viewerUpdates) start(manual bool, now time.Time) {
 	go func() {
 		defer u.workers.Done()
 		defer cancel()
-		current := u.selected()
+		current := u.published()
 		recordErr := u.cache.SaveViewerCheck(now)
 		next, manifest, err := u.source.download(ctx, current.VersionCode)
 		if ctx.Err() != nil {

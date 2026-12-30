@@ -25,6 +25,8 @@ export interface RemoteState {
   canCheckUpdate: boolean
   checkingUpdate: boolean
   updateStatus: string
+  viewerTrials: boolean
+  trialStatus: string
   bindings: { id: string; database: string; target: string }[]
 }
 
@@ -37,5 +39,6 @@ export const allowNetwork = (id: string, mode: RemoteNetwork['mode']): Promise<R
 export const retry = (): Promise<RemoteState> => Call.ByName(remote + '.Retry')
 export const removeDevice = (id: string): Promise<RemoteState> => Call.ByName(remote + '.RemoveDevice', id)
 export const checkViewerUpdate = (): Promise<void> => Call.ByName(remote + '.CheckViewerUpdate')
+export const setViewerTrials = (enabled: boolean): Promise<RemoteState> => Call.ByName(remote + '.SetViewerTrials', enabled)
 export const exportAPK = (): Promise<string> => Call.ByName(remote + '.ExportAPK')
 export const reuse = (id: string): Promise<RemoteState> => Call.ByName(remote + '.Reuse', id)

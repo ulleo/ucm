@@ -1,16 +1,37 @@
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.security.PrivateKey;
 import java.security.Signature;
 import java.util.Base64;
+import java.util.Arrays;
 
-// 在 APK 签名步骤中用同一证书签署清单。只从标准输入读签名原文，
-// 只输出公开证书和签名，不导出密钥，也不将密码放入命令行。
+// 本机试用在标准输入的签名原文前加一行口令。逐字节读取，避免提前读入原文。
 class ViewerSign {
+    private static char[] localPassword() throws Exception {
+        var bytes = new ByteArrayOutputStream();
+        for (int b; (b = System.in.read()) != '\n'; ) {
+            if (b < 0) throw new IllegalArgumentException("缺少 Viewer 签名口令");
+            bytes.write(b);
+        }
+        return bytes.toString(StandardCharsets.UTF_8).toCharArray();
+    }
+
     public static void main(String[] args) throws Exception {
-        var store = KeyStore.getInstance(new File(args[0]), System.getenv("UCM_VIEWER_STORE_PASSWORD").toCharArray());
-        var alias = System.getenv("UCM_VIEWER_KEY_ALIAS");
-        var key = (PrivateKey) store.getKey(alias, System.getenv("UCM_VIEWER_KEY_PASSWORD").toCharArray());
+        boolean local = args.length == 2;
+        var alias = local ? args[1] : System.getenv("UCM_VIEWER_KEY_ALIAS");
+        var password = local ? localPassword() : System.getenv("UCM_VIEWER_STORE_PASSWORD").toCharArray();
+        var keyPassword = local ? password : System.getenv("UCM_VIEWER_KEY_PASSWORD").toCharArray();
+        KeyStore store;
+        PrivateKey key;
+        try {
+            store = KeyStore.getInstance(new File(args[0]), password);
+            key = (PrivateKey) store.getKey(alias, keyPassword);
+        } finally {
+            Arrays.fill(password, '\0');
+            Arrays.fill(keyPassword, '\0');
+        }
         var signer = Signature.getInstance(switch (key.getAlgorithm()) {
             case "RSA" -> "SHA256withRSA";
             case "EC" -> "SHA256withECDSA";

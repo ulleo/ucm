@@ -38,6 +38,7 @@ internal suspend fun Connection.newerUpdate(token: String): Update? {
 }
 
 internal fun versionChannel(name: String, preview: Boolean = "preview" in name) = when {
+    "-dev+" in name -> "试用版"
     "dev" in name -> "开发版"
     preview -> "预览版"
     else -> "正式版"

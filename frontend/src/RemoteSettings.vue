@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { allowNetwork, checkViewerUpdate, exportAPK, remoteState, removeDevice, retry, reuse, setBackground, setEnabled, setPassword, type RemoteNetwork, type RemoteState } from './remote'
+import {
+  allowNetwork, checkViewerUpdate, exportAPK, remoteState, removeDevice, retry, reuse,
+  setBackground, setEnabled, setPassword, setViewerTrials, type RemoteNetwork, type RemoteState,
+} from './remote'
 import UiIcon from './UiIcon.vue'
 
 defineProps<{ remoteOnly: boolean; running?: boolean; library?: { database: string; target: string } }>()
@@ -184,7 +187,11 @@ onBeforeUnmount(() => {
       <section class="space-y-2 border-t border-slate-200 pt-3">
         <div class="flex flex-wrap items-center gap-2">
           <h3 class="grow font-semibold">ucm Viewer
-            <span v-if="state.apk" class="ml-1 font-normal">{{ state.apk.versionName }}{{ state.apk.preview ? '（预览版）' : '' }}</span>
+            <span v-if="state.apk" class="ml-1 font-normal">
+              {{ state.apk.versionName }}
+              <span v-if="state.apk.versionName.includes('-dev+')" class="text-xs">（试用版）</span>
+              <span v-else-if="state.apk.preview">（预览版）</span>
+            </span>
           </h3>
           <div class="flex gap-2">
             <button v-if="state.canCheckUpdate" class="secondary" :disabled="busy || state.checkingUpdate"
@@ -194,9 +201,20 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="state.updateStatus" role="status" class="text-slate-700">{{ state.updateStatus }}</p>
         <p class="text-xs leading-5 text-slate-600">{{ state.apk ? state.apk.notes : '此版本未内置可用的安装包。' }}</p>
-        <p v-if="state.canCheckUpdate" class="text-xs leading-5 text-slate-600">
-          服务开启时，电脑每天自动到 GitHub 检查一次更新，下载兼容的新版供手机和电视安装。
-        </p>
+        <template v-if="state.canCheckUpdate">
+          <p class="text-xs leading-5 text-slate-600">服务开启时，电脑每天自动到 GitHub 检查一次更新，下载兼容的新版供手机和电视安装。</p>
+          <div>
+            <label class="flex w-fit items-center gap-2">
+              <input type="checkbox" role="switch" :checked="state.viewerTrials" class="size-4 accent-teal-700"
+                     :disabled="busy" aria-describedby="viewer-trial-hint" @change="changeSwitch($event, setViewerTrials)">
+              提供本机试用版
+            </label>
+            <p id="viewer-trial-hint" class="mt-1 pl-6 text-xs leading-5 text-slate-600">
+              手机和电视可从本机获取试用版。关闭后已安装的试用版不会降级，仍可更新到构建号更高的兼容版本。
+            </p>
+            <p v-if="state.trialStatus" role="status" class="mt-1 pl-6 text-slate-700">{{ state.trialStatus }}</p>
+          </div>
+        </template>
       </section>
       <details v-if="!running && library?.target && state.bindings.length" class="rounded-lg border border-slate-200 px-3 py-2">
         <summary class="cursor-pointer font-medium">沿用原书库的阅读记录</summary>

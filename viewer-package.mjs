@@ -1,7 +1,7 @@
 import { createHash, verify, X509Certificate } from 'node:crypto'
 import { releaseVersion } from './version.mjs'
 
-function checkVersion({ versionName, versionCode, preview }, development) {
+function checkVersion({ versionName, versionCode, preview }, development, trial = false) {
   const fields = /^([^+]+)\+(\d{8})\.([1-9]\d*)$/.exec(versionName)
   if (!fields || !Number.isInteger(versionCode) || versionCode < 1 || versionCode > 2100000000) {
     throw new Error('Viewer 版本或构建号无效')
@@ -9,12 +9,22 @@ function checkVersion({ versionName, versionCode, preview }, development) {
   const [, version, day, sequence] = fields
   const date = day.replace(/^(\d{4})(\d\d)(\d\d)$/, '$1-$2-$3')
   if (!Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date ||
-      Number(sequence) > versionCode || preview !== version.includes('-preview.')) {
+      Number(sequence) > (trial ? 2100000000 : versionCode) || preview !== version.includes('-preview.')) {
     throw new Error('Viewer 日期、日序号或预览标记无效')
   }
-  if (!development) releaseVersion('v' + version)
+  if (trial) {
+    if (development || preview || versionCode % 1000 === 0 || !version.endsWith('-dev')) throw new Error('Viewer 试用版本无效')
+    releaseVersion('v' + version.slice(0, -4))
+  } else if (!development) releaseVersion('v' + version)
   else if (!/^dev(?:-[0-9a-f]{7}(?:-dirty)?)?$/.test(version)) throw new Error('Viewer 开发版本无效')
   return { day, sequence: Number(sequence) }
+}
+
+// 旧版构建号 1、2 仍可复用。此后公开新包占用整千号，两次发布之间的号码留给本机试用。
+export function nextReleaseCode(previous) {
+  const next = (Math.floor(previous / 1000) + 1) * 1000
+  if (next > 2100000000) throw new Error('Viewer 构建号已用尽')
+  return next
 }
 
 // 两个渠道共用构建号。正式版桌面可继续内置上一份正式 APK，
@@ -28,7 +38,8 @@ export function viewerVersion(version, date, source, stable, prerelease) {
   const reusable = preview ? previous : stable
   if (reusable && reusable.sourceSha256 === source && (!reusable.preview || preview) && currentProtocol(reusable)) return reusable
   const sequence = last?.day === date ? last.sequence + 1 : 1
-  const next = { versionName: `${version}+${date}.${sequence}`, versionCode: (previous?.versionCode ?? 0) + 1, preview }
+  const versionCode = development || !previous ? (previous?.versionCode ?? 0) + 1 : nextReleaseCode(previous.versionCode)
+  const next = { versionName: `${version}+${date}.${sequence}`, versionCode, preview }
   checkVersion(next, development)
   return next
 }
@@ -64,8 +75,18 @@ function verifySignature(info) {
   }
 }
 
-export function verifyViewer(bytes, info, certificate, { development = false, history = false } = {}) {
-  checkVersion(info, development)
+// 本地试用包只需核对已发布的版本和证书，不下载整份 APK。
+export function verifyReleaseVersion(info, pin, { trial = false } = {}) {
+  if (info?.applicationId !== applicationId || !hex.test(pin) || info.certificateSha256 !== pin) {
+    throw new Error('Viewer 发布包标识或证书不符')
+  }
+  const version = checkVersion(info, false, trial)
+  verifySignature(info)
+  return version
+}
+
+export function verifyViewer(bytes, info, certificate, { development = false, history = false, trial = false } = {}) {
+  checkVersion(info, development, trial)
   if (info.applicationId !== applicationId || !hex.test(info.sourceSha256) || !info.notes?.trim() ||
       !validRange(info.connectionMin, info.connectionMax) || !validRange(info.readingMin, info.readingMax) ||
       (!history && !currentProtocol(info))) throw new Error('Viewer 清单无效')
@@ -82,9 +103,14 @@ export function certificates(output) {
 export function verifyAndroid(info, signature, badging, development) {
   const signers = certificates(signature)
   if (signers.size !== 1 || !signers.has(info.certificateSha256)) throw new Error('Viewer APK 签名不符')
-  if (!development && (/^application-debuggable\s*$/m.test(badging) || /CN=Android Debug/i.test(signature))) {
+  if (!development && /CN=Android Debug/i.test(signature)) {
     throw new Error('Viewer 调试包不能用于发布')
   }
+  verifyAndroidPackage(info, badging, development)
+}
+
+export function verifyAndroidPackage(info, badging, development = false) {
+  if (!development && /^application-debuggable\s*$/m.test(badging)) throw new Error('Viewer 调试包不能用于发布')
   const fields = /^package: name='([^']*)' versionCode='(\d+)' versionName='([^']*)'/m.exec(badging)
   if (fields?.[1] !== applicationId) throw new Error('Viewer APK 应用标识不符')
   if (Number(fields[2]) !== info.versionCode || fields[3] !== info.versionName) throw new Error('Viewer APK 版本不符')

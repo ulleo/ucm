@@ -3,12 +3,16 @@ package remote
 import (
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 )
 
 // Desktop attaches OS network observation, DNS-SD and private-key protection.
 // Tests supply isolated adapters to New instead of accessing the user's devices.
 func Desktop(o Options) *Service {
+	if home, err := os.UserHomeDir(); err == nil {
+		o.TrialDir = filepath.Join(home, ".config", "ucm", "viewer-trial")
+	}
 	host, _ := os.Hostname()
 	host, _, _ = strings.Cut(host, ".")
 	if len(host) == 0 || len(host) > 63 {
