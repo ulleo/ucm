@@ -29,9 +29,16 @@ func protect(data []byte, seal bool) ([]byte, error) {
 	return append([]byte(nil), value...), nil
 }
 
+func desktopCredentialStore() credentialStore {
+	return credentialStore{
+		seal: func(data []byte) ([]byte, error) { return protect(data, true) },
+		open: func(data []byte) ([]byte, error) { return protect(data, false) },
+	}
+}
+
 func platform(o *Options) {
-	o.Seal = func(data []byte) ([]byte, error) { return protect(data, true) }
-	o.Open = func(data []byte) ([]byte, error) { return protect(data, false) }
+	store := desktopCredentialStore()
+	o.Seal, o.Open = store.seal, store.open
 	var revision atomic.Uint64
 	var handle windows.Handle
 	changed := windows.NewCallback(func(ctx, row, kind uintptr) uintptr { revision.Add(1); return 0 })

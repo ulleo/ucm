@@ -6,7 +6,10 @@ export function readerAssets(animated = '', poster = '') {
   let play = 0
   vi.stubGlobal('fetch', vi.fn(async (path: string) => ({
     ok: true,
-    headers: new Headers(path === poster ? { 'X-Ucm-First-Frame': '1' } : undefined),
+    headers: new Headers({
+      'X-Image-Id': path.slice('/reader-pages/'.length).split('?')[0],
+      ...(path === poster ? { 'X-Ucm-First-Frame': '1' } : {}),
+    }),
     blob: async () => ({ path, type: path === animated ? 'image/gif' : 'image/jpeg' }),
   })))
   vi.stubGlobal('URL', class extends URL {

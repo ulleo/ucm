@@ -176,7 +176,7 @@ func (v *Viewer) openViewer(ctx context.Context, scope viewerScope, req *viewerR
 		if ctx.Err() != nil {
 			return nil, retryViewer
 		}
-		if req.Operation != "partial" || i+1 == target {
+		if (req.Operation != "partial" && req.Operation != "desktop") || i+1 == target {
 			sizes[i] = session.pages[i].inspect(z)
 		} else {
 			sizes[i] = session.pages[i].size.Load()
@@ -197,7 +197,13 @@ func (v *Viewer) openViewer(ctx context.Context, scope viewerScope, req *viewerR
 	}
 	req.reading = session
 	scan, _ := v.cleanups(scope, -1)
-	return map[string]any{"scan": scan, "session": session.id, "packageVersion": session.version, "members": sel.card.Members, "total": len(session.pages), "strip": layout.strip, "pages": sizes}, nil
+	reply := map[string]any{"scan": scan, "session": session.id, "packageVersion": session.version, "members": sel.card.Members, "total": len(session.pages), "strip": layout.strip, "pages": sizes}
+	if req.Operation == "desktop" {
+		// Older servers echo arbitrary operations on /page but return only
+		// the requested slice. Negotiate whole pages before displaying any.
+		reply["desktopPage"] = true
+	}
+	return reply, nil
 }
 
 // Register an open only after the response passes the final checks. A
@@ -381,7 +387,16 @@ func (v *Viewer) useViewer(scope viewerScope, req *viewerRequest, route string) 
 	if err != nil {
 		return nil, badViewerPage
 	}
-	img := size.Part(data, req.Part)
+	var img *pagecodec.Display
+	if req.Operation == "desktop" || req.Operation == "desktop-still" {
+		if req.Part != 0 {
+			return nil, invalidRequest
+		}
+		// The desktop canvas lays out a whole page and plays APNG directly.
+		img = pagecodec.Preview(data, pagecodec.ReaderSide, 92, req.Operation == "desktop")
+	} else {
+		img = size.Part(data, req.Part)
+	}
 	if img == nil {
 		return nil, badViewerPage
 	}

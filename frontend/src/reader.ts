@@ -10,6 +10,16 @@ export interface Reading {
   total: number
   previous?: string
   next?: string
+  shelf?: {
+    scope: string
+    bookId: string
+    pathId: string
+    imageId: string
+    scan: number
+    page: number
+    offset: number
+    strip: boolean
+  }
 }
 
 export function openReader(gid: string, seriesID = 0): Promise<void> {

@@ -5,6 +5,7 @@ const pkg = 'github.com/ulleo/ucm/internal/library'
 export const service = pkg + '.Service'
 export const dialogs = pkg + '.Dialogs'
 export const reader = 'main.Reader'
+export const desktopShelf = 'main.DesktopShelf'
 export const remote = 'github.com/ulleo/ucm/internal/remote.Service'
 const recordMethod = dialogs + '.RecordAction'
 let enabled = false

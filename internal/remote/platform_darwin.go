@@ -12,16 +12,18 @@ package remote
 #include <stdatomic.h>
 #include <stdlib.h>
 
-static CFDataRef keychain(const char *account, const void *key, int length) {
+static CFDataRef keychain(const char *account, const void *key, int length, int client) {
  CFStringRef name = CFStringCreateWithCString(NULL, account, kCFStringEncodingUTF8);
  if (!name) return NULL;
  CFMutableDictionaryRef query = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
  CFDictionarySetValue(query, kSecClass, kSecClassGenericPassword);
- CFDictionarySetValue(query, kSecAttrService, CFSTR("com.ulleo.ucm.viewer.root"));
+ CFDictionarySetValue(query, kSecAttrService, client ? CFSTR("com.ulleo.ucm.viewer.login") : CFSTR("com.ulleo.ucm.viewer.root"));
  CFDictionarySetValue(query, kSecAttrAccount, name);
  CFRelease(name);
  CFDataRef result = NULL;
- if (key) {
+ if (client && length < 0) {
+  SecItemDelete(query);
+ } else if (key) {
   CFDataRef data = CFDataCreate(NULL, key, length);
   CFDictionarySetValue(query, kSecValueData, data);
   if (SecItemAdd(query, NULL) == errSecSuccess) result = data;
@@ -65,28 +67,42 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func platform(o *Options) {
-	o.Seal = func(secret []byte) ([]byte, error) {
+func desktopCredentialStore() credentialStore { return keychainStore(1) }
+
+func keychainStore(client C.int) credentialStore {
+	var store credentialStore
+	store.seal = func(secret []byte) ([]byte, error) {
 		id := rand.Text()
 		name := C.CString(id)
 		defer C.free(unsafe.Pointer(name))
-		item := C.keychain(name, unsafe.Pointer(&secret[0]), C.int(len(secret)))
+		item := C.keychain(name, unsafe.Pointer(&secret[0]), C.int(len(secret)), client)
 		if item == 0 {
 			return nil, errVault
 		}
 		C.CFRelease(C.CFTypeRef(item))
 		return []byte(id), nil
 	}
-	o.Open = func(id []byte) ([]byte, error) {
+	store.open = func(id []byte) ([]byte, error) {
 		name := C.CString(string(id))
 		defer C.free(unsafe.Pointer(name))
-		item := C.keychain(name, nil, 0)
+		item := C.keychain(name, nil, 0, client)
 		if item == 0 {
 			return nil, errVault
 		}
 		defer C.CFRelease(C.CFTypeRef(item))
 		return C.GoBytes(unsafe.Pointer(C.CFDataGetBytePtr(item)), C.int(C.CFDataGetLength(item))), nil
 	}
+	store.remove = func(id []byte) {
+		name := C.CString(string(id))
+		defer C.free(unsafe.Pointer(name))
+		C.keychain(name, nil, -1, client)
+	}
+	return store
+}
+
+func platform(o *Options) {
+	store := keychainStore(0)
+	o.Seal, o.Open = store.seal, store.open
 	monitor := C.watchPaths()
 	o.StopMonitor = func() { C.stopWatching(monitor) }
 	o.Interfaces = func() []Interface { return interfaces(routerSignatures(), uint64(C.currentRevision())) }

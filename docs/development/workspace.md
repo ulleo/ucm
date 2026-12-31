@@ -12,7 +12,9 @@
 
 **设置归属**　工作库的 `config` 表使用 [`desktop.workspace_settings`](../../internal/library/workspace_settings.go) 保存目标书库、EhViewer 下载目录和导出库、翻译同步路径、WebP 开关和请求间隔。已入库 CBZ 归属仍由 `desktop.archive_root` 独立记录。桌面配置只保留当前库位置、本机凭据、历史来源保护和 WebP 转换备份位置。普通重开只读配置，恢复旧版备份时在新副本中写入核对过的路径。
 
-**首次启动**　[Resume](../../internal/library/settings.go)只在第一次前台启动且没有已保存的数据库时尝试创建设置目录下的 `workspace.db`。沿用路径检查、排他建库和激活流程。手动切库、已有库离线、损坏设置或占用的文件和日志不能触发替代建库。后台登录只恢复已有库。原库重新联机后，重试会重新检查配置，若上次迁移失败则先重试迁移。未指定目标的空库分别显示[工作库备份与 CBZ 的恢复入口](../../frontend/src/MangaList.vue)。见[空库引导](../../frontend/src/TargetScan.test.ts)、[启动冲突测试](../../internal/library/setup_test.go)与[主窗口测试](../../frontend/src/Resume.test.ts)。
+**启动界面**　[启动偏好](../../frontend/src/desktopMode.ts)随选择写入本机 `localStorage`，独立于工作库和网络草稿。[桌面主窗口](../../frontend/src/Desktop.vue)区分固定的启动界面、上一次界面和上一次书架来源。默认跟随上一次界面。固定书架时优先恢复上次来源，远程断线保留重试入口。没有本地配置和配对时保留首次引导。见[启动与切换测试](../../frontend/src/Desktop.test.ts)。
+
+**首次启动**　[Resume](../../internal/library/settings.go)只在前台首次进入整理或本地书架且没有已保存的数据库时尝试创建设置目录下的 `workspace.db`。沿用路径检查、排他建库和激活流程。手动切库、已有库离线、损坏设置或占用的文件和日志不能触发替代建库。[桌面主窗口](../../frontend/src/Desktop.vue)在用户选择远程书架时推迟挂载整理页，不调用本机 `Resume`。后台登录只恢复已有库。原库重新联机后，重试会重新检查配置，若上次迁移失败则先重试迁移。未指定目标的空库分别显示[工作库备份与 CBZ 的恢复入口](../../frontend/src/MangaList.vue)。见[空库引导](../../frontend/src/TargetScan.test.ts)、[启动冲突测试](../../internal/library/setup_test.go)与[主窗口测试](../../frontend/src/Resume.test.ts)。
 
 ## 备份与恢复
 
@@ -41,7 +43,7 @@
 
 ## 服务与后台任务
 
-**服务调用**　[桌面入口](../../main.go) 注册 `library.Service`、`library.Dialogs`、`main.Reader` 和 `remote.Service`，名称与 [Wails 绑定](../../frontend/src/bridge.ts) 一致。前端从[作品操作](../../frontend/src/library.ts)、[后台任务](../../frontend/src/taskApi.ts)、[阅读窗口](../../frontend/src/reader.ts)和[远程阅读](../../frontend/src/remote.ts)调用对应方法。
+**服务调用**　[桌面入口](../../main.go) 注册 `library.Service`、`library.Dialogs`、`main.Reader`、`main.DesktopShelf` 和 `remote.Service`，名称与 [Wails 绑定](../../frontend/src/bridge.ts) 一致。前端从[作品操作](../../frontend/src/library.ts)、[后台任务](../../frontend/src/taskApi.ts)、[阅读窗口](../../frontend/src/reader.ts)和[远程阅读](../../frontend/src/remote.ts)调用对应方法。
 
 **从任务结果打开详情**　[任务消息](../../frontend/src/TaskMessage.vue)在纯文本中识别行首、扫描分项、WebP 作品名后和本地登记提示中的完整 GID，保留原文及换行。[任务栏](../../frontend/src/TaskBar.vue)和[本地预览](../../frontend/src/LocalPreviewDialog.vue)通过主窗口调用 [LibraryBrowser.showDetail](../../frontend/src/LibraryBrowser.vue)，无需先查询列表。打开详情时隐藏本地预览并保留选择。见[任务结果测试](../../frontend/src/tasks.test.ts)及[预览返回测试](../../frontend/src/LocalSources.test.ts)。
 

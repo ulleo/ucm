@@ -275,7 +275,7 @@ func TestReaderChapterWindow(t *testing.T) {
 	checkPage(first, http.StatusOK)
 	checkPage(middle, http.StatusNotFound)
 	checkPage(last, http.StatusOK)
-	if _, err := r.retain(middle, 0, r.request, &library.Book{}); err != errReadingChanged {
+	if _, err := r.retain(middle, r.request, newReading(&library.Book{}, order, 0)); err != errReadingChanged {
 		t.Fatal("预打开来源失效时应丢弃迟回结果", err)
 	}
 	back, err := r.PrepareAdjacent(last.ID, -1)
@@ -288,7 +288,7 @@ func TestReaderChapterWindow(t *testing.T) {
 
 	request := r.request
 	r.request++ // Another cover was clicked while a file index was being built.
-	if _, err := r.retain(first, 1, request, &library.Book{}); err != errReadingChanged {
+	if _, err := r.retain(first, request, newReading(&library.Book{}, order, 1)); err != errReadingChanged {
 		t.Fatal("点击新封面后不能接收旧预打开结果", err)
 	}
 	reopened, err := library.OpenBook(s, order[0].GID)

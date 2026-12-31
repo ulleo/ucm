@@ -12,6 +12,11 @@ import (
 )
 
 func TestLoginLaunchDefersLibraryUntilCompatibleSession(t *testing.T) {
+	t.Run("登录自启", func(t *testing.T) { checkDeferredRestore(t, true) })
+	t.Run("前台远程书架", func(t *testing.T) { checkDeferredRestore(t, false) })
+}
+
+func checkDeferredRestore(t *testing.T, login bool) {
 	opt := options(t)
 	profile := filepath.Join(opt.StateDir, "desktop.yaml")
 	opt.StateDir = filepath.Join(opt.StateDir, "viewer")
@@ -45,7 +50,7 @@ func TestLoginLaunchDefersLibraryUntilCompatibleSession(t *testing.T) {
 	if err := os.Rename(target, offline); err != nil {
 		t.Fatal(err)
 	}
-	opt.LoginLaunch = true
+	opt.LoginLaunch = login
 	// The desktop can upgrade the Viewer without waiting for the target disk.
 	p := publisher(t)
 	p.desktop(t, &opt)

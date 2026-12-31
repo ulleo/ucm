@@ -28,7 +28,7 @@ type ShelfMetadata struct {
 type ShelfBookDetails struct {
 	Language   string          `json:"language"`
 	Category   string          `json:"category"`
-	Notes      string          `json:"notes"`
+	Notes      string          `json:"notes,omitempty"`
 	TagDetails []ShelfTag      `json:"tagDetails"`
 	TagGroups  []ShelfTagGroup `json:"tagGroups"`
 }
@@ -176,13 +176,15 @@ func viewerMetadataQuery(db sqliteReader) (string, error) {
 	return "SELECT " + field("language", language) + "," + field("category", category) + "," + field("notes", notes) + " FROM manga WHERE gid=?", nil
 }
 
-func (b shelfBook) metadata(db sqliteReader, tags bool, query string) (*ShelfMetadata, error) {
+func (b shelfBook) metadata(db sqliteReader, tags bool, query string, fields shelfFields) (*ShelfMetadata, error) {
 	meta := &ShelfMetadata{Subtitle: b.subtitle, Cover: b.BookID, Group: groupFor(b.folder, b.Status == "pending").Name, Tags: []string{}, Authors: []string{}, Series: []string{}}
 	for _, link := range b.membership {
 		meta.Series = append(meta.Series, link.name)
 	}
-	if query != "" {
+	if fields == shelfFull || fields == shelfIndex {
 		meta.ShelfBookDetails = &ShelfBookDetails{TagDetails: []ShelfTag{}, TagGroups: []ShelfTagGroup{}}
+	}
+	if query != "" {
 		if err := db.QueryRow(query, b.BookID).Scan(&meta.Language, &meta.Category, &meta.Notes); err != nil {
 			return nil, err
 		}
@@ -203,6 +205,9 @@ func (b shelfBook) metadata(db sqliteReader, tags bool, query string) (*ShelfMet
 		}
 		if meta.ShelfBookDetails != nil {
 			tag = tag.cleaned()
+			if fields == shelfIndex {
+				tag.Icon = ""
+			}
 			meta.TagDetails = append(meta.TagDetails, tag)
 		}
 		name := cmp.Or(tag.DisplayName, tag.Name)
@@ -223,6 +228,7 @@ const (
 	shelfRegistration shelfFields = iota
 	shelfCounts
 	shelfLegacy
+	shelfIndex
 	shelfFull
 )
 
@@ -262,8 +268,8 @@ func (s *Shelf) selectCard(id string, fields shelfFields) (viewerSelection, *vie
 		sel.editions = map[string]viewerEdition{}
 		for i := range sel.card.Members {
 			m := &sel.card.Members[i]
-			if fields == shelfFull || fields == shelfLegacy {
-				m.ShelfMetadata, err = books[m.BookID].metadata(db, shelf.hasTags, query)
+			if fields == shelfFull || fields == shelfIndex || fields == shelfLegacy {
+				m.ShelfMetadata, err = books[m.BookID].metadata(db, shelf.hasTags, query, fields)
 				if err != nil {
 					return sel, err
 				}
@@ -343,6 +349,8 @@ func (v *Viewer) detail(scope viewerScope, req viewerRequest) (any, *viewerError
 	switch req.Operation {
 	case "metadata":
 		fields = shelfFull
+	case "index":
+		fields = shelfIndex
 	case "counts":
 		fields = shelfCounts
 	}

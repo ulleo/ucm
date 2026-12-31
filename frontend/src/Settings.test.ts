@@ -1,6 +1,8 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 import Settings from './Settings.vue'
+import { startupMode } from './desktopMode'
+import { shelfStorage } from './test/shelfStorage'
 import './test/dialog'
 
 const { saved, syncTags, importTranslations, selectPath, reveal, revealLogs, appVersion, currentPaths, currentNetwork, previewBackup } = vi.hoisted(() => ({
@@ -40,6 +42,29 @@ async function click(panel: VueWrapper, title: string) {
   await button!.trigger('click')
   await flushPromises()
 }
+
+it('启动界面独立保存，取消工作库设置也保留，写入失败时还原并提示', async () => {
+  shelfStorage()
+  const panel = mount(Settings, { props: { writable: true } })
+  try {
+    await flushPromises()
+    const select = panel.get<HTMLSelectElement>('#startup-mode')
+    expect(select.element.value).toBe('last')
+    await select.setValue('shelf')
+    expect(startupMode()).toBe('shelf')
+    localStorage.setItem = () => { throw new Error('只读') }
+    await select.setValue('organize')
+    expect(select.element.value).toBe('shelf')
+    expect(panel.get('[role="alert"]').text()).toContain('无法保存启动偏好')
+    await click(panel, '取消')
+    expect(panel.emitted('cancel')).toHaveLength(1)
+    expect(startupMode()).toBe('shelf')
+    expect(saved).not.toHaveBeenCalled()
+  } finally {
+    panel.unmount()
+    vi.unstubAllGlobals()
+  }
+})
 
 it('预览旧配置后另选副本，失败时保留填写的路径以便重试', async () => {
   const panel = mount(Settings, { props: { writable: false } })

@@ -13,6 +13,7 @@ const mode = ref<Mode>()
 const detected = ref(false)
 const startAtEnd = ref(false)
 const error = ref('')
+const updatedSession = ref('')
 const fullscreen = ref(false)
 const switching = ref(false)
 const switchError = ref('')
@@ -25,10 +26,13 @@ async function load() {
   try {
     const result = await currentBook()
     if (id !== request) return
+    if (result?.id === updatedSession.value) return
+    if (result) updatedSession.value = ''
     startAtEnd.value = false
     if (result && mode.value === undefined) {
       mode.value = openingMode(result.key)
-      if (result.key) autoStrip(result.id).then(strip => { detected.value = strip }, () => {})
+      if (result.shelf) detected.value = result.shelf.strip
+      else if (result.key) autoStrip(result.id).then(strip => { detected.value = strip }, () => {})
     }
     chapters.value = result ? readerChapters(result) : undefined
     if (!result) error.value = '漫画已关闭，请从漫画或系列详情重新打开。'
@@ -48,7 +52,7 @@ async function adjacent(target: ChapterTarget, from?: Chapter) {
   switchError.value = ''
   try {
     const result = await chapters.value.prepare(from ?? book.value, target === 'next' ? 1 : -1, () => id === request)
-    if (id !== request) return
+    if (id !== request || !chapters.value) return
     startAtEnd.value = target === 'previousEnd'
     chapters.value.focus(result)
   } catch (cause) {
@@ -70,6 +74,13 @@ async function keydown(event: KeyboardEvent) {
 // Subscribe before the initial snapshot so an open during startup cannot get lost.
 const off = [
   Events.On('ucm:reader-changed', load),
+  Events.On('ucm:shelf-reader-updated', event => {
+    // The event can arrive after a different book has taken over the same
+    // native window. Unmount this run only, cancelling images and preloads.
+    if (!book.value?.shelf || !chapters.value || chapters.value.session !== event.data) return
+    updatedSession.value = chapters.value.session
+    chapters.value = undefined
+  }),
   Events.On('common:WindowFullscreen', () => { fullscreen.value = true }),
   Events.On('common:WindowUnFullscreen', () => { fullscreen.value = false }),
 ]
@@ -92,7 +103,11 @@ load()
                :switching="switching" :switch-error="switchError"
                @adjacent="adjacent" @toggle-fullscreen="Window.ToggleFullscreen()" />
   <main v-else class="flex h-screen items-center justify-center gap-3 bg-black text-sm text-slate-300">
-    <template v-if="error">
+    <template v-if="updatedSession">
+      <p role="alert">漫画已更新，请从书架重新打开。</p>
+      <button class="primary" @click="Window.Close()">关闭</button>
+    </template>
+    <template v-else-if="error">
       <p role="alert">{{ error }}</p>
       <button class="primary" @click="load">重试</button>
     </template>

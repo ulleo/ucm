@@ -253,3 +253,15 @@ func (v *Viewer) yieldToPacking(req viewerRequest, route string) bool {
 	}
 	return false
 }
+
+// ServeDesktopViewer reuses the active publisher and its eligibility checks.
+// The fixed device is local to the process and cannot be issued by login.
+func ServeDesktopViewer(books *Service, w http.ResponseWriter, r *http.Request) {
+	v := books.viewer.Load()
+	if v == nil {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(noLibrary)
+		return
+	}
+	v.ServeHTTP(w, r.WithContext(WithViewerDevice(r.Context(), "desktop:local")))
+}

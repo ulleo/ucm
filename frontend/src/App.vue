@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
 import { openLibrary, type Page } from './library'
+import DesktopToolbar from './DesktopToolbar.vue'
 import LibraryBrowser from './LibraryBrowser.vue'
 import TaskBar from './TaskBar.vue'
 import LibraryTools from './LibraryTools.vue'
@@ -15,6 +16,8 @@ import WebPDialog from './WebPDialog.vue'
 import { startWebPInventory, startWebPRestore } from './webp'
 import { startLocalPreview, type LocalPreviewRef, type LocalSource } from './local'
 import { currentPaths, resume, selectPath, type Paths } from './settings'
+
+const emit = defineEmits<{ restored: [opened: boolean]; workspace: []; published: [] }>()
 
 const browser = ref<InstanceType<typeof LibraryBrowser>>()
 const { start, progress, running, restoreTasks } = provideTasks(() => browser.value?.refresh())
@@ -86,6 +89,7 @@ const resumeError = ref('')
 // Closing the task notice shouldn't require another scan of a large source.
 watch(progress, task => {
   if (task?.status !== 'completed') return
+  emit('published')
   if (task.phase === 'webp_inventory') inventory.value = task.task_id
   else if (task.phase !== 'webp_trial') inventory.value = ''
   if (task.phase === 'local_preview' && task.result?.source_id) {
@@ -164,6 +168,7 @@ async function readPaths() {
 }
 
 function opened(result: Page) {
+  emit('workspace')
   generation.value++
   inventory.value = ''
   ready.value = undefined
@@ -177,6 +182,7 @@ function opened(result: Page) {
 }
 
 function saved(changed: boolean) {
+  if (changed) emit('workspace')
   settings.value = false
   inventory.value = ''
   if (progress.value?.phase === 'webp_inventory') progress.value = undefined
@@ -194,7 +200,10 @@ function scanTarget() {
   })
 }
 
-onMounted(() => load(true))
+onMounted(async () => {
+  await load(true)
+  emit('restored', !!page.value)
+})
 
 async function askToStart(task: Confirmation) {
   if (task === confirmations.verify) checkSourceWebP.value = true
@@ -235,22 +244,22 @@ async function load(restore = false) {
 
 <template>
   <main class="flex h-screen flex-col" :aria-busy="busy">
-    <header class="app-bar flex shrink-0 items-center gap-3 border-b border-slate-200 bg-white">
-      <div class="flex min-w-0 items-center gap-3">
+    <DesktopToolbar>
+      <slot name="navigation">
         <img src="/ucm.svg" alt="" class="size-9 shrink-0 scale-[calc(1024/824)]">
         <span class="shrink-0 text-lg font-semibold tracking-tight" :class="{ 'max-[1030px]:hidden': page }">ucm</span>
-        <div v-if="page" class="min-w-0 min-[1031px]:ml-1 min-[1031px]:border-l min-[1031px]:border-slate-200 min-[1031px]:pl-4">
-          <div class="flex items-center gap-1.5 whitespace-nowrap text-xs text-slate-600">
-            <span class="truncate text-sm font-semibold text-slate-800" :title="workspaceName">{{ workspaceName }}</span>
-            <span class="size-1.5 shrink-0 rounded-full" :class="!page.writable ? 'bg-slate-400' : running ? 'bg-amber-500' : 'bg-emerald-600'"></span>
-            <span class="shrink-0">{{ !page.writable ? '只读模式' : running ? '工作库 · 暂停写入' : '工作库 · 可写' }}</span>
-          </div>
-          <p v-if="target" :title="target" class="truncate text-xs text-slate-600">目标目录 · {{ target }}</p>
-          <button v-else-if="pathError" class="p-0! text-xs! text-rose-800" @click="readPaths">无法读取路径，点击重试</button>
-          <p v-else-if="!target && paths" class="text-xs text-amber-800">打包前请在「设置」中选择目标目录</p>
+      </slot>
+      <div v-if="page" class="toolbar-context">
+        <div class="flex items-center gap-1.5 whitespace-nowrap text-xs text-slate-600">
+          <span class="truncate text-sm font-semibold text-slate-800" :title="workspaceName">{{ workspaceName }}</span>
+          <span class="size-1.5 shrink-0 rounded-full" :class="!page.writable ? 'bg-slate-400' : running ? 'bg-amber-500' : 'bg-emerald-600'"></span>
+          <span class="shrink-0">{{ !page.writable ? '只读模式' : running ? '工作库 · 暂停写入' : '工作库 · 可写' }}</span>
         </div>
+        <p v-if="target" :title="target" class="truncate text-xs text-slate-600">目标目录 · {{ target }}</p>
+        <button v-else-if="pathError" class="block! max-w-full truncate p-0! text-xs! text-rose-800" title="无法读取路径，点击重试" @click="readPaths">无法读取路径，点击重试</button>
+        <p v-else-if="!target && paths" class="truncate text-xs text-amber-800" title="打包前请在「设置」中选择目标目录">打包前请在「设置」中选择目标目录</p>
       </div>
-      <div class="ml-auto flex shrink-0 items-center gap-2">
+      <div class="organize-actions ml-auto flex shrink-0 items-center gap-2">
         <template v-if="page?.writable">
           <button class="secondary" :disabled="busy || running || !paths" aria-haspopup="dialog"
                   title="添加和扫描本地目录或 EhViewer 下载目录" @click="sources = true">
@@ -269,7 +278,7 @@ async function load(restore = false) {
           <UiIcon name="settings" />设置
         </button>
       </div>
-    </header>
+    </DesktopToolbar>
 
     <section v-if="libraryChanged && target" aria-label="书库变更提醒"
              class="flex shrink-0 items-center gap-3 border-b border-teal-200 bg-teal-50 px-(--gutter) py-3 text-teal-950">
@@ -354,11 +363,11 @@ async function load(restore = false) {
 </template>
 
 <style scoped>
-.app-bar { padding: 0.8rem var(--gutter); }
-@media (max-height: 640px) {
-  .app-bar { padding-block: 0.5rem; }
-}
+.organize-actions > button,
+.organize-actions :deep([aria-controls="library-tools"]) { height: 34px; white-space: nowrap; }
 @media (max-width: 960px) {
-  .app-bar :deep(button) { padding-inline: 0.55rem; font-size: 0.8125rem; }
+  .organize-actions { gap: 6px; }
+  .organize-actions > button,
+  .organize-actions :deep([aria-controls="library-tools"]) { padding-inline: 8px; font-size: 13px; }
 }
 </style>

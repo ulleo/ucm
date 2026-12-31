@@ -4,10 +4,23 @@
 
 | 查阅范围 | 实现与测试 |
 | --- | --- |
+| [桌面书架](#桌面书架) | [模式与来源](../../frontend/src/Desktop.vue) · [配对](../../internal/remote/desktop_client.go) · [书架会话](../../shelf_reader.go) |
 | [桌面阅读](#浏览漫画) | [排序与跳页](#列表排序与跳页) · [打开与跨章](#打开与跨章) · [按页读取](#按页读取) |
 | [远程服务](#远程阅读开发与验收) | [服务与后台运行](#服务与后台运行) · [网络与设备授权](#网络与设备授权) · [配对与登录](#配对与登录) · [Viewer 更新](#viewer-更新) |
 | 书架 | [书目与查询](#书目与查询) · [详情与章节](#详情与章节) · [搜索与收藏](#搜索与收藏) |
 | 手机和电视阅读 | [取图与缓存](#取图与缓存) · [翻页与连读](#翻页与连读) · [滑动测量](#滑动测量) |
+
+## 桌面书架
+
+[主窗口](../../frontend/src/Desktop.vue)先向 [DesktopShelf](../../desktop_shelf.go) 查询已有配置与配对摘要。首次选本地时才挂载[整理页](../../frontend/src/App.vue)，登录远程书架不需要恢复或创建工作库。若本机同时提供服务，已授权且协议兼容的设备请求会话时可按需恢复已有工作库。两种界面用显示与隐藏切换，保留草稿、任务订阅及书架导航。真正换来源时取消旧请求，退役原来的阅读会话。只在本机打开工作库不会打断远程阅读。
+
+- **模式切换**　整理、书架和离线页共用[主工具栏](../../frontend/src/DesktopToolbar.vue)和[模式导航](../../frontend/src/shelf/Navigation.vue)。设置入口留在整理，书架直接切换配色，从来源菜单管理远程连接。用合成书库在 1120 × 760 和 820 × 520 下切换，核对图标和两个模式按钮位置不变。工具栏高 64 像素，窗口高度不超过 640 像素时高 56 像素。确认长库名不挤走操作按钮，书架正文占满剩余高度，夜间连接弹窗与离线页配色一致。
+- **书目**　[书架界面](../../frontend/src/shelf/ShelfView.vue)通过[桌面绑定](../../frontend/src/shelf/api.ts)查询书目、详情与标签。本机在进程内调用 [Viewer 处理器](../../internal/library/viewer_http.go)，复用工作库身份、打包避让和登记包核验，无需启动 HTTPS 监听。远端使用同一组 `/v1` 接口。收齐同一快照再更新书目。封面走独立资源路径，封面墙不额外统计页数，资料索引只为可见行请求 `operation=index`，返回页数、作者和净化后的标签身份，不读取备注。仅主动打开详情使用 `metadata`。
+- **配对**　[发现](../../internal/remote/desktop_client_discovery.go)返回候选地址。[首次握手](../../internal/remote/desktop_client_http.go)检查证书链和主机 IP，用户核对校验码后才发送登录请求。[客户端](../../internal/remote/desktop_client.go)绑定主机身份并记住手选线路。配对摘要在受来源保护的 `viewer/desktop-client.json`，凭据使用 macOS 钥匙串或 Windows DPAPI 保护。确认撤权后通过 `ucm:shelf-revoked` 只卸载匹配的远程书架，普通断线可重试。Wails 不返回令牌，也不提供任意网络请求。
+- **正文**　[书架开册](../../shelf_reader.go)与整理的 `OpenReader` 分别准备数据，共用[独立窗口](../../reader.go)。书架跨章始终使用开册时的 Viewer 顺序和登记条件。为复用桌面整页排版与动图，开册请求 `operation=desktop`，须收到 `desktopPage=true`。按页使用 `desktop` 或 `desktop-still`，保留移动端原有分段分支。远端需要配套 UCM。书架预载超过 30 秒再次显示前复核，过期会话仅能重开同版包。确认换包、撤权或切库后退役旧会话，图内位置须匹配当前页的 `X-Image-Id`。
+- **记录**　[页面显示](../../frontend/src/readerPages.ts)仅为书架会话写入[本机进度](../../frontend/src/shelf/history.ts)，按主机、工作库、目标、登记路径和完整作品标识匹配。主窗读取同源 WebView 存储，切回时重新核对。配色、布局和[标签收藏](../../frontend/src/shelf/preferences.ts)也保存在阅读电脑，均不写入漫画工作库。
+
+回归用 `go test -race . ./internal/remote -run 'Test(DesktopShelf|ShelfReader|DesktopClient)'` 覆盖本地书架、隔离回环 HTTPS、撤权、整页取图和跨章。执行 `npm test` 核对[首次启动与切换](../../frontend/src/Desktop.test.ts)、[书架导航](../../frontend/src/shelf/ShelfView.test.ts)、[进度计算](../../frontend/src/shelf/history.test.ts)和[阅读窗口](../../frontend/src/ReaderWindow.test.ts)。手动验收仅使用隔离合成库，按[操作手册](../operations.md#桌面书架)核对本地、远程和设置返回。
 
 ## 浏览漫画
 
@@ -33,15 +46,15 @@
 
 ### 按页读取
 
-- [OpenBook](../../internal/library/reader.go)与[封面](../../internal/library/cover.go)共享来源定位和 CBZ 归属校验。释放数据库快照后再建[页索引](../../internal/local/reader.go)。目录与 ZIP 按原件范围和自然序枚举当前图片，CBZ 保留包内顺序。浏览不逐页比对导入指纹，单页损坏不切换来源。
+- 整理入口的 [OpenBook](../../internal/library/reader.go)与[封面](../../internal/library/cover.go)共享来源定位和 CBZ 归属校验。释放数据库快照后再建[页索引](../../internal/local/reader.go)。目录与 ZIP 按原件范围和自然序枚举当前图片，CBZ 保留包内顺序。浏览不逐页比对导入指纹，单页损坏不切换来源。
 - [页面请求](../../frontend/src/reader.ts)通过 Wails 内置资源处理器读取 `GET /reader-pages/{会话编号}/{页码}`。仅接受阅读窗口保留的册及其从 1 开始的有效页码。释放该册、重开封面、关窗或切库后旧地址失效，读取完成还会核对一次。[预览](../../internal/pagecodec/preview.go)和封面共用两路解码。正文输入上限与[转换缓冲区](packing.md#像素上限与并发控制)相同，按内存基数的 1/8 为单页预留每像素 16 字节。静图返回 JPEG，仅在长边超过 libjpeg-turbo 可解码的 65500 像素时等比缩放。封面仍限 24 MiB、2400 万像素和输出长边 480 像素。静态 WebP 由 `x/image/webp.Decode` 在解码像素前核对 VP8X 画布和 VP8、VP8L 实际尺寸，[动态 WebP](../../internal/pagecodec/preview_webp.go)逐帧核对。
 - [静态 PNG 预览](../../internal/pagecodec/png.go)检查至首个合法的 `IEND`，将图像重新编码为 JPEG，附加数据不会发往阅读窗口。APNG 仍须在文件末尾结束。转换时如发现尾部数据则保留全部字节，流式复制也须包含尾部。见 [TestPNGTrailingData](../../internal/pagecodec/png_test.go)。
 - GIF、APNG 和动态 WebP 在结构及[单画布内存](../../internal/pagecodec/preview.go)检查通过后返回原字节，播放不按帧数或累计像素截断。[ReaderImage](../../frontend/src/ReaderImage.vue)预读静图时可提前解码，预读动图只保留 Blob。仅在可见页创建动图 URL，离页释放，翻回重新播放。WebView 播放失败时请求 `?still=1`。后端用 `X-Ucm-First-Frame: 1` 标记静态首帧，前端显示原因。未能安全取得首帧则按坏页处理。
-- [阅读窗口](../../frontend/src/ReaderWindow.vue)只为第一本异步调用一次 `AutoStrip`。已开始的识别即使遇到快速换章也能完成，旧页地址仍立即失效。[条漫判定](../../internal/library/reader.go)与远程阅读共用，读到足以确定过半与否时停止。正文生成静图或回退首帧时按同一方向旋转，完整性校验仍在取页时执行。读图错误仅通过 `X-Ucm-Page-Error` 区分读取和解码失败，不返回路径。
+- [阅读窗口](../../frontend/src/ReaderWindow.vue)从整理入口只为第一本异步调用一次 `AutoStrip`，从书架入口使用 Viewer 开册时的同规则判定。已开始的识别即使遇到快速换章也能完成，旧页地址仍立即失效。[条漫判定](../../internal/library/reader.go)与远程阅读共用，读到足以确定过半与否时停止。正文生成静图或回退首帧时按同一方向旋转，完整性校验仍在取页时执行。读图错误仅通过 `X-Ucm-Page-Error` 区分读取和解码失败，不返回路径。
 - [可见页和缩放](../../frontend/src/readerPages.ts)用相对开册首页的连续编号和顶端页内比例定位，向前扩展不移动已有页面。上下连读时相邻两册共享画布，屏幕顶部越过接缝后才更新章名、册内页码和进度。预读从可见页向两侧跨册补齐，关闭预读时仍按需拼满屏幕。预读失败在实际翻入时重新请求。拖动进度条只预览页码，松手跳页。回翻跨章用目标章总页数定位末页，在图片解码和自动识别排版后保持页底。向后翻页跨章和主动选章都从首页开始。重试保留换章目标，按键重复和横划惯性不会跳过落点。
 - 适宽和条漫点按方向键滚动时，通过 `requestAnimationFrame` 在约 200 毫秒内逐帧移动视口。连续点按合并同向剩余距离，系统偏好减少动态效果时直接移动。按实际剩余高度判断章尾，方向键点按、点击两侧、滚轮和竖向拖动跨章时，等待排版和尺寸确认后继续滚完剩余距离。反向输入或取消手势时丢弃尚未完成的位移。条漫滚入未测量的页面时记住进入方向，解码后保持距离页顶或页底的像素数，避免画面跳动。
 - [桌面按键处理](../../frontend/src/MangaReader.vue)仅在上下连读时区分上下键的点按和长按。180 毫秒内松键才执行单步，避免长按起步时先跳过大半屏。长按按帧间隔每秒移动 0.8 屏，松键时取消动画。同一上下键从按下到松开只响应首次 `keydown`，即使重复事件缺少 `repeat` 标记也不会重启计时。窗口失焦时清空按键状态。左右键和普通页仍按系统重复键步进。滚轮、竖向拖动和长按上下键均可双向跨章，普通漫画也能从第二章首页长按上键直接进入第一章末页。拖动保留画布的指针捕获，长按遇到尚未就绪的相邻章会等待，短章按实际高度滚过。用[阅读交互测试](../../frontend/src/MangaReader.test.ts)核对滚动速度、普通图跨页、松键落点、操作中断和章节边界。
-- [阅读偏好](../../frontend/src/readerPreferences.ts)用 `localStorage` 保存显示、预加载与快捷键，沿用原页码和进度条偏好。本次模式由阅读窗口持有。按第一本的工作库路径和 GID 摘要读取按册偏好，仅初始化一次。重新点封面会重建画布，仍沿用本次模式。只有点选模式时才按当前册的键保存，即使点选与继承的模式相同也会写入。选自动时删除当前册偏好，复用首次识别结果。[设置和帮助](../../frontend/src/ReaderPanel.vue)共用按键定义。四个方向键、H 和 Esc 固定。读取旧配置时忽略原翻页改键，恢复与固定键冲突的默认键位，保留无冲突的自定义项。
+- [阅读偏好](../../frontend/src/readerPreferences.ts)用 `localStorage` 保存显示、预加载与快捷键，沿用原页码和进度条偏好。本次模式由阅读窗口持有。按册偏好在打开第一本时读取一次。整理入口以工作库路径和 GID 的摘要为键，书架入口以书架范围、作品标识和登记路径标识的摘要为键。重新点封面会重建画布，仍沿用本次模式。只有点选模式时才按当前册的键保存，即使点选与继承的模式相同也会写入。选自动时删除当前册偏好，复用首次识别结果。[设置和帮助](../../frontend/src/ReaderPanel.vue)共用按键定义。四个方向键、H 和 Esc 固定。读取旧配置时忽略原翻页改键，恢复与固定键冲突的默认键位，保留无冲突的自定义项。
 
 ### 阅读回归验证
 
@@ -79,7 +92,7 @@
 
 [授权与书库设置](../../internal/library/viewer_settings.go)共用设置目录身份。启动时通过目录句柄记录最近的现有目录身份，避免 Windows 在首次保存时才按路径识别目录。写入前再次核对，拒绝向[同名替换目录](../../internal/remote/library_test.go)写入，再逐级创建缺少的子目录。首次启动时若日志先建好中间目录，核验目录身份和来源边界后沿用。临时文件、发布和清理都通过已核对的目录句柄执行。首次发布用独占链接，以后替换前复核文件身份和内容摘要。
 
-读取远程书库记录前即预留两份设置和三个更新文件的物理路径。即使记录损坏导致服务不可用，桌面仍禁止在这些位置建库或打开工作库，含只读打开和别名，见[路径冲突和替换测试](../../internal/library/viewer_test.go)。
+读取远程书库记录前即预留书库身份、远程服务、桌面配对三份设置和三个更新文件的物理路径。即使记录损坏导致服务不可用，桌面仍禁止在这些位置建库或打开工作库，含只读打开和别名，见[路径冲突和替换测试](../../internal/library/viewer_test.go)。
 
 电脑用 macOS 钥匙串或 Windows DPAPI 保护根密钥，按地址签发证书。Viewer 从实际证书计算校验码，以 Android Keystore 保护登录。见[服务测试](../../internal/remote/service_test.go)和[重连测试](../../viewer/app/src/test/java/com/ulleo/ucm/viewer/ConnectionTest.kt)。
 
@@ -119,7 +132,7 @@ GitHub 列表接口返回 403 或 429 且剩余额度为零时，在当前进程
 
 [详情](../../internal/library/viewer_detail.go)和封面各自核对版本。手机单列按需补取详情，只有屏中可见的卡片会加入请求队列。详情在核验登记包时以 `local.ArchiveImage` 统计 `members[].pageCount`，不解码图片，不在书目刷新时遍历全库 CBZ。字段缺失按未知处理，兼容旧服务与旧缓存。见[书架与历史测试](../../viewer/app/src/test/java/com/ulleo/ucm/viewer/shelf/)。
 
-**桌面与 Viewer 共用书架查询**　[只读书架](../../internal/library/shelf.go)用 `library.OpenShelf(books)` 绑定当前工作库和目标库，不依赖远程设置、监听或设备登录。`List(ShelfFilter{})` 返回全库卡片与分组，`Query` 模糊查标题与标签，`Tags` 接收多个由 `Tags(query)` 候选取得的 `ShelfTagKey`，可与文字叠加。`Detail(cardID)` 返回完整成员资料并重新核验各册登记包。本地路径标识只在该次打开期间有效，切库或重开后丢弃旧书架。
+**Go 只读查询接口**　[只读书架](../../internal/library/shelf.go)用 `library.OpenShelf(books)` 绑定当前工作库和目标库，不依赖远程设置、监听或设备登录。`List(ShelfFilter{})` 返回全库卡片与分组，`Query` 模糊查标题与标签，`Tags` 接收多个由 `Tags(query)` 候选取得的 `ShelfTagKey`，可与文字叠加。`Detail(cardID)` 返回完整成员资料并重新核验各册登记包。本地路径标识只在该次打开期间有效，切库或重开后丢弃旧书架。
 
 没有 Viewer 时详情核验期间占用写入锁，繁忙时重试。已注册 Viewer 时沿用按册替换检查。远程入口复用相同查询，另行处理认证、设备游标、版本、登记证据和旧版字段。未新增 Wails 入口。用 `go test ./internal/library -run 'TestShelf|TestViewer'` 核对[无 Viewer 直接查询](../../internal/library/shelf_test.go)、旧句柄失效、登记包移走及 HTTP 结果。
 
