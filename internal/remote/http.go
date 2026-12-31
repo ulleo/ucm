@@ -130,9 +130,9 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		result["computerName"] = s.options.ComputerName
 		result["library"] = library.ViewerLibrary{}
 		if code == "ok" && s.viewer != nil {
-			if s.options.LoginLaunch {
-				s.viewer.ResumeForLogin()
-			}
+			// The main window can be using another computer's shelf.
+			// Restore only an existing local workspace for this authorized peer.
+			s.viewer.ResumeForLogin()
 			result["library"] = s.viewer.Library()
 		}
 		result["updateAvailable"] = s.updates.available()

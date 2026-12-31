@@ -3,6 +3,7 @@ package main
 import (
 	"embed"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sync"
@@ -41,10 +42,14 @@ func main() {
 		log.Fatal(err)
 	}
 	profile := filepath.Join(configDir, "ucm")
-	books := library.NewDesktop(chooseLibrary, filepath.Join(profile, "desktop.yaml"))
+	settings := filepath.Join(profile, "desktop.yaml")
+	books := library.NewDesktop(chooseLibrary, settings)
 	library.EnableDiagnostics(books)
-	reader := &Reader{books: books}
-	library.OnLibrarySwitch(books, reader.reset)
+	shelf := &DesktopShelf{books: books, profile: settings}
+	reader := &Reader{books: books, shelf: shelf}
+	shelf.stale = reader.closeStaleShelf
+	library.OnLibrarySwitch(books, reader.resetLocal)
+	library.OnTargetSwitch(books, reader.resetTarget)
 	files := &library.Dialogs{Library: books, Pick: choosePath, OpenFolder: func(path string) error {
 		return application.Get().Env.OpenFileManager(path, false)
 	}, OpenURL: func(address string) error {
@@ -74,7 +79,7 @@ func main() {
 		},
 		Assets: application.AssetOptions{
 			Handler:    application.BundledAssetFileServer(assets),
-			Middleware: reader.images,
+			Middleware: func(next http.Handler) http.Handler { return shelf.covers(reader.images(next)) },
 		},
 		Mac: mac,
 		// The main window's close hook decides whether to keep the tray
@@ -83,7 +88,7 @@ func main() {
 	})
 	// Keep the old single-instance key. Only its owner can migrate the
 	// previous profile, before Viewer reads the device and library identities.
-	library.PrepareDesktop(books)
+	shelf.recovery = library.PrepareDesktop(books) != nil
 	// Only the primary instance may restore listeners. Stop them before
 	// the library service waits for any outstanding writes on shutdown.
 	viewer := remote.Desktop(remote.Options{
@@ -101,6 +106,9 @@ func main() {
 		return
 	}
 	app.RegisterService(application.NewService(viewer))
+	shelf.revoked = func(key string) { app.Event.Emit("ucm:shelf-revoked", key) }
+	shelf.client = remote.NewDesktopClient(books, shelf.loginExpired)
+	app.RegisterService(application.NewService(shelf))
 	app.OnShutdown(func() {
 		tray.quitting.Store(true)
 		viewer.ServiceShutdown()

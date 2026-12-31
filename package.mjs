@@ -98,7 +98,7 @@ if (platform === 'windows') {
   <key>LSMinimumSystemVersion</key><string>${minimum}</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSBonjourServices</key><array><string>_ucm._tcp</string></array>
-  <key>NSLocalNetworkUsageDescription</key><string>允许局域网中的手机和电视发现这台电脑，并向已授权的 ucm Viewer 提供阅读服务。</string>
+  <key>NSLocalNetworkUsageDescription</key><string>在局域网发现并连接其他电脑上的 UCM 书库，或向已授权的电脑、手机和电视提供阅读服务。</string>
 </dict></plist>
 `)
   execFileSync('codesign', ['--force', '--sign', '-', app], { stdio: 'inherit' })

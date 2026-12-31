@@ -32,7 +32,12 @@ type viewerFile struct {
 	sum  [sha256.Size]byte
 }
 
+// Only the original service files existed in profiles eligible for migration.
 var viewerFiles = [...]string{"libraries.json", "remote.json", viewerAPK, viewerPreviewAPK, viewerCheck}
+
+const desktopClientFile = "desktop-client.json"
+
+var viewerProfileFiles = append(viewerFiles[:], desktopClientFile)
 
 var errViewerDirectory = errors.New("远程阅读设置目录已更换。")
 
@@ -42,7 +47,7 @@ func NewViewerSettings(path string) (*ViewerSettings, error) {
 		return nil, err
 	}
 	d := &ViewerSettings{dir: dir, base: dir, files: make(map[string]*viewerFile)}
-	for _, name := range viewerFiles {
+	for _, name := range viewerProfileFiles {
 		d.files[name] = new(viewerFile)
 	}
 	for {
@@ -78,7 +83,7 @@ func checkViewerDatabase(dir, path string) error {
 	if err != nil {
 		return err
 	}
-	for _, name := range viewerFiles {
+	for _, name := range viewerProfileFiles {
 		if safepath.Overlaps(physical, filepath.Join(dir, name)) {
 			return errors.New("工作库不能与远程阅读设置共用文件。")
 		}
@@ -164,6 +169,24 @@ var errViewerFile = errors.New("远程阅读设置文件已更换或损坏，请
 
 func (d *ViewerSettings) LoadRemote() ([]byte, error) {
 	return d.load("remote.json")
+}
+
+// Keep the client credentials under the same directory and source protections
+// as the server, even when no local workspace has been opened.
+func LoadDesktopClient(books *Service) ([]byte, error) {
+	v := books.viewer.Load()
+	if v == nil {
+		return nil, errViewerDirectory
+	}
+	return v.readFile(desktopClientFile, 64<<10, json.Valid)
+}
+
+func SaveDesktopClient(books *Service, data any) error {
+	v := books.viewer.Load()
+	if v == nil {
+		return errViewerDirectory
+	}
+	return v.saveJSON(desktopClientFile, data)
 }
 
 func (d *ViewerSettings) load(name string) ([]byte, error) {

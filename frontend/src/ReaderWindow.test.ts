@@ -3,10 +3,11 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import ReaderWindow from './ReaderWindow.vue'
 import { openReader, type Reading } from './reader'
 import { readerAssets } from './test/readerAssets'
+import * as history from './shelf/history'
 
 const { invoke, events, native } = vi.hoisted(() => ({
   invoke: vi.fn(),
-  events: new Map<string, () => void>(),
+  events: new Map<string, (event?: { data: string }) => void>(),
   native: {
     IsFullscreen: vi.fn(async () => false), UnFullscreen: vi.fn(), ToggleFullscreen: vi.fn(), Close: vi.fn(),
   },
@@ -20,6 +21,7 @@ vi.mock('@wailsio/runtime', () => ({
   } },
 }))
 afterEach(() => {
+  vi.restoreAllMocks()
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -260,7 +262,7 @@ function series(totals: number[], initial = 0, strips: number[] = []) {
 
 async function image(view: VueWrapper, path: string, screens = 1) {
   await flushPromises()
-  const img = view.get('img[src="/reader-pages/' + path + '"]')
+  const img = view.get(`img[src="/reader-pages/${path}"], img[src="/reader-pages/${path}?prefetch=1"]`)
   Object.defineProperties(img.element, {
     naturalWidth: { value: window.innerWidth },
     naturalHeight: { value: window.innerHeight * screens },
@@ -276,6 +278,130 @@ function requested() {
 function keyDown(key: string) {
   window.dispatchEvent(new KeyboardEvent('keydown', { key }))
 }
+
+const shelf = { scope: '本机', bookId: '上', pathId: '甲', imageId: 'one/2', scan: 8, page: 2, offset: 0, strip: false }
+const upperIdentity = expect.objectContaining({ scope: '本机', bookId: '上', pathId: '甲', scan: 8 })
+const lowerIdentity = expect.objectContaining({ scope: '本机', bookId: '下', pathId: '乙', scan: 8 })
+
+it('书架续读只在正文实际显示后写进度，预读、错误和重用窗口核对原件均不更新', async () => {
+  const save = vi.spyOn(history, 'recordPage')
+  invoke.mockResolvedValueOnce({ ...book, shelf })
+  const view = mount(ReaderWindow)
+  await flushPromises()
+  expect(requested()).toEqual(['one/2'])
+  expect(save).not.toHaveBeenCalled()
+  await image(view, 'one/2')
+  expect(save).toHaveBeenLastCalledWith(upperIdentity, 2, 3, 0, false, false, 'one/2')
+  await image(view, 'one/3')
+  expect(save).toHaveBeenCalledOnce()
+  keyDown('ArrowRight')
+  await flushPromises()
+  expect(save).toHaveBeenLastCalledWith(upperIdentity, 3, 3, 0, true, false, 'one/3')
+  keyDown('Home')
+  await flushPromises()
+  await view.get('img').trigger('error')
+  expect(save).toHaveBeenCalledTimes(2)
+  await view.get('.retry').trigger('click')
+  await image(view, 'one/1')
+  expect(save).toHaveBeenLastCalledWith(upperIdentity, 1, 3, 0, false, false, 'one/1')
+  invoke.mockResolvedValueOnce({ ...book, id: 'organize' })
+  events.get('ucm:reader-changed')!()
+  await image(view, 'organize/1')
+  expect(save).toHaveBeenCalledTimes(3)
+})
+
+it('条漫从图内续读，在末图底部完成，跨章同屏时以屏顶章为最后位置', async () => {
+  const save = vi.spyOn(history, 'recordPage')
+  const upper = { ...book, total: 2, next: '下', shelf: { ...shelf, strip: true, offset: .25 } }
+  const lower = { ...book, id: 'two', previous: '上', shelf: { ...shelf, bookId: '下', pathId: '乙', page: 1 } }
+  invoke.mockResolvedValueOnce(upper).mockResolvedValueOnce(lower)
+  const view = mount(ReaderWindow)
+  await image(view, 'one/2', 2)
+  expect(offset(view)).toBeCloseTo(.5)
+  expect(save).toHaveBeenLastCalledWith(upperIdentity, 2, 2, .25, false, false, 'one/2')
+  await image(view, 'two/1', 2)
+  expect(save).toHaveBeenCalledOnce()
+  const canvas = view.get('.canvas')
+  await canvas.trigger('wheel', { deltaY: window.innerHeight * .75 })
+  await flushPromises()
+  expect(save).toHaveBeenCalledWith(lowerIdentity, 1, 3, 0, false, true, 'two/1')
+  expect(save).toHaveBeenLastCalledWith(upperIdentity, 2, 2, .625, true, false, 'one/2')
+  await canvas.trigger('wheel', { deltaY: window.innerHeight })
+  await flushPromises()
+  expect(save).toHaveBeenLastCalledWith(lowerIdentity, 1, 3, .125, false, false, 'two/1')
+  await canvas.trigger('wheel', { deltaY: window.innerHeight / 2 })
+  view.unmount()
+  expect(save).toHaveBeenLastCalledWith(lowerIdentity, 1, 3, .375, false, false, 'two/1')
+})
+
+it.each(['旧图', ''])('同册同页换图或缺少旧图标识时保留页码，清除图内位置（%s）', async imageId => {
+  const save = vi.spyOn(history, 'recordPage')
+  invoke.mockResolvedValueOnce({ ...book, shelf: { ...shelf, strip: true, offset: .25, imageId } })
+  const view = mount(ReaderWindow)
+  await image(view, 'one/2', 3)
+  expect(offset(view)).toBeCloseTo(0)
+  expect(save).toHaveBeenLastCalledWith(upperIdentity, 2, 3, 0, false, false, 'one/2')
+})
+
+it('换包撤下本次画面并取消预读，旧事件不能影响同窗重新打开的漫画', async () => {
+  const save = vi.spyOn(history, 'recordPage')
+  invoke.mockResolvedValueOnce({ ...book, shelf })
+  const view = mount(ReaderWindow)
+  await image(view, 'one/2')
+  await image(view, 'one/3')
+  const prefetch = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('3?prefetch=1'))
+  expect(prefetch?.[1]?.signal?.aborted).toBe(false)
+  const expire = () => events.get('ucm:shelf-reader-updated')!({ data: 'one' })
+  expire()
+  await flushPromises()
+  expect(prefetch?.[1]?.signal?.aborted).toBe(true)
+  expect(view.find('img').exists()).toBe(false)
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith('/reader-pages/one/2')
+  expect(view.get('[role="alert"]').text()).toBe('漫画已更新，请从书架重新打开。')
+  expect(save).toHaveBeenCalledOnce()
+  invoke.mockResolvedValueOnce({ ...book, shelf, id: 'new' })
+  events.get('ucm:reader-changed')!()
+  await image(view, 'new/2')
+  expire()
+  await flushPromises()
+  expect(view.find('[role="alert"]').exists()).toBe(false)
+  expect(view.get('img').attributes('src')).toBe('/reader-pages/new/2')
+  expect(save).toHaveBeenCalledTimes(2)
+})
+
+it('同册短末图完全露出时即使未到屏顶也记读完', async () => {
+  const save = vi.spyOn(history, 'recordPage')
+  invoke.mockResolvedValueOnce({ ...book, shelf: { ...shelf, strip: true } })
+  const view = mount(ReaderWindow)
+  await image(view, 'one/2', .6)
+  await image(view, 'one/3', .4)
+  expect(save).toHaveBeenLastCalledWith(upperIdentity, 3, 3, 0, true, false, 'one/3')
+})
+
+it('书架预读过期仅在重新可见时复核，失败不显示旧图、不记进度', async () => {
+  vi.useFakeTimers()
+  const save = vi.spyOn(history, 'recordPage')
+  invoke.mockResolvedValueOnce({ ...book, shelf })
+  const view = mount(ReaderWindow)
+  const current = await image(view, 'one/2')
+  await image(view, 'one/3')
+  expect(requested()).toContain('one/3?prefetch=1')
+  await vi.advanceTimersByTimeAsync(30_001)
+  expect(view.get('img').element).toBe(current)
+  expect(requested().some(url => url.includes('check'))).toBe(false)
+  keyDown('ArrowRight')
+  await flushPromises()
+  expect(requested()).toContain('one/3?check=1')
+  expect(save).toHaveBeenCalledOnce()
+  await image(view, 'one/3')
+  expect(save).toHaveBeenCalledTimes(2)
+  vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 404 }))
+  keyDown('ArrowLeft')
+  await flushPromises()
+  expect(requested()).toContain('one/2?check=1')
+  expect(view.text()).toContain('第 2 页加载失败')
+  expect(save).toHaveBeenCalledTimes(2)
+})
 
 it('3 + 1 从章末跨到下一章，翻过章界复用原图，跳远后释放旧册', async () => {
   const view = series([20, 10])

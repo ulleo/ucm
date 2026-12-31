@@ -188,9 +188,13 @@ func (s *Service) activate(p Paths, previous *Paths, write *workspaceWrite) (*Pa
 		return nil, errors.New("工作库文件已替换，请重新打开。")
 	}
 	if saving && p.Kavita != "" && p.Kavita != s.current.Kavita {
+		oldTarget := s.current.Kavita
 		page, err := s.saveLibrarySwitch(p)
 		if err == nil {
 			s.viewerGeneration++
+			if s.current.Kavita != oldTarget && s.onTargetSwitch != nil {
+				s.onTargetSwitch()
+			}
 		}
 		return page, err
 	}
@@ -221,6 +225,8 @@ func (s *Service) installWorkspace(p Paths, file os.FileInfo, page *Page, saving
 		if s.onLibrarySwitch != nil {
 			s.onLibrarySwitch()
 		}
+	} else if s.current.Kavita != p.Kavita && s.onTargetSwitch != nil {
+		s.onTargetSwitch()
 	}
 	if !saving || s.current.Kavita != p.Kavita {
 		s.viewerGeneration++

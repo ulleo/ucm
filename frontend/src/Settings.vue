@@ -2,12 +2,25 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { appVersion, configure, importTranslations, currentNetwork, currentPaths, preview, reveal, revealLogs, selectPath, syncTags, type NetworkSettings, type Paths, type Setup, type TagSyncResult } from './settings'
 import UiIcon from './UiIcon.vue'
+import { saveStartupMode, startupMode } from './desktopMode'
 import BackupSettings from './BackupSettings.vue'
 import RemoteSettings from './RemoteSettings.vue'
 import type { Page } from './library'
 
 const props = defineProps<{ writable: boolean; running?: boolean; draftCount?: number }>()
 const emit = defineEmits<{ opened: [page: Page]; saved: [libraryChanged: boolean]; synced: []; cancel: [] }>()
+const startup = ref(startupMode())
+const startupFailed = ref(false)
+function changeStartup() {
+  try {
+    saveStartupMode(startup.value)
+    startupFailed.value = false
+  } catch {
+    startup.value = startupMode()
+    startupFailed.value = true
+  }
+}
+
 const actions = { open: '打开工作库', create: '新建工作库', import: '从旧库导入' }
 const library = ['kavita_library', '书库', 'directory', '选择存放整理后 CBZ 的目标目录'] as const
 const translation = ['translations', '标签翻译', 'file', '标签翻译文件（可选）'] as const
@@ -276,7 +289,20 @@ function submit() {
                   title="有未保存的更改" aria-hidden="true" class="ml-auto size-1.5 rounded-full bg-amber-600"></span>
           </button>
         </div>
-        <div class="m-4 mt-0 border-t border-slate-100 pt-3">
+        <div class="mx-4 mb-4 shrink-0 border-t border-slate-100 pt-3">
+          <div class="mb-2 px-2">
+            <div class="mb-1.5 flex items-center justify-between text-xs text-slate-500">
+              <label for="startup-mode" class="font-medium text-slate-700">启动时显示</label>
+              <span>自动保存</span>
+            </div>
+            <select id="startup-mode" v-model="startup" :disabled="locked || unsaved" @change="changeStartup"
+                    class="h-9 w-full cursor-pointer rounded-lg border border-slate-200 bg-white px-2 text-sm hover:border-slate-300 disabled:opacity-50">
+              <option value="last">上次使用的界面</option>
+              <option value="shelf">书架</option>
+              <option value="organize">整理</option>
+            </select>
+            <p v-if="startupFailed" role="alert" class="mt-1 text-xs text-rose-700">无法保存启动偏好，请重试。</p>
+          </div>
           <button type="button" class="gap-2! px-2! text-slate-600 hover:text-teal-700" :disabled="locked"
                   title="日志仅保存在本机，不记录搜索词、路径、标题或凭据。" @click="run(revealLogs)">
             <UiIcon name="folder" />打开日志目录
@@ -487,6 +513,8 @@ input[type=checkbox] { @apply size-4 shrink-0 accent-teal-700; }
 input:not([type=checkbox]) { @apply min-w-0 grow rounded-lg border border-slate-300 px-3 py-1.5 outline-teal-700; }
 @media (max-height: 640px) {
   h1, header { @apply h-15; }
+  .nav-item { @apply py-2; }
+  .nav-item:nth-child(4), .nav-item:last-child { @apply mt-3; }
   .card { @apply space-y-2 p-3.5; }
   .hint { @apply text-[13px] leading-5; }
   fieldset { @apply space-y-3; }

@@ -140,3 +140,7 @@ func (b *Book) Close() error {
 func OnLibrarySwitch(s *Service, notify func()) {
 	s.onLibrarySwitch = notify
 }
+
+// OnTargetSwitch invalidates only the local shelf after a target change.
+// Like OnLibrarySwitch, the callback must not re-enter the service.
+func OnTargetSwitch(s *Service, notify func()) { s.onTargetSwitch = notify }

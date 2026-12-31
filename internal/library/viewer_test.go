@@ -249,6 +249,14 @@ func TestViewerRequestedMetadata(t *testing.T) {
 			t.Fatal("列表统计不应包含作品资料", m)
 		}
 	}
+	req["operation"] = "index"
+	rows := ask(t, v, "detail", req, "")
+	if m := rows.Card.Members[0]; len(m.TagDetails) != 4 || m.TagDetails[0].Name != "alpha" || m.TagDetails[0].Icon != "" || m.Notes != "" || m.Authors[0] != "甲" {
+		t.Fatal("资料索引应只取得净化标签和作者，不取备注与图标", m)
+	}
+	if w := viewerCall(t, v, "desktop", "detail", req); strings.Contains(w.Body.String(), "\"notes\"") || strings.Contains(w.Body.String(), "example.invalid") {
+		t.Fatal("资料索引不得传输备注或原始图片地址")
+	}
 	req["operation"], req["version"] = "metadata", legacy.Version
 	if w := viewerCall(t, v, "", "detail", req); w.Code != 401 || strings.Contains(w.Body.String(), "春日") {
 		t.Fatal("未登录请求不应取得扩展资料", w)
@@ -1229,7 +1237,7 @@ func TestViewerSeriesRenameAndReusedNumber(t *testing.T) {
 }
 
 func TestViewerSettingsCannotBeUsedAsDatabase(t *testing.T) {
-	for _, name := range []string{"libraries.json", "remote.json", "update.cache", "update-preview.cache", "update.check"} {
+	for _, name := range []string{"libraries.json", "remote.json", "desktop-client.json", "update.cache", "update-preview.cache", "update.check"} {
 		for _, alias := range []bool{false, true} {
 			t.Run(name+"/alias="+strconv.FormatBool(alias), func(t *testing.T) {
 				dir := t.TempDir()

@@ -1,6 +1,7 @@
 import { computed, onMounted, onUnmounted, ref, watch, type Ref } from 'vue'
-import type { ReaderChapters } from './readerChapters'
+import type { Chapter, ReaderChapters } from './readerChapters'
 import type { Preferences } from './readerPreferences'
+import { recordPage } from './shelf/history'
 
 const screensPerSecond = .8
 
@@ -21,6 +22,7 @@ export interface ReaderPage {
   visible: boolean
   reason?: string
   still?: boolean
+  imageId?: string
   retrying?: boolean
 }
 
@@ -28,11 +30,57 @@ function clamp(value: number, limit: number) {
   return Math.min(limit, Math.max(0, value))
 }
 
+interface SeenPage {
+  chapter: Chapter
+  imageId: string
+  number: number
+  offset: number
+  completed: boolean
+}
+
+// A long scroll can move every frame. Save turns immediately and coalesce
+// changes within one page, flushing the last position before leaving.
+function trackShelfPages(shown: () => SeenPage[]) {
+  let timer: number | undefined
+  let pending: SeenPage | undefined
+  function save(mark: SeenPage, secondary: boolean) {
+    recordPage(mark.chapter.shelf!, mark.number, mark.chapter.total, mark.offset, mark.completed, secondary, mark.imageId)
+  }
+  function flush() {
+    window.clearTimeout(timer)
+    timer = undefined
+    if (pending) save(pending, false)
+    pending = undefined
+  }
+  watch(shown, (marks, previous) => {
+    const top = marks[0]
+    if (!top) return flush()
+    const changed = marks.some((mark, i) => mark.chapter !== previous[i]?.chapter ||
+      mark.number !== previous[i].number || mark.completed !== previous[i].completed || mark.imageId !== previous[i].imageId)
+    if (changed) {
+      flush()
+      // Only the chapter under the top edge determines where to resume.
+      for (let i = marks.length - 1; i > 0; i--) save(marks[i], true)
+      save(top, false)
+    } else if (top.offset !== previous[0].offset) {
+      pending = top
+      timer ??= window.setTimeout(flush, 250)
+    }
+  }, { flush: 'post' })
+  window.addEventListener('pagehide', flush)
+  onUnmounted(() => {
+    window.removeEventListener('pagehide', flush)
+    flush()
+  })
+}
+
 // Anchor the viewport to a page and a fraction within it. We only need sizes
 // for pages we visit, even when jumping directly to the end of a long strip.
 export function useReaderPages(book: Book, prefs: Preferences, strip: Ref<boolean>) {
   const series = book.chapters
-  const anchor = ref(1)
+  const opening = series?.current.value.shelf
+  const anchor = ref(opening?.page ?? 1)
+  let resumeOffset = opening?.offset ?? 0
   const start = computed(() => series?.current.value.start ?? 1)
   const page = computed(() => anchor.value - start.value + 1)
   const range = computed(() => {
@@ -100,6 +148,33 @@ export function useReaderPages(book: Book, prefs: Preferences, strip: Ref<boolea
   })
   const canPanX = computed(() => size(anchor.value).w > width.value + 0.1)
   const canPanY = computed(() => strip.value || size(anchor.value).h > height.value + 0.1)
+
+  if (series && opening) trackShelfPages(() => {
+    const marks: SeenPage[] = []
+    if (book.switching || !ready.value || current.value.index !== anchor.value ||
+        series.current.value !== series.at(anchor.value)) return marks
+    let bottom = -offset.value * size(anchor.value).h
+    for (const item of pages.value) {
+      if (!item.visible || item.status !== 'ready') break
+      const chapter = series.at(item.index)!
+      bottom += size(item.index).h
+      let mark = marks.at(-1)
+      if (mark?.chapter !== chapter) {
+        mark = { chapter, number: item.number, imageId: item.imageId ?? '', completed: false,
+          offset: strip.value && item.index === anchor.value ? offset.value : 0 }
+        marks.push(mark)
+      }
+      // A short last image can finish on screen before it ever reaches
+      // the top edge. A tall last image finishes only at its bottom.
+      if (item.index === chapter.end && (!strip.value || bottom <= height.value + .1)) {
+        mark.completed = true
+        if (mark.number !== chapter.total) mark.offset = 0
+        mark.number = chapter.total
+        mark.imageId = item.imageId ?? ''
+      }
+    }
+    return marks
+  })
 
   // Look only as far as the requested step. Short pages and chapters at
   // the end share the same bottom limit for taps, holds and pointer input.
@@ -292,6 +367,7 @@ export function useReaderPages(book: Book, prefs: Preferences, strip: Ref<boolea
 
   function reset() {
     stopScroll()
+    resumeOffset = 0
     bottomPage = undefined
     stripEdge = undefined
     zoom.value = 100
@@ -420,12 +496,19 @@ export function useReaderPages(book: Book, prefs: Preferences, strip: Ref<boolea
   watch([visible, () => prefs.ahead, ready, () => series?.loaded.value, () => book.switching,
     () => layout.value.gap > 0], updatePages, { immediate: true })
 
-  function decoded(item: ReaderPage, still: boolean, ratio: number) {
+  function decoded(item: ReaderPage, still: boolean, ratio: number, imageId: string) {
     if (ratio > 0 && Number.isFinite(ratio)) ratios.value.set(item.index, ratio)
     item.still = still
+    item.imageId = imageId
     item.retrying = false
     item.status = 'ready'
-    if (stripEdge && anchor.value === item.index) {
+    // Repacking can replace a picture without changing its path or page.
+    if (resumeOffset && anchor.value === item.index &&
+        (!imageId || imageId !== opening?.imageId || item.index !== opening.page)) resumeOffset = 0
+    if (resumeOffset && anchor.value === item.index && strip.value) {
+      position(0, resumeOffset * size(item.index).h)
+      resumeOffset = 0
+    } else if (stripEdge && anchor.value === item.index) {
       // The placeholder was one viewport tall. Keep the seam we crossed
       // at the same pixel when the actual page height becomes known.
       const extra = stripEdge === 'bottom' ? size(item.index).h - height.value : 0

@@ -71,6 +71,7 @@ type Service struct {
 	path            string
 	chooseFile      func() (string, error)
 	onLibrarySwitch func()
+	onTargetSwitch  func()
 }
 
 func New(chooseFile func() (string, error)) *Service {

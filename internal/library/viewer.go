@@ -13,7 +13,7 @@ import (
 	"github.com/ulleo/ucm/internal/safepath"
 )
 
-// Viewer is used by the authenticated HTTPS service only, never bound to Wails.
+// Viewer serves the authenticated HTTPS service and local desktop, never bound to Wails.
 // The desktop owns the books. Only identities and scan evidence live here.
 type Viewer struct {
 	layouts      []viewerLayout

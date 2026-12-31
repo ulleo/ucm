@@ -27,7 +27,7 @@ go vet ./...
 
 查已实现的扫描、标签、整理、系列、阅读、打包与恢复行为时，先看[开发速查](docs/development.md)。各节列出写入条件、例外和对应测试。
 
-- `main.go` 注册 Wails 服务和任务事件。服务包路径与 `frontend/src/bridge.ts` 的绑定名称必须一致。`frontend/src/main.ts` 挂载主窗口 `App.vue` 或独立阅读窗口 `ReaderWindow.vue`，`reader.go` 管理阅读会话和按页取图。
+- `main.go` 注册 Wails 服务和任务事件。服务包路径与 `frontend/src/bridge.ts` 的绑定名称必须一致。`frontend/src/main.ts` 挂载主窗口 `Desktop.vue`（整理 `App.vue`、书架 `shelf/ShelfView.vue`）或独立阅读窗口 `ReaderWindow.vue`。书架查询与阅读会话见[桌面书架](docs/development/reading.md#桌面书架)。
 - `internal/library/` 负责工作库、扫描、编辑、分组、标签、系列和打包流程。`internal/cbz/` 生成目标路径和 ComicInfo，核验已有包。`internal/safepath/` 保护路径边界。
 - `internal/tasks/` 管理后台任务，`frontend/src/tasks.ts` 接收事件和快照。
 - [工作库验收测试](acceptance/workflow_test.go)使用隔离的合成数据验证导入、整理、打包与备份恢复。设置 `EHV_TEST_LAUNCH=1` 后还会验证应用启动和重开。

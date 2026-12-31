@@ -487,8 +487,9 @@ onUnmounted(() => {
          @wheel="wheel" @click="clickPage" @dblclick="!dragged && toggleFullscreen()">
       <div v-for="item in pages" :key="item.src" class="paper" v-show="item.visible" :style="rects.get(item.index)">
         <ReaderImage v-if="item.status !== 'failed'" :url="item.src" :active="item.visible" :page="item.number"
+                     :shelf="!!chapters?.current.value.shelf"
                      :decode="item.index <= lastVisible + 1" :visible="item.visible && item.status === 'ready'"
-                     @ready="(stillFrame, ratio) => decoded(item, stillFrame, ratio)"
+                     @ready="(stillFrame, ratio, imageId) => decoded(item, stillFrame, ratio, imageId)"
                      @loading="item.status = 'loading'" @failed="failed(item, $event)" />
         <div v-if="item.visible && (item.status === 'failed' || item.retrying)" class="issue">
           <svg viewBox="0 0 100 80" aria-hidden="true">
