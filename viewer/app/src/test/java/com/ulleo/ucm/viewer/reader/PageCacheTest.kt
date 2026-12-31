@@ -28,6 +28,18 @@ class PageCacheTest {
         book: Member = member, session: String = "s1", version: String = "v1",
     ) = Book(book, Session(session, version, 1, listOf(book), 2, true, List(2) { PageSize(100, 500, 2) })).position(1)
 
+    @Test fun apngNeverReusesTheOldStaticSliceAndKeepsTheFallbackMarker() = runBlocking {
+        val cache = PageCache(ShelfCache(remote, 1000))
+        val old = position()
+        val current = position().also { it.book.sizes[0] = PageSize(100, 500, 1, apng = true) }
+        cache.store(old, 0, image)
+        assertNull(cache.read(current, 0))
+        val fallback = image.copy(contentType = "image/jpeg; ucm-first-frame=1")
+        cache.store(current, 0, fallback)
+        assertEquals(fallback.contentType, cache.read(current, 0)?.contentType)
+        assertEquals(image.contentType, cache.read(old, 0)?.contentType)
+    }
+
     @Test fun payloadSurvivesReopenButNeverChangesLibraryRegistrationVersionPageOrPart() = runBlocking {
         fun open() = PageCache(ShelfCache(remote, 1000))
         val pos = position()

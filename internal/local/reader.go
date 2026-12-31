@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/ulleo/ucm/internal/cbz"
+	"github.com/ulleo/ucm/internal/pagecodec"
 )
 
 // Pages holds a fixed reading order, without loading any page contents.
@@ -76,6 +77,27 @@ func (p *Pages) Close() error {
 }
 
 func (p *Pages) Len() int { return len(p.files) }
+
+// Dimensions reads a bounded header using the same index and directory
+// confinement as Read. Full verification still happens on the page request.
+func (p *Pages) Dimensions(index int) pagecodec.ViewerPage {
+	if index < 0 || index >= p.Len() {
+		return pagecodec.ViewerPage{}
+	}
+	page := p.files[index]
+	var r io.ReadCloser
+	var err error
+	if page.entry != nil {
+		r, err = page.entry.Open()
+	} else {
+		r, _, err = p.openPageFile(page.name)
+	}
+	if err != nil {
+		return pagecodec.ViewerPage{}
+	}
+	defer r.Close()
+	return pagecodec.ViewerDimensions(r)
+}
 
 // Read returns one zero-based page, bounded by its uncompressed byte count.
 func (p *Pages) Read(index int, limit int64) ([]byte, error) {

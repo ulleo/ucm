@@ -20,7 +20,7 @@ import (
 
 var (
 	updatedBook   = &viewerError{409, "updated", "漫画已更新，重新打开。"}
-	badViewerPage = &viewerError{422, "bad_page", "页面损坏、格式不受支持或过大，请重试或跳过。"}
+	badViewerPage = &viewerError{422, "bad_page", "页面损坏、格式不受支持或过大。"}
 )
 
 type viewerPage = pagecodec.ViewerPage
@@ -64,21 +64,15 @@ func (v *Viewer) layout(ctx context.Context, scope viewerScope, z *zip.Reader, v
 			layout.pages = append(layout.pages, viewerPageSlot{entry: i})
 		}
 	}
-	total, long := len(layout.pages), 0
-	for i := range layout.pages {
+	layout.strip = autoStrip(len(layout.pages), func(i int) *viewerPage {
 		if ctx.Err() != nil {
-			return layout, retryViewer
+			return nil
 		}
-		page := layout.pages[i].inspect(z)
-		if page.Width > 0 && int64(page.Height)*2 >= int64(page.Width)*5 {
-			long++
-		}
-		remaining := total - i - 1
-		if long > total/2 || long+remaining <= total/2 {
-			break
-		}
+		return layout.pages[i].inspect(z)
+	})
+	if ctx.Err() != nil {
+		return layout, retryViewer
 	}
-	layout.strip = long > total/2
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	if scope != v.current {
@@ -120,7 +114,9 @@ func viewerVersion(f *os.File, z *zip.Reader) string {
 	for _, entry := range z.File {
 		fmt.Fprintf(&version, "/%d:%s:%d:%d", len(entry.Name), entry.Name, entry.CRC32, entry.UncompressedSize64)
 	}
-	return viewerDigest([]byte(version.String()))
+	// Include the page format in the cache key even for older clients.
+	// APNG now uses one animated page instead of static PNG slices.
+	return "p2-" + viewerDigest([]byte(version.String()))
 }
 
 func viewerDimensions(entry *zip.File) viewerPage {
@@ -392,5 +388,10 @@ func (v *Viewer) useViewer(scope viewerScope, req *viewerRequest, route string) 
 	if problem := v.recheck(scope, s); problem != nil {
 		return nil, problem
 	}
-	return viewerImage{mime: img.Type, version: s.version, imageID: viewerDigest(data), data: img.Data}, nil
+	mime := img.Type
+	if img.FirstFrame {
+		// Viewer stores the complete content type alongside cached bytes.
+		mime += "; ucm-first-frame=1"
+	}
+	return viewerImage{mime: mime, version: s.version, imageID: viewerDigest(data), data: img.Data}, nil
 }

@@ -2,7 +2,9 @@ package library
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"sync"
 
@@ -13,6 +15,7 @@ import (
 // Book pins the page order and a single edition for one reading session.
 // It does not retain the working database, or require a desktop window.
 type Book struct {
+	Key    string `json:"key"`
 	Title  string `json:"title"`
 	Source string `json:"source"`
 	Total  int    `json:"total"`
@@ -25,7 +28,12 @@ type Book struct {
 // OpenBook chooses an edition once. If a page is unreadable, keep its place
 // instead of silently substituting a page from a possibly different edition.
 func OpenBook(s *Service, gid string) (*Book, error) {
-	loc, err := imageLocationFor(s, gid)
+	// Scope the saved mode to this library without exposing a path or GID.
+	var key string
+	loc, err := readSnapshot(s, func(db sqliteReader) (imageLocation, error) {
+		key = fmt.Sprintf("%x", sha256.Sum256([]byte(s.path+"\x00"+gid)))
+		return readImageLocation(db, gid)
+	})
 	if err != nil {
 		return nil, errors.New("无法读取漫画资料，请刷新详情后重试。")
 	}
@@ -33,7 +41,7 @@ func OpenBook(s *Service, gid string) (*Book, error) {
 		pages, err := local.OpenPages(loc.source, loc.record)
 		if err == nil {
 			if pages.Len() != 0 {
-				return &Book{Title: loc.title, Source: "原件", Total: pages.Len(), pages: pages, closer: pages}, nil
+				return &Book{Key: key, Title: loc.title, Source: "原件", Total: pages.Len(), pages: pages, closer: pages}, nil
 			}
 			pages.Close()
 		}
@@ -41,12 +49,46 @@ func OpenBook(s *Service, gid string) (*Book, error) {
 	if f, z := loc.openArchive(gid); f != nil {
 		pages := local.ArchivePages(z)
 		if pages.Len() != 0 {
-			return &Book{Title: loc.title, Source: "已打包 CBZ", Total: pages.Len(), pages: pages, closer: f}, nil
+			return &Book{Key: key, Title: loc.title, Source: "已打包 CBZ", Total: pages.Len(), pages: pages, closer: f}, nil
 		}
 		f.Close()
 	}
 	return nil, errors.New("找不到可浏览的图片，请检查漫画原件或上次打包的 CBZ。")
 }
+
+// Use display orientation and count unknown dimensions in the denominator.
+// Stop as soon as the uninspected tail cannot affect the result. A nil page
+// interrupts inspection when the client leaves the book.
+func autoStrip(total int, inspect func(int) *pagecodec.ViewerPage) bool {
+	long := 0
+	for i := range total {
+		page := inspect(i)
+		if page == nil {
+			return false
+		}
+		if page.Width > 0 && int64(page.Height)*2 >= int64(page.Width)*5 {
+			long++
+		}
+		if long > total/2 || long+total-i-1 <= total/2 {
+			break
+		}
+	}
+	return long > total/2
+}
+
+func (b *Book) AutoStrip() bool {
+	return autoStrip(b.Total, func(i int) *pagecodec.ViewerPage {
+		b.mu.RLock()
+		defer b.mu.RUnlock()
+		if b.pages == nil {
+			return nil
+		}
+		size := b.pages.Dimensions(i)
+		return &size
+	})
+}
+
+var ErrUnsupportedPage = errors.New("图片损坏、过大或格式不受支持")
 
 // Page returns a display image for a one-based page number. Bound memory
 // across covers, rapid page turns and speculative adjacent-page requests.
@@ -78,7 +120,7 @@ func (b *Book) Page(ctx context.Context, number int, play bool) (*pagecodec.Disp
 	}
 	result := pagecodec.Preview(data, pagecodec.ReaderSide, 92, play)
 	if result == nil {
-		return nil, errors.New("图片损坏、过大或格式不受支持")
+		return nil, ErrUnsupportedPage
 	}
 	return result, nil
 }

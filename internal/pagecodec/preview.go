@@ -35,17 +35,20 @@ type Display struct {
 
 // Cover retains the fixed thumbnail budget even if the reader budget changes.
 func Cover(data []byte, maxSide, quality int) *Display {
-	return preview(data, maxSide, quality, false, func(w, h int) bool {
+	return preview(data, maxSide, quality, false, 0, func(w, h int) bool {
 		return w > 0 && h > 0 && w <= previewPixels/h
 	})
 }
 
 func Preview(data []byte, maxSide, quality int, play bool) *Display {
-	return preview(data, maxSide, quality, play, readerCanvas)
+	// Re-encoding as JPEG strips EXIF. Match the orientation used to decide
+	// the reading mode without depending on the webview to restore it.
+	page := ViewerDimensions(bytes.NewReader(data))
+	return preview(data, maxSide, quality, play, page.orientation, readerCanvas)
 }
 
 // Never use image.Decode here: registered codecs may allocate all frames at once.
-func preview(data []byte, maxSide, quality int, play bool, fits func(int, int) bool) (result *Display) {
+func preview(data []byte, maxSide, quality int, play bool, orientation int, fits func(int, int) bool) (result *Display) {
 	defer func() {
 		if recover() != nil {
 			result = nil
@@ -139,6 +142,9 @@ func preview(data []byte, maxSide, quality int, play bool, fits func(int, int) b
 		if err == nil {
 			_ = m.applyGrayICC(src)
 		}
+	}
+	if orientation >= 2 {
+		src = (&metadata{orientation: orientation}).image(src)
 	}
 	return displayJPEG(src, maxSide, quality, firstFrame)
 }

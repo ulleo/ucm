@@ -71,7 +71,7 @@ private class PhoneBar(private val page: ShelfPage, private val threshold: Float
 fun ShelfScreen(
     remote: ViewerRemote, tv: Boolean, onSettings: () -> Unit, updateNotice: String?,
     budget: Long = CacheSize.Default.bytes(tv), prefetchAhead: Int = 3,
-    toggleNightMode: () -> Unit = {},
+    toggleNightMode: () -> Unit = {}, selectPrefetch: (Int) -> Unit = {},
 ) {
     val context = LocalContext.current
     val device = remember { context.getSharedPreferences("shelf", 0) }
@@ -183,7 +183,7 @@ fun ShelfScreen(
                     val insets = if (tv) Modifier.systemBarsPadding() else Modifier
                     Box(Modifier.fillMaxSize().then(insets).imePadding()) {
                         BookDetail(remote, shelf, detail, tv, wide, offline, prefetchAhead, ::findTag, page.position, ::back,
-                            favorites::refresh)
+                            favorites::refresh, selectPrefetch)
                     }
                 }
             } else ShelfDrawers(root.state, tv, !tv && !updateNotice.isNullOrBlank(),

@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"image"
 	"image/color"
+	"image/jpeg"
 	"image/png"
 	"testing"
 
@@ -38,6 +39,52 @@ func TestViewerRejectsTruncatedPNGWithValidDimensions(t *testing.T) {
 	page := pagecodec.ViewerDimensions(bytes.NewReader(data))
 	if page.Width != 100 || page.Part(data, 0) != nil {
 		t.Fatal("截断的 PNG 应保留尺寸且报告坏页")
+	}
+}
+
+func TestViewerAPNGPlaysFromMemoryAndFallsBackToTheAnimationFrame(t *testing.T) {
+	for _, poster := range []bool{false, true} {
+		data := withOrientation(apng(poster), 6)
+		original := bytes.Clone(data)
+		page := pagecodec.ViewerDimensions(bytes.NewReader(data))
+		if !page.APNG || page.Parts != 1 || page.Width != 1 || page.Height != 3 {
+			t.Fatalf("APNG 应按显示方向整页播放 %+v", page)
+		}
+		got := page.Part(data, 0)
+		if got == nil || got.Type != "image/webp" || got.FirstFrame ||
+			bytes.Count(got.Data, []byte("ANMF")) != 4 || !bytes.Equal(data, original) {
+			t.Fatal("读取时应保留全部动画帧和原始数据")
+		}
+	}
+	data := apng(true)
+	// A loop count beyond WebP's 16-bit range cannot be represented.
+	start := bytes.Index(data, []byte("acTL"))
+	copy(data[start-4:], chunk("acTL", []byte{0, 0, 0, 4, 0, 1, 0, 0}))
+	page := pagecodec.ViewerDimensions(bytes.NewReader(data))
+	still := page.Part(data, 0)
+	if still == nil || !still.FirstFrame || still.Type != "image/jpeg" {
+		t.Fatal("超出转码能力时应回退到静态首帧")
+	}
+	img, err := jpeg.Decode(bytes.NewReader(still.Data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, g, _, _ := img.At(0, 0).RGBA()
+	if r <= g {
+		t.Fatal("显示了绿色的独立海报，应显示红色的动画首帧")
+	}
+	rotated := withOrientation(data, 6)
+	oriented := pagecodec.ViewerDimensions(bytes.NewReader(rotated))
+	still = oriented.Part(rotated, 0)
+	if still == nil || !still.FirstFrame {
+		t.Fatal("带方向的 APNG 未回退到首帧")
+	}
+	cfg, err := jpeg.DecodeConfig(bytes.NewReader(still.Data))
+	if err != nil || cfg.Width != oriented.Width || cfg.Height != oriented.Height {
+		t.Fatal("回退时应保留阅读器显示方向", cfg, err)
+	}
+	if page.Part(data[:len(data)-12], 0) != nil {
+		t.Fatal("不能安全读取首帧的 APNG 应报告坏页")
 	}
 }
 

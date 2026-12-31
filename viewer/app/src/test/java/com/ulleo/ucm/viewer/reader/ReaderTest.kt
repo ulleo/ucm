@@ -226,6 +226,68 @@ class ReaderTest {
         assertTrue(desktop.sessions.isEmpty())
     }
 
+    @Test fun chapterEntryChecksOnlyTheExactPreparedPartOnceWithinTheCurrentTurn() = runBlocking {
+        for (direction in listOf(1, -1)) {
+            val desktop = Desktop().apply { partial = true; tall = true }
+            val start = if (direction > 0) ReadingStart("seasons", first, 4) else ReadingStart("seasons", combined)
+            var now = 0L
+            val reader = Reader(desktop, start) { now }
+            val from = reader.start()
+            val target = reader.turn(from, direction, prefetch = true)!!
+            val part = if (direction > 0) 0 else 2
+            reader.prefetch(target, part)
+            reader.prefetch(target, 1)
+            desktop.allowBinary = false
+            suspend fun turn() = reader.turn(from, direction)!!
+            val arrived = turn()
+            assertEquals("img-${target.page}", reader.page(arrived, part).imageId)
+            assertEquals(listOf(part), desktop.checkedParts)
+
+            // An independent read, different slice, expired entry, or a
+            // different operation must not inherit that one-time check.
+            suspend fun rejected(pos: Position, requested: Int = part) {
+                desktop.problem = "updated"
+                assertEquals("updated", runCatching { reader.page(pos, requested) }.code())
+                desktop.problem = null
+            }
+            rejected(arrived)
+            rejected(turn(), 1)
+            rejected(turn().copy())
+            val expired = turn()
+            now += 30_000_000_000L
+            rejected(expired)
+            val separate = turn()
+            async { rejected(separate) }.await()
+            reader.close()
+        }
+    }
+
+    @Test fun cancelledChapterPrefetchClosesALateOpenWithoutRevivingTheReader() = runBlocking {
+        val desktop = Desktop()
+        val opened = CompletableDeferred<Unit>()
+        val reply = CompletableDeferred<Unit>()
+        val slow = object : ViewerRemote by desktop {
+            override suspend fun post(path: String, body: String): String {
+                val result = desktop.post(path, body)
+                if (path == "open" && JSONObject(body).optBoolean("prefetch")) {
+                    opened.complete(Unit)
+                    withContext(NonCancellable) { reply.await() }
+                }
+                return result
+            }
+        }
+        val reader = Reader(slow, ReadingStart("seasons", first, 4))
+        val last = reader.start()
+        val pending = async { reader.turn(last, 1, prefetch = true) }
+        opened.await()
+        pending.cancel()
+        reader.close()
+        reply.complete(Unit)
+        pending.join()
+        assertTrue(pending.isCancelled)
+        assertTrue(desktop.sessions.isEmpty())
+    }
+
     @Test fun canceledTransferCannotSupplyAStalePageAfterAJump() = runBlocking {
         val desktop = Desktop()
         val reader = Reader(desktop, ReadingStart("seasons", combined, 15))
@@ -254,6 +316,7 @@ class ReaderTest {
         var partial = false
         val targets = mutableListOf<Int>()
         val checks = mutableListOf<Pair<Int, Boolean>>()
+        val checkedParts = mutableListOf<Int>()
         val sessions = mutableSetOf<String>()
         var allowBinary = true
         val inFlight = CompletableDeferred<Unit>()
@@ -293,6 +356,7 @@ class ReaderTest {
                     "{}"
                 }
                 "check" -> {
+                    checkedParts += request.getInt("part")
                     if (partial) {
                         checks.add(request.getInt("page") to request.optBoolean("prefetch"))
                         request.put("size", size())

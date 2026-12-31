@@ -1,41 +1,56 @@
 <script setup lang="ts">
 import { onUnmounted, ref, shallowRef, watchEffect } from 'vue'
 
-const props = defineProps<{ url: string; active: boolean; visible: boolean; page: number }>()
-const emit = defineEmits<{ ready: [still: boolean]; failed: []; loading: [] }>()
+const props = defineProps<{ url: string; active: boolean; decode: boolean; visible: boolean; page: number }>()
+const emit = defineEmits<{ ready: [still: boolean, ratio: number]; failed: [reason: string]; loading: [] }>()
 const controller = new AbortController()
 onUnmounted(() => controller.abort())
 const data = shallowRef<Blob>()
 const image = ref<HTMLImageElement>()
 const src = ref('')
-const width = ref('')
+const unsupported = '图片损坏、过大或格式不受支持'
 
 let still = false
+let prefetched = false
+
+// A page can enter the viewport while its speculative fetch or decode is
+// pending. Reuse a success, but give a failure one foreground attempt.
+function reportFailure(reason: string) {
+  if (controller.signal.aborted) return
+  if (!prefetched || !props.active) return emit('failed', reason)
+  data.value = undefined
+  load()
+}
+
 async function load(firstFrame = false) {
+  prefetched = !props.active && !firstFrame
   try {
     const response = await fetch(props.url + (firstFrame ? '?still=1' : ''), { signal: controller.signal })
-    if (!response.ok) throw new Error()
+    if (!response.ok) {
+      reportFailure(response.headers.get('X-Ucm-Page-Error') === 'unsupported' ? unsupported : '无法读取图片')
+      return
+    }
     still = firstFrame || response.headers.get('X-Ucm-First-Frame') === '1'
     data.value = await response.blob()
   } catch {
-    if (!controller.signal.aborted) emit('failed')
+    reportFailure('无法读取图片')
   }
 }
 load()
 
 function failed(event: Event) {
   if (event.currentTarget !== image.value) return
-  if (still || data.value?.type === 'image/jpeg') return emit('failed')
+  if (still || data.value?.type === 'image/jpeg') return reportFailure(unsupported)
   data.value = undefined
   load(true)
 }
 
-// A hidden <img> may already consume a finite animation's only loop.
-// Keep adjacent animations as bytes. A fresh URL starts each visit at frame one.
+// A hidden <img> can consume a finite animation's only loop. Store just
+// its bytes until visible, creating a fresh URL every time it enters.
 watchEffect(onCleanup => {
   const blob = data.value
   if (!blob) return
-  if (blob.type !== 'image/jpeg' && !props.active) {
+  if (!(blob.type === 'image/jpeg' ? props.decode : props.active)) {
     emit('loading')
     return
   }
@@ -50,14 +65,12 @@ watchEffect(onCleanup => {
 function loaded(event: Event) {
   const img = image.value
   if (!img || event.currentTarget !== img) return
-  // Fit the white paper to the image, keeping the letterbox dark.
-  if (img.naturalHeight) width.value = 'min(100%, ' + (100 * img.naturalWidth / img.naturalHeight) + 'vh)'
-  emit('ready', still)
+  emit('ready', still, img.naturalHeight / img.naturalWidth)
 }
 </script>
 
 <template>
-  <img v-if="src" v-show="visible" ref="image" :key="src" :src="src" :alt="'第 ' + page + ' 页'" :style="{ width }"
-       class="pointer-events-none absolute max-h-full bg-white object-contain" draggable="false"
+  <img v-if="src" v-show="visible" ref="image" :key="src" :src="src" :alt="'第 ' + page + ' 页'"
+       class="pointer-events-none block size-full bg-white object-contain" draggable="false"
        @load="loaded" @error="failed">
 </template>

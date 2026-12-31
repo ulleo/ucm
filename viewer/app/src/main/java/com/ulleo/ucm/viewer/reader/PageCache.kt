@@ -17,7 +17,9 @@ internal class PageCache(private val cache: ShelfCache) {
     private val maxBytes = 64 shl 20
 
     private fun name(pos: Position, part: Int) = with(pos.book) {
-        "page-" + key(protocol.encodeToString(listOf(cache.libraryId, member.pathId, member.bookId,
+        // The same CBZ may have been served as static PNG slices by an older desktop.
+        val prefix = if (pos.size.apng) "page-apng-" else "page-"
+        prefix + key(protocol.encodeToString(listOf(cache.libraryId, member.pathId, member.bookId,
             data.packageVersion, pos.page.toString(), part.toString())))
     }
 

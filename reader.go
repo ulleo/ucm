@@ -18,10 +18,11 @@ import (
 type Reader struct {
 	books *library.Service
 
-	mu      sync.Mutex
-	request uint64
-	window  *application.WebviewWindow
-	current *reading
+	mu       sync.Mutex
+	request  uint64
+	window   *application.WebviewWindow
+	current  *reading
+	chapters map[string]*reading // Current and retained books in the same fixed order.
 }
 
 type reading struct {
@@ -30,8 +31,9 @@ type reading struct {
 	Previous string `json:"previous,omitempty"`
 	Next     string `json:"next,omitempty"`
 
-	order []library.ReadingMember
-	index int
+	order     []library.ReadingMember
+	index     int
+	detecting sync.WaitGroup
 }
 
 // Pin only the order, not the files of the other books in the series.
@@ -50,6 +52,33 @@ func (r *Reader) CurrentBook() *reading {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.current
+}
+
+func (r *Reader) chapter(id string) *reading {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.chapters[id]
+}
+
+// A fast turn can retire the opening book before its layout is known.
+// Revoke its page URLs immediately, but let the window finish detection.
+func (r *Reader) AutoStrip(id string) bool {
+	r.mu.Lock()
+	book := r.chapters[id]
+	if book != nil {
+		book.detecting.Add(1)
+	}
+	r.mu.Unlock()
+	if book == nil {
+		return false
+	}
+	defer book.detecting.Done()
+	return book.AutoStrip()
+}
+
+func (book *reading) retire() {
+	book.detecting.Wait()
+	book.Close()
 }
 
 func (r *Reader) OpenReader(gid string, seriesID int) error {
@@ -75,33 +104,89 @@ func (r *Reader) OpenReader(gid string, seriesID int) error {
 	return nil
 }
 
-// Adjacent keeps the current page available until the next book has opened.
-// An explicit open or a library switch takes precedence over a slow page turn.
-func (r *Reader) Adjacent(id string, direction int) (*reading, error) {
-	r.mu.Lock()
-	current, request := r.current, r.request
-	r.mu.Unlock()
-	if current == nil || current.ID != id || current.index < 0 || (direction != -1 && direction != 1) {
-		return nil, errors.New("当前漫画已变化，请重新打开。")
+var errReadingChanged = errors.New("当前漫画已变化，请重新打开。")
+
+// Only the small set of open chapters needs searching. Caller holds r.mu.
+func (r *Reader) chapterAt(index int) *reading {
+	for _, book := range r.chapters {
+		if book.index == index {
+			return book
+		}
 	}
-	index := current.index + direction
-	if index < 0 || index >= len(current.order) {
+	return nil
+}
+
+// Extend either end of the reading window without changing the active chapter.
+func (r *Reader) PrepareAdjacent(id string, direction int) (*reading, error) {
+	r.mu.Lock()
+	from, request := r.chapters[id], r.request
+	if from == nil || from.index < 0 || (direction != -1 && direction != 1) {
+		r.mu.Unlock()
+		return nil, errReadingChanged
+	}
+	index := from.index + direction
+	next := r.chapterAt(index)
+	r.mu.Unlock()
+	if index < 0 || index >= len(from.order) {
 		return nil, errors.New("已到系列边界。")
 	}
-	book, err := library.OpenBook(r.books, current.order[index].GID)
+	if next != nil {
+		return next, nil
+	}
+	// A library switch may call reset while holding the library write lock.
+	book, err := library.OpenBook(r.books, from.order[index].GID)
 	if err != nil {
 		return nil, err
 	}
-	next := newReading(book, current.order, index)
+	return r.retain(from, index, request, book)
+}
+
+// The source may have been retired or another request may have opened the
+// same chapter while the file index was being built.
+func (r *Reader) retain(from *reading, index int, request uint64, book *library.Book) (*reading, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.current != current || r.request != request {
+	if r.chapters[from.ID] != from || r.request != request {
 		go book.Close()
-		return nil, errors.New("当前漫画已变化，请重新打开。")
+		return nil, errReadingChanged
 	}
-	r.current = next
-	go current.Close()
+	if existing := r.chapterAt(index); existing != nil {
+		go book.Close()
+		return existing, nil
+	}
+	next := newReading(book, from.order, index)
+	r.chapters[next.ID] = next
 	return next, nil
+}
+
+// Commit the viewport's active chapter and evict only explicitly retired IDs.
+func (r *Reader) SetChapter(id string, discard []string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	book := r.chapters[id]
+	if book == nil {
+		return errReadingChanged
+	}
+	r.current = book
+	for _, old := range discard {
+		if chapter := r.chapters[old]; chapter != nil && chapter != book {
+			delete(r.chapters, old)
+			go chapter.retire()
+		}
+	}
+	return nil
+}
+
+// Revoke all old IDs together. Never wait for an offline drive under r.mu.
+func (r *Reader) replace(book *reading) {
+	for _, old := range r.chapters {
+		go old.retire()
+	}
+	r.current = book
+	r.chapters = nil
+	if book != nil {
+		r.chapters = map[string]*reading{book.ID: book}
+	}
 }
 
 func (r *Reader) show(book *reading, request uint64) {
@@ -111,10 +196,7 @@ func (r *Reader) show(book *reading, request uint64) {
 		go book.Close()
 		return
 	}
-	if r.current != nil {
-		go r.current.Close()
-	}
-	r.current = book
+	r.replace(book)
 	if w := r.window; w != nil {
 		w.EmitEvent("ucm:reader-changed")
 		if w.IsMinimised() {
@@ -140,11 +222,7 @@ func (r *Reader) show(book *reading, request uint64) {
 
 func (r *Reader) clear() {
 	r.request++
-	if r.current != nil {
-		// Never hold up a library change waiting for an offline drive.
-		go r.current.Close()
-	}
-	r.current = nil
+	r.replace(nil)
 	r.window = nil
 }
 
@@ -158,7 +236,7 @@ func (r *Reader) reset() {
 	}
 }
 
-// Serve only the active book through Wails' existing asset handler. There
+// Serve only retained books through Wails' existing asset handler. There
 // is no listening socket, file path parameter or base64 copy of a full page.
 func (r *Reader) images(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
@@ -171,13 +249,22 @@ func (r *Reader) images(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		id, page, _ := strings.Cut(path, "/")
 		n, err := strconv.Atoi(page)
-		book := r.CurrentBook()
-		if req.Method != http.MethodGet || book == nil || id != book.ID || err != nil || n < 1 || n > book.Total {
+		book := r.chapter(id)
+		if req.Method != http.MethodGet || book == nil || err != nil || n < 1 || n > book.Total {
 			http.NotFound(w, req)
 			return
 		}
 		display, err := book.Page(req.Context(), n, req.URL.Query().Get("still") != "1")
-		if err != nil || book != r.CurrentBook() {
+		if book != r.chapter(id) {
+			http.NotFound(w, req)
+			return
+		}
+		if err != nil {
+			if errors.Is(err, library.ErrUnsupportedPage) {
+				w.Header().Set("X-Ucm-Page-Error", "unsupported")
+			} else {
+				w.Header().Set("X-Ucm-Page-Error", "unreadable")
+			}
 			http.NotFound(w, req)
 			return
 		}
