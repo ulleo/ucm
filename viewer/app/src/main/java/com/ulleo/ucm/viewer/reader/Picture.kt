@@ -23,6 +23,7 @@ import com.github.penfeizhou.animation.webp.WebPDrawable
 import com.ulleo.ucm.viewer.ViewerBytes
 import com.ulleo.ucm.viewer.ViewerFailure
 import java.nio.ByteBuffer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.sqrt
@@ -30,6 +31,7 @@ import kotlin.math.sqrt
 internal class Picture(
     val imageId: String, val first: Bitmap, val movie: Drawable? = null,
     val replay: ViewerBytes? = null,
+    val firstFrameOnly: Boolean = false,
 ) {
     val animated get() = movie != null || replay != null
 
@@ -37,7 +39,7 @@ internal class Picture(
     fun forCache(bytes: ViewerBytes) = if (movie == null) this else Picture(imageId, first, replay = bytes)
 }
 
-private fun badPage(): Nothing = throw ViewerFailure("bad_page", "无法显示这一页，请重试或跳过")
+private fun badPage(): Nothing = throw ViewerFailure("bad_page", "无法显示这一页")
 
 private fun ViewerBytes.animatedWebP() = bytes.size >= 30 &&
     bytes.decodeToString(12, 16) == "VP8X" && bytes[20].toInt() and 2 != 0
@@ -57,8 +59,14 @@ internal suspend fun predecode(bytes: ViewerBytes, width: Int, available: Int, s
             val picture = if (type == null) still(bytes, width, available)
                 else animation(bytes, type, size, available, previewWidth = width)?.forCache(bytes)
             picture?.takeIf { it.first.allocationByteCount <= available }?.also { it.first.prepareToDraw() }
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (_: OutOfMemoryError) {
             null
+        } catch (_: Exception) {
+            // Discard failed speculative data. Only a foreground decode
+            // can decide whether to show a static fallback or a page error.
+            badPage()
         }
     }
 
@@ -69,7 +77,7 @@ private fun bounds(data: ByteArray): BitmapFactory.Options {
     return options
 }
 
-private fun still(bytes: ViewerBytes, width: Int, available: Int): Picture? {
+private fun still(bytes: ViewerBytes, width: Int, available: Int, fallback: Boolean = false): Picture? {
     val data = bytes.bytes
     val options = bounds(data)
     options.inJustDecodeBounds = false
@@ -84,7 +92,8 @@ private fun still(bytes: ViewerBytes, width: Int, available: Int): Picture? {
     }
     if (w * h * 4 > available) return null
     val bitmap = BitmapFactory.decodeByteArray(data, 0, data.size, options) ?: badPage()
-    return Picture(bytes.imageId, bitmap)
+    return Picture(bytes.imageId, bitmap, firstFrameOnly = fallback ||
+        bytes.contentType.split(';').drop(1).any { it.trim() == "ucm-first-frame=1" })
 }
 
 // GifDrawable always allocates full-size frame buffers, even at smaller bounds.
@@ -138,15 +147,26 @@ private fun animation(
     return Picture(bytes.imageId, first, movie)
 }
 
-internal suspend fun decode(bytes: ViewerBytes, slice: Slice, poster: Bitmap? = null): Picture = withContext(Dispatchers.Default) {
+private inline fun tryDecode(decode: () -> Picture?): Picture? =
     try {
-        val type = bytes.animationType() ?: return@withContext still(bytes, slice.width, Int.MAX_VALUE) ?: badPage()
-        animation(bytes, type, slice.pos.size, Int.MAX_VALUE, poster) ?: badPage()
+        decode()
+    } catch (cancel: CancellationException) {
+        throw cancel
     } catch (_: OutOfMemoryError) {
-        badPage()
+        null
     } catch (_: Exception) {
-        badPage()
+        null
     }
+
+internal suspend fun decode(bytes: ViewerBytes, slice: Slice, poster: Bitmap? = null): Picture = withContext(Dispatchers.Default) {
+    val type = bytes.animationType()
+    if (type != null) {
+        tryDecode { animation(bytes, type, slice.pos.size, Int.MAX_VALUE, poster) }?.let { return@withContext it }
+        // A cached poster is provisional. Let recoverPlayback re-fetch and
+        // verify the current package before settling for a still.
+        if (poster != null) badPage()
+    }
+    tryDecode { still(bytes, slice.width, Int.MAX_VALUE, fallback = type != null) } ?: badPage()
 }
 
 internal data class Tile(val slice: Slice, val picture: Picture)

@@ -103,7 +103,7 @@ internal sealed interface DetailTarget {
 internal fun BookDetail(
     remote: ViewerRemote, shelf: Shelf, selected: Card, tv: Boolean, wide: Boolean, offline: Boolean,
     prefetchAhead: Int, onTag: (ShelfTag) -> Unit, position: DetailPosition, back: () -> Unit,
-    refreshTags: (List<ShelfTag>) -> Unit = {},
+    refreshTags: (List<ShelfTag>) -> Unit = {}, selectPrefetch: (Int) -> Unit = {},
 ) {
     var detail by remember { mutableStateOf<Detail?>(null) }
     var retry by remember { mutableIntStateOf(0) }
@@ -145,7 +145,7 @@ internal fun BookDetail(
         Box(if (tv) Modifier else Modifier.systemBarsPadding()) {
             ReaderScreen(remote, tv, active, {
                 if (reading === active) shelf.history.displayed(it)
-            }, { reading = null }, shelf.cache, prefetchAhead)
+            }, { reading = null }, shelf.cache, prefetchAhead, selectPrefetch)
         }
         return
     }

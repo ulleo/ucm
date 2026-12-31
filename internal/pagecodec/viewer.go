@@ -18,9 +18,10 @@ import (
 // ViewerPage describes display-space pixels. ZIP header reads do not decode
 // full pages or animations. An unknown dimension keeps its place in the book.
 type ViewerPage struct {
-	Width       int `json:"width"`
-	Height      int `json:"height"`
-	Parts       int `json:"parts"`
+	Width       int  `json:"width"`
+	Height      int  `json:"height"`
+	Parts       int  `json:"parts"`
+	APNG        bool `json:"apng,omitempty"` // old cached PNGs may only contain one static slice
 	orientation int
 	ext         string
 	animated    bool
@@ -65,7 +66,8 @@ func ViewerDimensions(src io.Reader) (page ViewerPage) {
 	if page.ext == ".png" {
 		// DecodeConfig consumes different chunks for indexed and true-color
 		// images. Replay its prefix inside the same bounded header read.
-		m.viewerPNG(io.MultiReader(bytes.NewReader(prefix.Bytes()), r))
+		page.APNG = m.viewerPNG(io.MultiReader(bytes.NewReader(prefix.Bytes()), r))
+		page.animated = page.APNG
 	}
 	page.orientation = m.orientation
 	page.Width, page.Height = cfg.Width, cfg.Height
@@ -79,7 +81,7 @@ func ViewerDimensions(src io.Reader) (page ViewerPage) {
 	return page
 }
 
-func (m *metadata) viewerPNG(r io.Reader) {
+func (m *metadata) viewerPNG(r io.Reader) (animated bool) {
 	var h [8]byte
 	if _, err := io.ReadFull(r, h[:]); err != nil {
 		return
@@ -90,12 +92,14 @@ func (m *metadata) viewerPNG(r io.Reader) {
 		}
 		n := int64(binary.BigEndian.Uint32(h[:]))
 		switch string(h[4:]) {
+		case "acTL":
+			animated = true
 		case "eXIf":
 			body, err := io.ReadAll(io.LimitReader(r, n+4))
 			if err == nil && int64(len(body)) == n+4 && binary.BigEndian.Uint32(body[n:]) == crc32.Update(crc32.ChecksumIEEE(h[4:]), crc32.IEEETable, body[:n]) {
 				_ = m.tiff(body[:n], false)
 			}
-			return
+			continue
 		case "IEND":
 			return
 		}
@@ -118,16 +122,23 @@ func (p ViewerPage) Part(data []byte, part int) (out *Display) {
 	if p.animated {
 		switch p.ext {
 		case ".gif":
-			if _, err := gifFrames(data, nil); err != nil {
-				return nil
+			if _, err := gifFrames(data, nil); err == nil {
+				return &Display{Data: data, Type: "image/gif"}
 			}
-			return &Display{Data: data, Type: "image/gif"}
 		case ".webp":
-			if _, ok := webpFrames(data, image.Rect(0, 0, p.Width, p.Height)); !ok {
-				return nil
+			if _, ok := webpFrames(data, image.Rect(0, 0, p.Width, p.Height)); ok {
+				return &Display{Data: data, Type: "image/webp"}
 			}
-			return &Display{Data: data, Type: "image/webp"}
+		case ".png":
+			// Android already plays animated WebP. Convert just this response
+			// under the encoder's existing canvas, input and concurrency limits.
+			if result, err := Convert(data); err == nil && result.Extension == ".webp" {
+				return &Display{Data: result.Data, Type: "image/webp"}
+			}
 		}
+		// Only a verified first frame may replace a failed animation. In
+		// particular the default PNG image can be a separate APNG poster.
+		return preview(data, ReaderSide, 92, false, p.orientation, readerCanvas)
 	}
 	// Map the display interval back to source coordinates before any
 	// orientation conversion so rotation never needs a second full canvas.

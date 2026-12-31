@@ -327,7 +327,7 @@ class MotionTest {
         await("阅读设置")
     }
 
-    @Test fun turnAfterScrollingBackIntoOrdinaryPages() = runScene(strip = true, previousChapter = true) {
+    @Test fun stripGesturesContinueAfterScrollingBackIntoOrdinaryPages() = runScene(strip = true, previousChapter = true) {
         val start = now()
         fun touch(action: Int, x: Float, y: Float) {
             val e = MotionEvent.obtain(start, now(), action, x * view.width, y * view.height, 0)
@@ -338,7 +338,10 @@ class MotionTest {
         await("12 / 12")
         touch(MotionEvent.ACTION_MOVE, .75f, .52f)
         touch(MotionEvent.ACTION_UP, .75f, .52f)
-        await("11 / 12")
+        test.waitForIdleSync()
+        assertNotNull(find("12 / 12"))
+        gesture(0f, -.3f, 12, holdMs = 200)
+        await("1 / 12")
     }
 
     @Test fun page() = runScene {

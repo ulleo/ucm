@@ -27,6 +27,32 @@ func firstFrame(t *testing.T, data []byte, play bool) image.Image {
 	return img
 }
 
+func TestReaderUsesStripDetectionOrientation(t *testing.T) {
+	src := image.NewGray(image.Rect(0, 0, 100, 40))
+	for y := range 40 {
+		for x := range 50 {
+			src.SetGray(x, y, color.Gray{Y: 255})
+		}
+	}
+	var encoded bytes.Buffer
+	if err := jpeg.Encode(&encoded, src, nil); err != nil {
+		t.Fatal(err)
+	}
+	exif := []byte("Exif\x00\x00II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00\x06\x00\x00\x00\x00\x00\x00\x00")
+	data := binary.BigEndian.AppendUint16([]byte{0xff, 0xd8, 0xff, 0xe1}, uint16(2+len(exif)))
+	data = append(append(data, exif...), encoded.Bytes()[2:]...)
+	size := pagecodec.ViewerDimensions(bytes.NewReader(data))
+	page := pagecodec.Preview(data, pagecodec.ReaderSide, 92, true)
+	if size.Width != 40 || size.Height != 100 || page == nil {
+		t.Fatal("应按显示方向识别纵向长图", size)
+	}
+	img, err := jpeg.Decode(bytes.NewReader(page.Data))
+	if err != nil || img.Bounds() != image.Rect(0, 0, size.Width, size.Height) ||
+		color.GrayModel.Convert(img.At(20, 10)).(color.Gray).Y < 230 || color.GrayModel.Convert(img.At(20, 90)).(color.Gray).Y > 25 {
+		t.Fatal("阅读页应按条漫识别所用的方向顺时针旋转", err)
+	}
+}
+
 func TestLongStillFitsJPEGDecoders(t *testing.T) {
 	var input bytes.Buffer
 	if err := png.Encode(&input, image.NewGray(image.Rect(0, 0, 12, 70000))); err != nil {
@@ -85,10 +111,17 @@ func TestPreviewAnimatedWebP(t *testing.T) {
 	binary.LittleEndian.PutUint32(secondCanvas[4:], uint32(len(secondCanvas)-8))
 	secondCanvas[len(secondCanvas)-6] = 255
 	firstFrame(t, secondCanvas, true)
+	still := pagecodec.ViewerDimensions(bytes.NewReader(secondCanvas)).Part(secondCanvas, 0)
+	if still == nil || !still.FirstFrame || still.Type != "image/jpeg" {
+		t.Fatal("Viewer 应在 WebP 动画校验失败时尝试安全首帧")
+	}
 	// A nested VP8L must not override a safe ANMF's dimensions.
 	data[p+33] = 255
 	if page := pagecodec.Preview(data, 3840, 92, true); page != nil {
 		t.Fatal("不得下发伪造画布内的越界帧")
+	}
+	if page := pagecodec.ViewerDimensions(bytes.NewReader(data)).Part(data, 0); page != nil {
+		t.Fatal("Viewer 也不得下发越界的首帧")
 	}
 }
 

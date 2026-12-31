@@ -1,31 +1,19 @@
-<script lang="ts">
-const pinKey = 'ucm-reader-pin-page'
-const positionLabels = { page: '页码位置', progress: '进度条位置' }
-type DisplayItem = keyof typeof positionLabels
-type Position = 'top' | 'bottom'
-const positionKey = (item: DisplayItem) => 'ucm-reader-' + item + '-position'
-let lastPin = false
-const lastPositions: Record<DisplayItem, Position> = { page: 'top', progress: 'top' }
-try {
-  lastPin = window.localStorage.getItem(pinKey) === 'true'
-  for (const item of ['page', 'progress'] as const) {
-    if (window.localStorage.getItem(positionKey(item)) === 'bottom') lastPositions[item] = 'bottom'
-  }
-} catch { /* Storage is optional. */ }
-
-export function plainReaderKey(event: KeyboardEvent) {
-  return !event.isComposing && !event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey
-}
-</script>
-
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import UiIcon from './UiIcon.vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import ReaderIcon from './ReaderIcon.vue'
 import ReaderImage from './ReaderImage.vue'
+import ReaderPanel from './ReaderPanel.vue'
+import type { Chapter, ReaderChapters } from './readerChapters'
+import type { ChapterTarget } from './reader'
+import { actions, directions, saveMode, shortcut, usePreferences, type Mode } from './readerPreferences'
+import { useReaderPages } from './readerPages'
 
 type Direction = -1 | 1
 const props = defineProps<{
+  chapters?: ReaderChapters
   bookId?: string
+  autoStrip?: boolean
+  startAtEnd?: boolean
   title: string
   source: string
   total: number
@@ -36,39 +24,58 @@ const props = defineProps<{
   switching?: boolean
   switchError?: string
 }>()
-const emit = defineEmits<{ toggleFullscreen: []; adjacent: [direction: Direction] }>()
-const fullscreenLabel = computed(() => props.fullscreen ? '退出全屏' : '全屏')
-const pinned = ref(lastPin)
-const positions = ref({ ...lastPositions })
-const together = computed(() => positions.value.page === positions.value.progress)
-const settingsOpen = ref(false)
-const toolbarVisible = ref(true)
-let hovering = false
-const focused = ref<HTMLElement>()
-const seeking = ref<{ input: HTMLInputElement; id: number }>()
-let hideTimer: number | undefined
-
-function togglePin() {
-  cancelClick()
-  lastPin = pinned.value = !pinned.value
-  try { window.localStorage.setItem(pinKey, String(lastPin)) } catch { /* Keep the session value. */ }
+const emit = defineEmits<{ toggleFullscreen: []; adjacent: [target: ChapterTarget, from?: Chapter] }>()
+const prefs = usePreferences()
+const mode = defineModel<Mode>('mode', { default: 'auto' })
+function selectMode(value: Mode) {
+  // Even the selected option may have been inherited from another chapter.
+  saveMode(props.chapters?.current.value.key, value)
+  mode.value = value
 }
 
-function setPosition(item: DisplayItem, side: Position) {
-  lastPositions[item] = positions.value[item] = side
-  try { window.localStorage.setItem(positionKey(item), side) } catch { /* Keep the session value. */ }
+const strip = computed(() => mode.value === 'strip' || (mode.value === 'auto' && !!props.autoStrip))
+const {
+  page, pages, viewport, zoom, ready, rects, visible, canPanX, canPanY, scrollStep, scrollContinuously, stopScroll,
+  jump, reset, savePosition, magnify, decoded, failed, retry, pan, edgeError, retryEdge,
+} = useReaderPages(props, prefs, strip)
+const lastVisible = computed(() => visible.value.at(-1)!)
+const still = computed(() => pages.value.some(p => p.visible && p.still && p.status === 'ready'))
+const fullscreenLabel = computed(() => props.fullscreen ? '退出全屏' : '全屏')
+const together = computed(() => prefs.page === prefs.progress)
+const panel = ref<'settings' | 'help'>()
+const sheet = ref<InstanceType<typeof ReaderPanel>>()
+const toolbarVisible = ref(true)
+const focused = ref<HTMLElement>()
+const seeking = ref<{ input: HTMLInputElement; id: number }>()
+const preview = ref<number>()
+const shownPage = computed(() => preview.value ?? page.value)
+const progress = computed(() => props.total <= 1 ? 100 : (shownPage.value - 1) * 100 / (props.total - 1))
+const counter = computed(() => preview.value === undefined ? page.value + ' / ' + props.total : '第 ' + preview.value + ' 页')
+const attempted = ref<ChapterTarget>()
+let attemptedFrom: Chapter | undefined
+let hovering = false
+let hideTimer: number | undefined
+let heldKey: { key: string; bookId?: string } | undefined
+let stripPress: { arrow: string; direction: Direction; timer?: number } | undefined
+// A repeated keydown may omit the repeat flag. A cancelled hold also
+// stays down until keyup, even if dragging or reversing stopped the motion.
+const stripArrowsDown = new Set<string>()
+
+function interruptScroll(continuePan = false) {
+  heldKey = undefined
+  window.clearTimeout(stripPress?.timer)
+  stripPress = undefined
+  stopScroll(continuePan)
 }
 
 function scheduleHide() {
   window.clearTimeout(hideTimer)
   if (!toolbarVisible.value) return
   hideTimer = window.setTimeout(() => {
-    if (!hovering && !focused.value && !seeking.value && !settingsOpen.value) hideToolbar()
+    if (!hovering && !focused.value && !seeking.value && !panel.value) hideToolbar()
   }, 2500)
 }
 
-// The same buttons survive book changes. Don't let a hidden button keep
-// keyboard focus and consume the Space shortcut.
 function releaseToolbarFocus() {
   focused.value?.blur()
   focused.value = undefined
@@ -77,7 +84,7 @@ function releaseToolbarFocus() {
 function hideToolbar() {
   window.clearTimeout(hideTimer)
   toolbarVisible.value = false
-  settingsOpen.value = false
+  panel.value = undefined
   hovering = false
   releaseToolbarFocus()
 }
@@ -88,54 +95,29 @@ function toggleToolbar() {
   scheduleHide()
 }
 
-function setSettings(open: boolean) {
+function openPanel(value?: 'settings' | 'help') {
+  interruptScroll()
   cancelClick()
-  if (!open && focused.value?.closest('#reader-settings')) focused.value.blur()
-  settingsOpen.value = open
+  cancelSeek()
+  releaseToolbarFocus()
+  hovering = false
+  panel.value = value
+  if (!value) nextTick(() => viewport.value?.focus({ preventScroll: true }))
   scheduleHide()
 }
 
 function blurWindow() {
+  stripArrowsDown.clear()
+  interruptScroll()
   cancelClick()
-  pointer = undefined
-  seeking.value = undefined
-  preview.value = undefined
+  stopDrag()
+  cancelSeek()
   hideToolbar()
 }
 
-type Page = { number: number; src: string; status: 'loading' | 'ready' | 'failed'; still?: boolean }
-function load(number: number): Page {
-  return { number, src: props.pageUrl(number), status: 'loading' }
-}
-
-const pages = ref([load(1)])
-const current = computed(() => pages.value[0])
-const page = computed(() => current.value.number)
-const preview = ref<number>()
-const shownPage = computed(() => preview.value ?? page.value)
-const progress = computed(() => props.total <= 1 ? 100 : (shownPage.value - 1) * 100 / (props.total - 1))
-const previousBook = computed(() => page.value === 1 && props.previous)
-const nextBook = computed(() => page.value === props.total && props.next)
-const attempted = ref<Direction>()
-type ClickAction = Direction | 'toolbar'
-let pendingClick: { timer: number; action: ClickAction } | undefined
-let clickOrigin: number | 'toolbar' | undefined
-
-function cancelClick() {
-  window.clearTimeout(pendingClick?.timer)
-  pendingClick = undefined
-  clickOrigin = undefined
-}
-
-// Each image owns its load state. Reuse adjacent images, including pending requests.
-function turn(next: number, retry = false) {
-  cancelClick()
-  if (settingsOpen.value) setSettings(false)
+function cancelSeek() {
+  seeking.value = undefined
   preview.value = undefined
-  if (props.switching || next < 1 || next > props.total) return
-  if (next !== page.value) attempted.value = undefined
-  const target = retry ? load(next) : pages.value.find(item => item.number === next) ?? load(next)
-  pages.value = [target, ...pages.value.filter(item => Math.abs(item.number - next) === 1)]
 }
 
 function beginSeek(event: PointerEvent) {
@@ -143,14 +125,12 @@ function beginSeek(event: PointerEvent) {
     event.preventDefault()
     return
   }
+  interruptScroll()
   cancelClick()
-  if (settingsOpen.value) setSettings(false)
-  pointer = undefined
+  stopDrag()
   seeking.value = { input: event.currentTarget as HTMLInputElement, id: event.pointerId }
 }
 
-// The pointer may be outside the toolbar on release. During a drag only
-// preview the page number, leaving the current image and its neighbours intact.
 function endSeek(event: PointerEvent) {
   if (!seeking.value || event.pointerId !== seeking.value.id) return
   const { input } = seeking.value
@@ -161,71 +141,164 @@ function endSeek(event: PointerEvent) {
   scheduleHide()
 }
 
+function turn(next: number, fromBottom = false) {
+  cancelClick()
+  cancelSeek()
+  if (props.switching || next < 1 || next > props.total) return
+  if (panel.value) openPanel()
+  if (next !== page.value) attempted.value = undefined
+  jump(next, fromBottom)
+}
+
+function chapter(target: ChapterTarget, from?: Chapter) {
+  const origin = from ?? props
+  if (props.switching || !(target === 'next' ? origin.next : origin.previous)) return
+  interruptScroll()
+  stopDrag()
+  cancelClick()
+  cancelSeek()
+  if (panel.value) openPanel()
+  attempted.value = target
+  attemptedFrom = from
+  if (from) emit('adjacent', target, from)
+  else emit('adjacent', target)
+}
+
 function adjacentTitle(direction: Direction) {
-  return direction === -1 ? previousBook.value : nextBook.value
+  return direction === -1 ? page.value === 1 && props.previous : page.value === props.total && props.next
 }
 
-function step(direction: Direction, repeat = false) {
-  if (!adjacentTitle(direction)) return turn(page.value + direction)
-  cancelClick()
-  if (props.switching || repeat) return
-  if (settingsOpen.value) setSettings(false)
-  attempted.value = direction
-  emit('adjacent', direction)
-}
-
-// Replace the image area on each book change. Keep the trackpad gesture
-// alive so momentum from crossing a chapter cannot skip its first page.
-watch(() => props.bookId, () => {
-  cancelClick()
-  pointer = undefined
-  seeking.value = undefined
-  releaseToolbarFocus()
-  attempted.value = preview.value = undefined
-  pages.value = [load(1)]
-  if (settingsOpen.value) setSettings(false)
-})
-
-watch([current, () => current.value.status], () => {
-  if (current.value.status !== 'ready') return
-  for (const n of [page.value - 1, page.value + 1]) {
-    if (n >= 1 && n <= props.total && !pages.value.some(item => item.number === n)) pages.value.push(load(n))
+function step(direction: Direction, key?: { vertical: boolean; repeat: boolean }) {
+  if (props.switching) return
+  const wide = !!key && !strip.value && prefs.sizing === 'wide'
+  const scroll = strip.value || (wide && key.vertical && ready.value)
+  function pastEdge() {
+    stopScroll()
+    if (strip.value && props.chapters && direction > 0) {
+      // The last visible page can be in a different chapter from the top.
+      if (!key?.repeat) chapter('next', props.chapters.at(lastVisible.value))
+      return
+    }
+    if (!adjacentTitle(direction)) return turn(page.value + direction, wide && direction < 0)
+    if (!key?.repeat) chapter(direction < 0 ? 'previousEnd' : 'next')
   }
+  if (scroll) return scrollStep(direction, key, pastEdge)
+  pastEdge()
+}
+
+watch(page, () => { attempted.value = undefined })
+watch([strip, () => props.switchError], ([layout, error], [oldLayout]) => {
+  if (!error && layout === oldLayout) return
+  // Late strip detection must not interrupt a held left/right key.
+  if (stripPress) interruptScroll()
 })
 
-let pointer: { id: number; x: number; y: number } | undefined
+// Scrolling changes the chapter under the same pointer or held key.
+watch(() => props.bookId, () => {
+  if (heldKey) heldKey.bookId = props.bookId
+  if (!props.chapters) {
+    interruptScroll()
+    stopDrag()
+  }
+  cancelClick()
+  cancelSeek()
+  releaseToolbarFocus()
+  attempted.value = undefined
+  panel.value = undefined
+  scheduleHide()
+})
+
+watch(() => pages.value[0]?.status, status => {
+  if (stripPress && status === 'failed') interruptScroll()
+})
+
+let pointer: { id: number; x: number; y: number; lastX: number; lastY: number } | undefined
 let dragged = false
+const panning = ref(false)
 
 function beginSwipe(event: PointerEvent) {
+  interruptScroll()
   if (seeking.value || !event.isPrimary) {
-    pointer = undefined
+    stopDrag()
     dragged = true
     return
   }
   if (event.button !== 0 || props.switching) return
   dragged = false
-  pointer = { id: event.pointerId, x: event.clientX, y: event.clientY }
-  const area = event.currentTarget as HTMLElement
-  area.setPointerCapture?.(event.pointerId)
+  pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, lastX: event.clientX, lastY: event.clientY }
+  const target = (event.target as HTMLElement).closest('button') ?? viewport.value
+  target?.setPointerCapture?.(event.pointerId)
+}
+
+function drag(event: PointerEvent) {
+  if (props.switching || !pointer || event.pointerId !== pointer.id || !(canPanX.value || canPanY.value)) return
+  const dx = event.clientX - pointer.lastX
+  const dy = event.clientY - pointer.lastY
+  if (!dragged && Math.hypot(dx, dy) < 4) return
+  dragged = panning.value = true
+  cancelClick()
+  pan(dx, -dy)
+  pointer.lastX = event.clientX
+  pointer.lastY = event.clientY
+}
+
+function stopDrag(event?: PointerEvent) {
+  if (event?.type === 'pointercancel') stopScroll()
+  pointer = undefined
+  panning.value = false
 }
 
 function endSwipe(event: PointerEvent) {
   if (!pointer || event.pointerId !== pointer.id) return
   const x = event.clientX - pointer.x
   const y = event.clientY - pointer.y
-  pointer = undefined
+  drag(event)
+  stopDrag()
   if (Math.max(Math.abs(x), Math.abs(y)) < 8) return
-  // A mouse drag may still be followed by a click on the capture target.
   dragged = true
   cancelClick()
-  if (Math.abs(x) >= 48 && Math.abs(x) > Math.abs(y) * 1.4) step(x < 0 ? 1 : -1)
+  if (!canPanX.value && Math.abs(x) >= 48 && Math.abs(x) > Math.abs(y) * 1.4) step(x < 0 ? 1 : -1)
+}
+
+function zoomAction(direction: Direction | 0) {
+  interruptScroll()
+  cancelClick()
+  if (!ready.value) return
+  if (direction === 0) reset()
+  else magnify(((direction === 1 ? Math.floor : Math.ceil)(zoom.value / 25) + direction) * 25)
 }
 
 let lastWheel = -Infinity
 let distance = 0
 let turned = false
 function wheel(event: WheelEvent) {
-  if (event.ctrlKey || event.metaKey || event.altKey || Math.abs(event.deltaX) <= Math.abs(event.deltaY) * 1.4) return
+  interruptScroll(!event.ctrlKey && !event.metaKey && !event.altKey && !!event.deltaY)
+  const factor = event.deltaMode === 1 ? 16 : 1
+  const dy = event.deltaY * (event.deltaMode === 2 ? window.innerHeight : factor)
+  const dx = event.deltaX * (event.deltaMode === 2 ? window.innerWidth : factor)
+  if (event.ctrlKey || event.metaKey) {
+    if (!dy || !ready.value) return
+    event.preventDefault()
+    cancelClick()
+    magnify(zoom.value - Math.sign(dy) * Math.min(25, Math.max(1, Math.round(Math.abs(dy) / 4))), event)
+    return
+  }
+  if (event.altKey || seeking.value) return
+  const horizontal = Math.abs(dx) > Math.abs(dy) * 1.4
+  if (props.switching) {
+    if (horizontal) {
+      event.preventDefault()
+      lastWheel = performance.now()
+      turned = true
+    }
+    return
+  }
+  if (canPanX.value || (!horizontal && canPanY.value)) {
+    event.preventDefault()
+    pan(-dx, dy)
+    return
+  }
+  if (!horizontal) return
   event.preventDefault()
   const now = performance.now()
   if (now - lastWheel > 220) {
@@ -233,12 +306,21 @@ function wheel(event: WheelEvent) {
     turned = false
   }
   lastWheel = now
-  if (turned || props.switching || seeking.value) return
-  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? window.innerWidth : 1
-  distance += event.deltaX * unit
+  if (turned) return
+  distance += dx
   if (Math.abs(distance) < 48) return
   turned = true
   step(distance > 0 ? 1 : -1)
+}
+
+type ClickAction = Direction | 'toolbar'
+let pendingClick: { timer: number; action: ClickAction } | undefined
+let undoClick: (() => void) | undefined
+
+function cancelClick() {
+  window.clearTimeout(pendingClick?.timer)
+  pendingClick = undefined
+  undoClick = undefined
 }
 
 function performClick(action: ClickAction) {
@@ -249,15 +331,12 @@ function performClick(action: ClickAction) {
 
 function clickPage(event: MouseEvent) {
   if (dragged || props.switching || seeking.value) return
-  // The system double-click interval can be longer than our single-click delay.
   if (event.detail > 1) {
-    const origin = clickOrigin
+    const restore = undoClick
     cancelClick()
-    if (origin === 'toolbar') toggleToolbar()
-    else if (origin) turn(origin)
+    restore?.()
     return
   }
-  // A new single click at another position confirms the previous click.
   if (pendingClick) {
     const { action } = pendingClick
     const crossing = action !== 'toolbar' && adjacentTitle(action)
@@ -268,65 +347,131 @@ function clickPage(event: MouseEvent) {
   const x = event.clientX / window.innerWidth
   const action = x < 1 / 3 ? -1 : x > 2 / 3 ? 1 : 'toolbar'
   if (action === 'toolbar') scheduleHide()
-  const from = page.value
-  // A book change closes the old session, so allow more time for a second click.
   const timer = window.setTimeout(() => {
+    // A slow double click can arrive after we have applied the first click.
+    const restore = action === 'toolbar' ? toggleToolbar : savePosition()
     performClick(action)
-    clickOrigin = action === 'toolbar' ? 'toolbar' : from
+    undoClick = restore
   }, action !== 'toolbar' && adjacentTitle(action) ? 600 : 300)
   pendingClick = { timer, action }
 }
 
 function toggleFullscreen() {
+  interruptScroll()
   cancelClick()
   emit('toggleFullscreen')
 }
 
-let keyBook: string | undefined
+function startStripScroll() {
+  if (!stripPress) return
+  const { direction } = stripPress
+  stripPress.timer = undefined
+  scrollContinuously(direction)
+}
+
+function beginStripPress(arrow: string, direction: Direction) {
+  // Wait for release before committing a tap, so a hold starts without a page-sized jump.
+  heldKey = undefined
+  stripArrowsDown.add(arrow)
+  const timer = window.setTimeout(startStripScroll, 180)
+  stripPress = { arrow, direction, timer }
+}
+
+function keyup(event: KeyboardEvent) {
+  stripArrowsDown.delete(event.key)
+  if (event.key !== stripPress?.arrow) return
+  const { direction, timer } = stripPress
+  stripPress = undefined
+  if (timer === undefined) return stopScroll()
+  window.clearTimeout(timer)
+  step(direction, { vertical: true, repeat: false })
+}
+
 function keydown(event: KeyboardEvent) {
-  if (!plainReaderKey(event) || event.defaultPrevented) return
-  if (event.key === ' ' || event.code === 'Space') {
-    // Keep Space available to operate a button reached using Tab.
-    if (event.target instanceof HTMLButtonElement) return
+  if (event.defaultPrevented || event.isComposing) return
+  if (stripArrowsDown.has(event.key)) {
     event.preventDefault()
-    if (!event.repeat && !seeking.value) {
-      cancelClick()
-      toggleToolbar()
+    return
+  }
+  if (sheet.value?.handleEditor(event)) {
+    if (event.key === 'Escape') event.stopImmediatePropagation()
+    return
+  }
+  const key = shortcut(event)
+  if (!key) return
+  if (key === 'Esc') {
+    interruptScroll()
+    cancelClick()
+    if (!panel.value && !seeking.value && preview.value === undefined) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    if (!event.repeat) {
+      if (panel.value) openPanel()
+      else cancelSeek()
     }
     return
   }
-  if (event.key === 'Escape' && settingsOpen.value) {
-    event.preventDefault()
-    setSettings(false)
+  if (event.target instanceof HTMLButtonElement && (key === 'Enter' || key === '空格')) {
+    if (event.repeat) event.preventDefault()
     return
   }
-  if (event.key === 'Escape' || event.key === 'Enter') cancelClick()
-  if (event.target instanceof HTMLInputElement) return
-  switch (event.key) {
-    case 'ArrowLeft':
-    case 'ArrowRight':
-      // A held key belongs to the book where it was first pressed.
-      if (!event.repeat) keyBook = props.bookId
-      if (keyBook === props.bookId) step(event.key === 'ArrowLeft' ? -1 : 1, event.repeat)
-      break
-    case 'Home': turn(1); break
-    case 'End': turn(props.total); break
-    default: return
+  if (event.target instanceof HTMLInputElement && ['Home', 'End', '←', '→', '↑', '↓', 'Page Up', 'Page Down'].includes(key)) return
+  const action = actions.find(([id]) => prefs.keys[id] === key)?.[0]
+  if (!action) return
+  const direction = directions.get(action)
+  if (direction && (pointer || seeking.value ||
+    (event.repeat && (heldKey?.key !== key || heldKey.bookId !== props.bookId)))) {
+    event.preventDefault()
+    return
+  }
+  if (panel.value && action !== 'help' && action !== 'settings') {
+    if (panel.value !== 'settings' || (!direction && action !== 'first' && action !== 'last')) return
+    openPanel()
   }
   event.preventDefault()
+  cancelClick()
+  if (stripPress) interruptScroll()
+  if (direction) {
+    const vertical = action === 'scrollUp' || action === 'scrollDown'
+    if (strip.value && vertical) {
+      if (!props.switching && !event.repeat) beginStripPress(event.key, direction)
+      return
+    }
+    if (!event.repeat) heldKey = { key, bookId: props.bookId }
+    step(direction, { vertical, repeat: event.repeat })
+    return
+  }
+  heldKey = undefined
+  if (event.repeat && action !== 'zoomIn' && action !== 'zoomOut') return
+  switch (action) {
+    case 'first': turn(1); break
+    case 'last': turn(props.total); break
+    case 'prevChapter': chapter('previous'); break
+    case 'nextChapter': chapter('next'); break
+    case 'zoomOut': zoomAction(-1); break
+    case 'zoomIn': zoomAction(1); break
+    case 'zoomReset': zoomAction(0); break
+    case 'tools': if (!seeking.value) toggleToolbar(); break
+    case 'settings':
+    case 'help': openPanel(panel.value === action ? undefined : action); break
+    case 'fullscreen': toggleFullscreen(); break
+  }
 }
 
 onMounted(() => {
   scheduleHide()
   window.addEventListener('keydown', keydown, true)
+  window.addEventListener('keyup', keyup, true)
   window.addEventListener('blur', blurWindow)
   window.addEventListener('pointerup', endSeek)
   window.addEventListener('pointercancel', endSeek)
 })
 onUnmounted(() => {
+  interruptScroll()
   cancelClick()
   window.clearTimeout(hideTimer)
   window.removeEventListener('keydown', keydown, true)
+  window.removeEventListener('keyup', keyup, true)
   window.removeEventListener('blur', blurWindow)
   window.removeEventListener('pointerup', endSeek)
   window.removeEventListener('pointercancel', endSeek)
@@ -334,120 +479,181 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <main aria-label="漫画阅读器" class="relative h-screen overflow-hidden bg-[#101114] text-sm text-slate-100 select-none">
-    <header class="absolute inset-x-2 z-10 mx-auto grid max-w-4xl grid-cols-[minmax(0,1fr)_auto_auto]
-                   items-center gap-x-1 rounded-2xl border border-white/15 bg-[#171a20]/80 px-3 pt-2 pb-1.5 shadow-lg
-                   backdrop-blur-md motion-safe:transition-opacity motion-safe:duration-200 sm:inset-x-4 sm:gap-x-2"
-            :class="[positions.progress === 'top' ? 'top-2 sm:top-4' : 'bottom-2 sm:bottom-4',
-                     { 'pointer-events-none opacity-0': !toolbarVisible }]"
-            @mouseenter="hovering = true" @mouseleave="hovering = false; scheduleHide()"
-            @mousedown.prevent="focused?.blur()" @focusin="focused = $event.target as HTMLElement; toolbarVisible = true"
-            @focusout="focused = undefined; scheduleHide()">
-      <div class="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:gap-2">
-        <h1 class="truncate font-medium" :title="title">{{ title }}</h1>
-        <span class="truncate text-xs text-teal-200 sm:max-w-1/3 sm:shrink-0" :title="source">{{ source }}</span>
+  <main aria-label="漫画阅读器" class="reader" :class="{ night: prefs.background === 'night', strip }">
+    <div ref="viewport" tabindex="-1" class="canvas" :inert="panel ? true : undefined"
+         :class="{ pannable: canPanX || canPanY, panning }"
+         @pointerdown="beginSwipe" @pointermove="drag" @pointerup="endSwipe"
+         @pointercancel="stopDrag" @lostpointercapture="stopDrag"
+         @wheel="wheel" @click="clickPage" @dblclick="!dragged && toggleFullscreen()">
+      <div v-for="item in pages" :key="item.src" class="paper" v-show="item.visible" :style="rects.get(item.index)">
+        <ReaderImage v-if="item.status !== 'failed'" :url="item.src" :active="item.visible" :page="item.number"
+                     :decode="item.index <= lastVisible + 1" :visible="item.visible && item.status === 'ready'"
+                     @ready="(stillFrame, ratio) => decoded(item, stillFrame, ratio)"
+                     @loading="item.status = 'loading'" @failed="failed(item, $event)" />
+        <div v-if="item.visible && (item.status === 'failed' || item.retrying)" class="issue">
+          <svg viewBox="0 0 100 80" aria-hidden="true">
+            <path d="M71 13h7a5 5 0 0 1 5 5v48a5 5 0 0 1-5 5H32a5 5 0 0 1-5-5v-2" stroke-opacity=".5"/>
+            <path d="M40 62H21a5 5 0 0 1-5-5V13a5 5 0 0 1 5-5h47a5 5 0 0 1 5 5v16M73 44v13a5 5 0 0 1-5 5H54" fill="#21363e"/>
+            <circle cx="32" cy="24" r="6" fill="#9dbfbe" stroke="none"/>
+            <path d="m16 51 15-14 7 6 15-19 7 8M57 47l4-4 12 10M26 51l7-6"/>
+            <path d="m78 28-15 7 3 5-16 3 4 7-13 6 4 5-6 6M82 18l5-6m-1 14 8-2M68 6l1-4" stroke="#85edd3" stroke-width="2.4"/>
+          </svg>
+          <div role="status">
+            <strong>{{ item.retrying ? '正在加载第 ' + item.number + ' 页' : '第 ' + item.number + ' 页加载失败' }}</strong>
+            <p>{{ item.retrying ? '可以继续翻页' : item.reason }}</p>
+          </div>
+          <button class="retry" :aria-disabled="item.retrying || switching" @dblclick.stop
+                  @click.stop="!switching && (!dragged || !$event.detail) && retry(item)">
+            <ReaderIcon name="retry" />{{ item.retrying ? '重试中' : '重试' }}
+          </button>
+        </div>
+        <p v-else-if="item.visible && item.status === 'loading'" role="status" class="muted">加载中…</p>
       </div>
-      <button aria-label="阅读设置" title="阅读设置" aria-controls="reader-settings" :aria-expanded="settingsOpen"
-              class="aria-expanded:bg-teal-300/15 aria-expanded:text-teal-200" @click="setSettings(!settingsOpen)">
-        <UiIcon name="settings" class="size-5" />
-        <span class="hidden text-xs sm:inline">阅读设置</span>
-      </button>
-      <button :title="fullscreenLabel + ' (Enter)'" :aria-label="fullscreenLabel"
-              @click="toggleFullscreen">
-        <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none"
-             stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <path v-if="fullscreen" d="M9 3v6H3m12-6v6h6M3 15h6v6m6 0v-6h6" />
-          <path v-else d="M9 4H4v5m11-5h5v5M4 15v5h5m6 0h5v-5" />
-        </svg>
-      </button>
-      <div class="col-span-full flex items-center gap-3">
+    </div>
+    <header :inert="panel ? true : undefined" :class="{ 'pointer-events-none opacity-0': !toolbarVisible, concealed: panel, top: prefs.progress === 'top' }"
+            @mousedown.prevent="releaseToolbarFocus" @focusin="focused = $event.target as HTMLElement; toolbarVisible = true"
+            @focusout="focused = undefined; scheduleHide()">
+      <div class="bar glass" @mouseenter="hovering = true" @mouseleave="hovering = false; scheduleHide()">
+        <span class="source" :title="source">{{ source }}</span>
+        <h1 :title="title">{{ title }}</h1>
+        <div role="group" aria-label="图片缩放" class="zoom">
+          <button class="icon" aria-label="缩小图片" :title="'缩小图片 (' + prefs.keys.zoomOut + ')'"
+                  :disabled="!ready || zoom <= 50" @click="zoomAction(-1)"><ReaderIcon name="minus" /></button>
+          <button class="ratio" :aria-label="'重置缩放，当前 ' + zoom + '%'" :title="'重置缩放 (' + prefs.keys.zoomReset + ')'"
+                  :disabled="!ready" @click="zoomAction(0)">{{ zoom }}%</button>
+          <button class="icon" aria-label="放大图片" :title="'放大图片 (' + prefs.keys.zoomIn + ')'"
+                  :disabled="!ready || zoom >= 400" @click="zoomAction(1)"><ReaderIcon name="plus" /></button>
+        </div>
+        <button class="icon" aria-label="快捷键帮助" title="快捷键帮助 (H)" aria-keyshortcuts="H" aria-haspopup="dialog"
+                @click="openPanel('help')"><ReaderIcon name="help" /></button>
+        <button class="icon" aria-label="阅读设置" :title="'阅读设置 (' + prefs.keys.settings + ')'" aria-haspopup="dialog"
+                :aria-expanded="panel === 'settings'" @click="openPanel(panel === 'settings' ? undefined : 'settings')">
+          <ReaderIcon name="gear" />
+        </button>
+        <button class="icon" :title="fullscreenLabel + ' (' + prefs.keys.fullscreen + ')'" :aria-label="fullscreenLabel"
+                @click="toggleFullscreen"><ReaderIcon :name="fullscreen ? 'exit' : 'full'" /></button>
+      </div>
+      <div class="dock glass" @mouseenter="hovering = true" @mouseleave="hovering = false; scheduleHide()">
+        <div role="group" aria-label="切换章节" class="chapters">
+          <button class="icon" aria-label="上一章" :title="previous ? '上一章 · ' + previous : '已是首章'"
+                  :disabled="!previous || switching" @click="chapter('previous')"><ReaderIcon name="prev" /></button>
+          <button class="icon" aria-label="下一章" :title="next ? '下一章 · ' + next : '已是末章'"
+                  :disabled="!next || switching" @click="chapter('next')"><ReaderIcon name="next" /></button>
+        </div>
         <input :key="bookId" type="range" aria-label="阅读进度" :aria-valuetext="'第 ' + shownPage + ' 页，共 ' + total + ' 页'"
                min="1" :max="total" :value="shownPage" :disabled="switching || total <= 1"
-               class="h-5 min-w-0 flex-1 cursor-pointer appearance-none disabled:cursor-default disabled:opacity-45"
                :style="{ '--progress': progress + '%' }" @mousedown.stop @pointerdown="beginSeek"
                @input="preview = ($event.target as HTMLInputElement).valueAsNumber"
                @change="!seeking && turn(($event.target as HTMLInputElement).valueAsNumber)">
-        <span v-if="together" class="min-w-12 text-right text-xs tabular-nums text-slate-300" aria-live="polite" aria-atomic="true">
-          <b class="font-medium text-white">{{ shownPage }}</b> / {{ total }}
-        </span>
+        <span v-if="together" aria-live="polite" aria-atomic="true">{{ counter }}</span>
       </div>
-      <section v-if="settingsOpen" id="reader-settings" aria-label="阅读设置选项"
-               class="absolute right-0 w-72 max-w-full rounded-xl border border-white/15 bg-[#171a20]/95 px-4 py-2 shadow-xl"
-               :class="positions.progress === 'top' ? 'top-full mt-2' : 'bottom-full mb-2'">
-        <button aria-label="页码常显" :aria-pressed="pinned" class="my-1 w-full justify-between" @click="togglePin">
-          页码常显
-          <span aria-hidden="true" class="inline-flex h-5 w-9 items-center rounded-full p-0.5"
-                :class="pinned ? 'bg-teal-300' : 'bg-white/25'">
-            <span class="size-4 rounded-full shadow-sm motion-safe:transition-transform"
-                  :class="pinned ? 'translate-x-4 bg-teal-950' : 'bg-white'" />
-          </span>
-        </button>
-        <div v-for="(label, item) in positionLabels" :key="item"
-             class="flex items-center justify-between gap-2 border-t border-white/10 py-2">
-          <span>{{ label }}</span>
-          <div role="group" :aria-label="label" class="flex rounded-lg bg-black/25 p-0.5">
-            <button :aria-pressed="positions[item] === 'top'" @click="setPosition(item, 'top')">上方</button>
-            <button :aria-pressed="positions[item] === 'bottom'" @click="setPosition(item, 'bottom')">下方</button>
-          </div>
-        </div>
-      </section>
     </header>
-    <div :key="bookId" class="relative flex h-full touch-pan-y touch-pinch-zoom items-center justify-center"
-         @pointerdown="beginSwipe" @pointerup="endSwipe" @pointercancel="pointer = undefined" @lostpointercapture="pointer = undefined"
-         @wheel="wheel" @click="clickPage" @dblclick="!dragged && toggleFullscreen()">
-      <div v-if="current.status === 'failed'" class="mx-14 text-center" @pointerdown.stop @click.stop @dblclick.stop>
-        <p role="alert">第 {{ page }} 页加载失败</p>
-        <div class="mt-3 flex flex-wrap justify-center gap-2">
-          <button class="primary" :disabled="switching" @click="turn(page, true)">重试</button>
-          <button v-if="page < total || next" :disabled="switching" class="bg-white/10 hover:bg-white/20" @click="step(1)">跳过此页</button>
-        </div>
-      </div>
-      <p v-else-if="current.status === 'loading'" role="status" class="pointer-events-none text-slate-400">加载中…</p>
-      <template v-for="item in pages" :key="item.number">
-        <ReaderImage v-if="item.status !== 'failed'" :url="item.src" :active="item === current" :page="item.number"
-                     :visible="item === current && item.status === 'ready'"
-                     @ready="item.status = 'ready'; item.still = $event"
-                     @loading="item.status = 'loading'" @failed="item.status = 'failed'" />
-      </template>
-    </div>
-    <span v-if="toolbarVisible ? !together : pinned" :aria-hidden="together" :aria-live="together ? undefined : 'polite'"
-          :class="positions.page === 'top' ? 'top-3' : 'bottom-3'"
-          class="pointer-events-none absolute right-3 rounded-full bg-black/60 px-2.5 py-1 text-xs tabular-nums text-white/90">
-      {{ shownPage }} / {{ total }}
+    <span v-if="!panel && (toolbarVisible ? !together : prefs.pin)" class="badge glass" :aria-hidden="together"
+          :aria-live="together ? undefined : 'polite'" :class="{ high: prefs.page === 'top', below: toolbarVisible }">
+      {{ counter }}
     </span>
-    <div v-if="switching || (attempted && switchError)"
-         :class="positions.progress === 'top' ? 'bottom-12' : 'top-12'"
-         class="absolute inset-x-4 mx-auto flex w-fit max-w-[90%] items-center gap-2 rounded-xl bg-slate-950/90 px-4 py-2 shadow-lg">
+    <div v-if="!panel && (switching || (attempted && switchError) || edgeError || still)" class="notice glass"
+         :class="{ 'top-notice': toolbarVisible && prefs.progress === 'bottom' && (switching || switchError || edgeError) }">
       <p v-if="switching" role="status">正在切换漫画…</p>
-      <template v-else>
+      <template v-else-if="attempted && switchError">
         <p role="alert">{{ switchError }}</p>
-        <button class="shrink-0 bg-white/10 hover:bg-white/20" @click="attempted && step(attempted)">重试</button>
+        <button class="retry" @click="chapter(attempted, attemptedFrom)">重试</button>
       </template>
+      <template v-else-if="edgeError">
+        <p role="alert">{{ edgeError }}</p>
+        <button class="retry" @click="retryEdge">重试</button>
+      </template>
+      <p v-else role="status">动图无法安全播放，仅显示静态首帧</p>
     </div>
-    <p v-else-if="current.still" role="status" :class="positions.progress === 'top' ? 'bottom-12' : 'top-12'"
-       class="pointer-events-none absolute inset-x-4 mx-auto w-fit rounded-xl bg-slate-950/90 px-4 py-2 text-center text-xs">
-      动图无法安全播放，仅显示静态首帧
-    </p>
+    <ReaderPanel v-if="panel" ref="sheet" :prefs="prefs" :mode="mode" @select-mode="selectMode" :strip="strip"
+                 :help="panel === 'help'" @close="openPanel()" />
   </main>
 </template>
 
 <style scoped>
-header button { min-width: 2rem; height: 2rem; padding: 0 .5rem; flex-shrink: 0; }
-header button:enabled:hover { background: rgb(255 255 255 / 10%); }
-section > button { padding: 0; justify-content: space-between; }
-[role="group"] button { height: 1.75rem; font-size: .75rem; color: var(--color-slate-300); }
-[role="group"] button[aria-pressed="true"] { color: var(--color-teal-100); background: rgb(94 234 212 / 18%); }
-header input {
-  background: linear-gradient(to right, rgb(94 234 212 / 84%) var(--progress), rgb(255 255 255 / 24%) var(--progress))
-    center / 100% 4px no-repeat;
+.reader {
+  --mint: #85edd3; --sub: #cbdcdf; --soft: rgb(133 185 195 / .15); --side: 24px;
+  position: relative; height: 100vh; overflow: hidden; user-select: none; -webkit-user-select: none;
+  color: #f0f7f6; background: black; font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums;
 }
-header input::-webkit-slider-thumb {
-  appearance: none;
-  width: .8rem;
-  height: .8rem;
-  border-radius: 50%;
-  background: rgb(153 246 228 / 92%);
-  box-shadow: 0 0 0 2px rgb(15 23 42 / 35%);
+.reader.night { background: #18282d; }
+.reader :deep(button) { min-height: 40px; border-radius: 11px; padding: 0 10px; white-space: nowrap; }
+.reader :deep(button.icon) { width: 40px; flex-shrink: 0; padding: 0; }
+.reader :deep(button:enabled:hover) { box-shadow: inset 0 0 0 44px #ffffff16; }
+.reader :deep(button:focus-visible), input:focus-visible { outline-color: var(--mint); }
+.canvas, .paper { position: absolute; inset: 0; outline: none; }
+.canvas { touch-action: pan-y pinch-zoom; }
+.canvas.pannable { cursor: grab; touch-action: none; }
+.canvas.panning { cursor: grabbing; }
+.paper { pointer-events: none; display: grid; place-items: center; grid-template: 100% / 100%; }
+.muted { color: var(--sub); }
+.issue {
+  height: 100%; width: 100%; max-width: 63vh;
+  background: linear-gradient(165deg,#19272d,#111d23 68%,#142329);
+  display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
 }
-button:focus-visible, input:focus-visible { outline-color: var(--color-teal-300); }
+.strip .issue { max-width: none; }
+.issue > svg {
+  width: 92px; height: 74px; margin-bottom: 19px; stroke: #96b7b8; fill: none;
+  stroke-linecap: round; stroke-linejoin: round; stroke-width: 1.8;
+}
+.issue strong { font-size: 18px; font-weight: 600; }
+.issue p { margin-top: 5px; color: #bbced1; }
+.reader .retry { pointer-events: auto; background: var(--mint); color: #0d302c; font-weight: 600; min-width: 76px; }
+.reader .issue .retry { min-width: 118px; min-height: 42px; margin-top: 21px; }
+.reader .retry[aria-disabled="true"] { background: #294648; color: var(--mint); cursor: wait; }
+header { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+header.concealed { visibility: hidden; }
+.glass {
+  position: absolute; background: rgb(13 26 32 / .72); border-radius: 15px;
+  backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+  box-shadow: 0 3px 14px #0002, inset 0 0 0 1px #ffffff17;
+}
+.bar, .dock { display: flex; align-items: center; inset-inline: var(--side); max-width: 610px; margin: auto; padding: 3px 6px; }
+header:not(.opacity-0) .glass { pointer-events: auto; }
+.bar { gap: 6px; top: 12px; }
+.dock { gap: 15px; bottom: 16px; padding-right: 16px; }
+header.top .bar { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
+header.top .dock { top: 58px; bottom: auto; border-top-left-radius: 0; border-top-right-radius: 0; }
+h1, .source { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+h1 { flex: 1; font-size: 15px; font-weight: 600; }
+.source { padding: 3px 9px; border-radius: 8px; color: var(--mint); background: var(--soft); font-size: 12px; margin-inline: 7px 4px; }
+.zoom, .chapters { display: flex; align-items: center; }
+.zoom { border-radius: 12px; background: rgb(3 14 18 / .31); margin-inline: 2px 6px; }
+.reader .ratio { font-size: 13px; font-weight: 600; color: var(--mint); width: 54px; padding: 0; }
+.chapters { gap: 2px; padding-right: 9px; position: relative; }
+.chapters:after { content: ""; width: 1px; height: 22px; background: #ffffff30; position: absolute; right: 0; }
+.chapters button:enabled:hover { color: var(--mint); background: var(--soft); }
+.dock span { color: var(--mint); white-space: nowrap; min-width: 60px; text-align: right; }
+input {
+  flex: 1; min-width: 0; height: 48px; appearance: none; touch-action: none; cursor: ew-resize;
+  background: linear-gradient(to right, var(--mint) var(--progress), #61767a var(--progress)) center / 100% 5px no-repeat;
+}
+input:disabled { opacity: .45; cursor: default; }
+input::-webkit-slider-thumb { appearance: none; width: 18px; height: 18px; border-radius: 50%; background: var(--mint); box-shadow: 0 0 0 4px #76dfcd22; }
+input::-moz-range-thumb { width: 18px; height: 18px; border: 0; border-radius: 50%; background: var(--mint); }
+.badge { right: var(--side); bottom: 16px; background: rgb(7 16 20 / .64); padding: 4px 11px; font-size: 13px; pointer-events: none; }
+.badge.high { top: 16px; bottom: auto; }
+.badge.high.below { top: 68px; }
+.notice {
+  left: 50%; transform: translateX(-50%); bottom: 80px; display: flex; align-items: center; gap: 12px;
+  width: max-content; max-width: 90%; padding: 6px 14px; pointer-events: none;
+}
+.notice.top-notice { top: 68px; bottom: auto; }
+@media (max-width: 570px) {
+  .reader { --side: 13px; }
+  .bar { gap: 2px; }
+  .dock { gap: 6px; padding-right: 10px; }
+}
+@media (max-width: 460px) {
+  .bar { flex-wrap: wrap; row-gap: 1px; }
+  .zoom { flex: 1 0 100%; order: 5; margin: 0; justify-content: center; }
+  header.top .dock { top: 99px; }
+  .badge.high.below, .notice.top-notice { top: 110px; }
+}
+@media (max-height: 460px) {
+  .issue > svg { display: none; }
+  .reader .issue .retry { margin-top: 10px; }
+  .reader:has(header.top:not(.opacity-0)) .issue { padding-top: 96px; }
+}
 </style>

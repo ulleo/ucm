@@ -172,7 +172,7 @@ private fun Viewer(model: ViewerModel, tv: Boolean) {
     val shelf = model.remote
     if (permitted && shelf != null) key(shelf) {
         ShelfScreen(shelf, tv, model::settings, model.update?.notice, model.cacheSize.bytes(tv), model.prefetchAhead,
-            model::toggleNightMode)
+            model::toggleNightMode, model::selectPrefetch)
     }
     if (!permitted || model.panel != Panel.Books) {
         val content: @Composable () -> Unit = {

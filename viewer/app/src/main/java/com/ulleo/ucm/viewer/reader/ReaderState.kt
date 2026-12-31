@@ -1,6 +1,7 @@
 package com.ulleo.ucm.viewer.reader
 
 import android.content.SharedPreferences
+import android.os.SystemClock
 import android.view.ViewConfiguration
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
@@ -39,7 +40,7 @@ internal class ReaderState(
     private val tv: Boolean,
     clock: () -> Long = System::nanoTime,
     pageCache: PageCache? = null,
-    private val prefetchAhead: Int = 3,
+    prefetchAhead: Int = 3,
     private val onProgress: (ReadingProgress) -> Unit,
 ) {
     private val reader = Reader(remote, start, tv, pageCache, clock)
@@ -49,6 +50,7 @@ internal class ReaderState(
     private var work: Job? = null
     private var restoring: Slice? = null
     private var ahead: Job? = null
+    private var preloadDistance = prefetchAhead
     private var message: Job? = null
     private var retryAction: (suspend () -> Unit)? = null
     private var lastDrawn: Scene? = null
@@ -57,19 +59,39 @@ internal class ReaderState(
     private class Replacement(val issue: ViewerFailure, val resume: ReadingStart)
     private var replacement: Replacement? = null
     private var forward = 1
-    private var wide = false
+    private val widthKey = if (tv) "tv/width" else "width"
+    var wide by mutableStateOf(prefs.getBoolean(widthKey, false))
+        private set
+    private class ChapterFailure(val message: String, val scroll: Float, val retry: suspend () -> Unit)
+    private var chapterFailure by mutableStateOf<ChapterFailure?>(null)
+    val chapterIssue get() = chapterFailure?.message
 
     var foreground by mutableStateOf(false)
     var layoutScene by mutableStateOf<Scene?>(null)
         private set
     var scene by mutableStateOf<Scene?>(null)
         private set
-    var tools by mutableStateOf(false)
+    private var showTools by mutableStateOf(false)
+    var tools: Boolean
+        get() = showTools
+        set(value) {
+            if (value) chapterFailure = null
+            showTools = value
+        }
     var loading by mutableStateOf(false)
     val problem get() = failure?.takeUnless { it.retrying }?.issue
+    val retryIssue get() = failure?.issue
+    val retrying get() = failure?.retrying == true
     val onErrorPage get() = failure != null
     var notice by mutableStateOf("")
     var volume by mutableStateOf(prefs.getBoolean("volume", false))
+    var smoothVolume by mutableStateOf(!tv && prefs.getBoolean("smoothVolume", false))
+        private set
+    var dynamicRefresh by mutableStateOf(!tv && prefs.getBoolean("dynamicRefresh", true))
+        private set
+    private var refreshTimeout by mutableStateOf<Job?>(null)
+    private var refreshUntil = 0L
+    val highRefreshRequested get() = refreshTimeout != null
     var zoom by mutableFloatStateOf(1f)
     var pan by mutableStateOf(Offset.Zero)
     var drag by mutableFloatStateOf(0f)
@@ -93,7 +115,15 @@ internal class ReaderState(
     // neither expose the adjacent part nor move the saved reading position.
     val stripPreview: Float get() {
         val current = scene ?: return 0f
-        if (!current.strip || problem != null) return 0f
+        // Releasing a hold can discard the pending frame. Keep the last
+        // drawn position while it loads so the strip never snaps back.
+        if (problem != null || keyFrameLoad != null) return 0f
+        if (current.view.layout == Layout.Width) {
+            val min = current.tiles.first().slice.top.coerceAtMost(0)
+            val max = (current.tiles.last().slice.bottom - current.view.height).coerceAtLeast(0)
+            return pendingScroll.coerceIn(min.toFloat(), max.toFloat())
+        }
+        if (!current.strip) return 0f
         return current.limitScroll(pendingScroll)
     }
 
@@ -105,7 +135,7 @@ internal class ReaderState(
         val atEnd = last.part + 1 == last.pos.size.parts && last.pos.page == last.pos.book.data.total &&
             last.pos.book.member == members.lastOrNull { it.readable }
         val lower = if (atStart) first.top.coerceAtMost(0) else first.top - height
-        val upper = if (atEnd || boundary != null || blocked != null)
+        val upper = if (atEnd || blocked != null)
             (last.bottom - height).coerceAtLeast(0) else last.bottom
         return distance.coerceIn(lower.toFloat(), upper.toFloat())
     }
@@ -163,21 +193,22 @@ internal class ReaderState(
     }
     val index get() = members.indexOfFirst { it.bookId == page?.book?.member?.bookId }
 
-    private fun key(member: Member) = with(remote.library) {
-        val book = "${remote.computerId}/$workspaceId/$targetId/${member.registration}"
-        if (tv) "tv/$book" else book
+    // Reader.start may skip an unavailable book. Only the first book we
+    // actually open supplies the initial preference and the result for Auto.
+    private var autoStrip: Boolean? = null
+    var mode by mutableStateOf(ReadingMode.Auto)
+        private set
+    val strip get() = mode == ReadingMode.Strip || mode == ReadingMode.Auto && autoStrip == true
+
+    private fun modeKey(member: Member): String {
+        val book = with(remote.library) { "${remote.computerId}/$workspaceId/$targetId/${member.registration}" }
+        return if (tv) "tv/$book" else book
     }
 
-    fun mode(member: Member) = ReadingMode.entries.firstOrNull {
-        it.name == prefs.getString(key(member), null)
-    } ?: ReadingMode.Auto
-
-    fun viewport(pos: Position): Viewport {
-        val mode = mode(pos.book.member)
-        val strip = mode == ReadingMode.Strip || mode == ReadingMode.Auto && pos.book.data.strip
+    private fun viewport(): Viewport {
         val layout = when {
             strip -> Layout.Strip
-            tv && wide -> Layout.Width
+            wide -> Layout.Width
             else -> Layout.Whole
         }
         return Viewport(bounds.width, bounds.height, layout)
@@ -199,7 +230,8 @@ internal class ReaderState(
         } else if (current.needsResize()) submit()
     }
 
-    private fun Scene.needsResize() = view.width != targetSize.width || view.height != targetSize.height
+    private fun Scene.needsResize() = view.width != targetSize.width || view.height != targetSize.height ||
+        view.layout != viewport().layout
 
     // Hiding the system bars changes the viewport on every animation frame.
     // Finish any drag in its original coordinates, then fit the latest size
@@ -208,14 +240,25 @@ internal class ReaderState(
         while (dragging == 0) {
             val current = scene ?: return
             if (!current.needsResize()) return
+            // A larger strip can open books at either edge of the old
+            // prefetch window. Let the foreground own those sessions first.
+            if (current.strip) ahead?.cancel()
             bounds = targetSize
-            display(window.load(current.pos, resume = current.location(), previous = current))
+            // Backgrounding can cancel a mode change before its new tiles arrive.
+            val previous = current.takeIf { it.view.layout == viewport().layout }
+            display(window.load(current.pos, resume = current.location(), previous = previous))
         }
     }
 
-    private fun startReading() = submit {
-        val pos = reader.start()
-        display(window.load(pos, resume = start))
+    private fun startReading() = submit { displayStart(reader.start(), start) }
+
+    private suspend fun displayStart(pos: Position, resume: ReadingStart) {
+        if (autoStrip == null) {
+            autoStrip = pos.book.data.strip
+            val saved = prefs.getString(modeKey(pos.book.member), null)
+            mode = ReadingMode.entries.firstOrNull { it.name == saved } ?: ReadingMode.Auto
+        }
+        display(window.load(pos, resume = resume))
     }
 
     private fun Scene.location() = ReadingStart(
@@ -232,6 +275,7 @@ internal class ReaderState(
         start: CoroutineStart = CoroutineStart.DEFAULT, cancelPrefetch: Boolean = true,
         playback: Slice? = null, action: (suspend () -> Unit)? = null,
     ) {
+        chapterFailure = null
         if (turning) {
             clearTurns()
             resetDrag()
@@ -266,6 +310,10 @@ internal class ReaderState(
                 reject(issue, window.requested)
             } finally {
                 timer.cancel()
+                // A cancelled strip can have crossed several short chapters
+                // without committing a frame. Release its claims even when
+                // the reversal lands exactly on the original position.
+                if (reader.holdsSessions(request)) retainWindow()
                 if (isActive) {
                     restoring = null
                     loading = false
@@ -275,7 +323,7 @@ internal class ReaderState(
                     if (problem == null && turning) {
                         work = null
                         continueTurns()
-                    } else if (problem == null && scene?.strip == true && abs(pendingScroll) >= 1f) {
+                    } else if (problem == null && scene?.view?.layout != Layout.Whole && abs(pendingScroll) >= 1f) {
                         work = null
                         scroll(0f)
                     }
@@ -300,7 +348,6 @@ internal class ReaderState(
         placeholderOffset = 0f
         stripTravel = null
         val before = scene
-        if (tv && next.strip) wide = false
         if (before != null && before.pos.book != next.pos.book) {
             hint(next.pos.book.member.caption())
         }
@@ -328,6 +375,12 @@ internal class ReaderState(
         val current = scene ?: return false
         val shift = current.offset - layout.offset + stripPreview
         return slice.bottom > shift && slice.top - shift < current.view.height
+    }
+
+    val firstFramePage: Position? get() {
+        val layout = layoutScene ?: return null
+        if (onErrorPage || placeholder != null) return null
+        return layout.tiles.firstOrNull { it.picture.firstFrameOnly && tileVisible(layout, it.slice) }?.slice?.pos
     }
 
     // Called after the window's content has actually been drawn. A preview,
@@ -367,13 +420,23 @@ internal class ReaderState(
         prepare(drawn)
     }
 
+    fun setPrefetchAhead(count: Int) {
+        if (preloadDistance == count) return
+        preloadDistance = count
+        ahead?.cancel()
+        val current = scene ?: return
+        if (foreground && current === lastDrawn && !onErrorPage && placeholder == null && !turning && dragging == 0) {
+            prepare(current)
+        }
+    }
+
     private fun prepare(drawn: Scene) {
         ahead?.cancel()
-        if (prefetchAhead == 0) return
+        if (preloadDistance == 0) return
         ahead = scope.launch {
             if (drawn.strip) delay(110)
             try {
-                window.prepare(drawn, prefetchAhead)
+                window.prepare(drawn, preloadDistance)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (e: ViewerFailure) {
@@ -397,11 +460,16 @@ internal class ReaderState(
 
     private var keyRepeat: Job? = null
     private var heldKey: Pair<Int, Boolean>? = null
+    private var pendingStripTap = false
+    private var keyFrameLoad: Job? = null
 
     fun releaseKey() {
         heldKey = null
+        pendingStripTap = false
         keyRepeat?.cancel()
         keyRepeat = null
+        cancelFrameLoad(keyFrameLoad)
+        keyFrameLoad = null
     }
 
     private fun scrollByKey(direction: Int) {
@@ -413,10 +481,50 @@ internal class ReaderState(
     private fun keyPosition() = placeholder?.let { it to placeholderOffset }
         ?: scene?.let { it.pos to (it.offset + stripPreview) }
 
-    fun readingKey(direction: Int, down: Boolean, repeat: Int, vertical: Boolean = false) {
+    private fun canScrollByKey() = foreground && !onErrorPage && scene?.strip == true &&
+        (if (tv) !tools else volume && smoothVolume)
+
+    private suspend fun scrollWhileHeld(direction: Int) {
+        delay(180)
+        pendingStripTap = false
+        // Finish an earlier tap first. The entire hold is one gesture, so
+        // scrolling across a chapter does not recheck each book every frame.
+        work?.join()
+        gesture++
+        // A volume key doesn't get Android's temporary touch boost.
+        noteMotion()
+        var last = withFrameNanos { it }
+        var remainder = 0f
+        while (true) {
+            val now = withFrameNanos { it }
+            if (!canScrollByKey()) break
+            val elapsed = (now - last).coerceIn(0L, 64_000_000L)
+            last = now
+            if (work?.isActive == true) continue
+            val before = scene ?: break
+            remainder += before.view.height * .8f * elapsed / 1_000_000_000f
+            val pixels = remainder.toInt()
+            if (pixels == 0) continue
+            remainder -= pixels
+            noteMotion()
+            scroll(direction * pixels.toFloat(), held = true)
+            // Don't queue distance behind a slow check or skip an unread page.
+            keyFrameLoad = work?.takeIf { it.isActive }
+            keyFrameLoad?.join()
+            keyFrameLoad = null
+            val after = scene ?: break
+            if (blockedGesture == gesture || after.pos == before.pos && after.offset == before.offset) break
+        }
+    }
+
+    fun readingKey(direction: Int, down: Boolean, repeat: Int, vertical: Boolean = false, cancelled: Boolean = false) {
         val key = direction to vertical
         if (!down) {
-            if (heldKey == key) releaseKey()
+            if (heldKey == key) {
+                val tap = pendingStripTap && !cancelled && canScrollByKey()
+                releaseKey()
+                if (tap) scrollByKey(direction)
+            }
             return
         }
         // A single timer owns the hold, independent of Android key repeats.
@@ -425,6 +533,12 @@ internal class ReaderState(
         if (!foreground) return
         if (onErrorPage || scene == null) return step(direction, vertical)
         heldKey = key
+        if ((!tv || vertical) && canScrollByKey()) {
+            stopFling()
+            pendingStripTap = true
+            keyRepeat = scope.launch { scrollWhileHeld(direction) }
+            return
+        }
         fun advance() {
             if (tv) return step(direction, vertical)
             stopFling()
@@ -455,24 +569,75 @@ internal class ReaderState(
         prefs.edit { putBoolean("volume", volume) }
     }
 
+    fun toggleSmoothVolume() {
+        releaseKey()
+        smoothVolume = !smoothVolume
+        prefs.edit { putBoolean("smoothVolume", smoothVolume) }
+    }
+
+    fun selectRefresh(enabled: Boolean) {
+        if (tv || dynamicRefresh == enabled) return
+        dynamicRefresh = enabled
+        if (!enabled) clearRefresh()
+        prefs.edit { putBoolean("dynamicRefresh", enabled) }
+    }
+
+    // One timer per motion, not one per frame. Bridge the gap from a drag
+    // to its fling, but let a stationary finger or a slow page go idle.
+    private fun noteMotion() {
+        if (!dynamicRefresh || !foreground) return
+        refreshUntil = SystemClock.uptimeMillis() + 200
+        if (highRefreshRequested) return
+        refreshTimeout = scope.launch {
+            while (true) {
+                val remaining = refreshUntil - SystemClock.uptimeMillis()
+                if (remaining <= 0) break
+                delay(remaining)
+            }
+            refreshTimeout = null
+        }
+    }
+
+    private fun clearRefresh() {
+        refreshTimeout?.cancel()
+        refreshTimeout = null
+    }
+
     fun layout(mode: ReadingMode? = null) {
-        stopFling()
         val page = page ?: return
+        if (mode != null) {
+            // The selected mode may have been inherited from another chapter.
+            val key = modeKey(page.book.member)
+            prefs.edit {
+                if (mode == ReadingMode.Auto) remove(key) else putString(key, mode.name)
+            }
+            if (mode == this.mode) return
+        }
+        releaseKey()
+        stopFling()
         pendingScroll = 0f
-        tools = false
-        if (mode != null) prefs.edit { putString(key(page.book.member), mode.name) }
-        else wide = !wide
+        if (mode != null) {
+            val wasStrip = strip
+            this.mode = mode
+            if (wasStrip == strip) return
+        } else {
+            if (strip) return
+            wide = !wide
+            prefs.edit { putBoolean(widthKey, wide) }
+        }
         submit { display(window.load(window.resolve(page))) }
     }
 
     fun chapter(member: Member) {
+        releaseKey()
         stopFling()
         pendingScroll = 0f
         tools = false
-        submit { display(window.load(reader.chapter(member))) }
+        submit { display(window.load(window.chapter(member))) }
     }
 
     fun jump(page: Int) {
+        releaseKey()
         stopFling()
         val from = this.page ?: return
         tools = false
@@ -491,7 +656,7 @@ internal class ReaderState(
         val page = from.page + direction
         if (page !in 1..from.book.data.total) return step(direction)
         forward = direction
-        seek(from.copy(page = page))
+        seek(from.copy(page = page), fromBottom = direction < 0)
     }
 
     private fun seek(target: Position, offset: Float = 0f, travel: Float? = null, fromBottom: Boolean = false) {
@@ -514,7 +679,7 @@ internal class ReaderState(
 
     private suspend fun loadTarget(target: Position, previous: Scene? = null, fromBottom: Boolean = false) {
         val page = window.resolve(target)
-        val view = viewport(page)
+        val view = viewport()
         // The finger can keep moving while a part is in flight.
         fun top(): Int {
             val start = if (fromBottom || (stripTravel ?: 0f) < 0f) view.bottom(page) else 0
@@ -531,34 +696,38 @@ internal class ReaderState(
 
     private suspend fun next(from: Position, direction: Int): Scene? {
         val to = window.turn(from, direction) ?: return null
-        if (tv && viewport(from).layout == Layout.Strip && viewport(to).layout != Layout.Strip) wide = false
-        val view = viewport(to)
+        val view = viewport()
         return window.load(to, if (direction < 0) view.bottom(to) else 0)
     }
 
-    private fun edge(direction: Int) {
+    private fun edge(direction: Int, visible: Scene? = null) {
+        // The title tracks the top, but a short final chapter can already
+        // be completely visible below it.
+        val last = visible?.tiles?.last()?.slice?.pos?.book?.orderIndex ?: index
         hint(when {
             direction < 0 -> "已到开头"
-            index < members.lastIndex -> "后续章节暂不可读，等待更新"
+            last < members.lastIndex -> "后续章节暂不可读，等待更新"
+            onErrorPage -> "已到末页"
             else -> "已读完"
         })
     }
 
     // An outward stroke on the first or last placeholder must not cancel
     // its only load. Adjacent chapters still need the normal eligibility check.
-    private fun Position.atEdge(direction: Int): Boolean {
-        if (page + direction in 1..book.data.total) return false
-        val current = index
-        return members.indices.none { (it - current) * direction > 0 && members[it].readable }
-    }
+    private fun Position.atEdge(direction: Int) =
+        page + direction !in 1..book.data.total && !hasAdjacentChapter(direction)
 
-    val canSkip get() = problem?.code == "bad_page" && page?.atEdge(forward) == false
+    private fun Position.hasAdjacentChapter(direction: Int): Boolean {
+        val current = members.indexOfFirst { it.bookId == book.member.bookId }
+        return members.indices.any { (it - current) * direction > 0 && members[it].readable }
+    }
 
     private var chapterTurn: Job? = null
 
     fun step(direction: Int, vertical: Boolean = false) {
         stopFling()
         if (!foreground) return
+        chapterFailure = null
         if (onErrorPage || scene == null) {
             val from = page ?: return
             val target = from.page + direction
@@ -589,11 +758,9 @@ internal class ReaderState(
                 current.strip -> {
                     window.authorize(current)
                     val pixels = (bounds.height * .8f * direction).roundToInt()
-                    val moved = window.scroll(current, pixels, tv)
+                    val moved = window.scroll(current, pixels)
                     if (moved.progress == current.progress && moved.blocked == current.blocked) {
-                        if (direction > 0 && moved.boundary != null) {
-                            display(if (tv) window.load(moved.boundary) else moved)
-                        } else edge(direction)
+                        edge(direction, moved)
                     } else display(moved)
                 }
                 verticalTarget != null -> {
@@ -624,18 +791,36 @@ internal class ReaderState(
     }
 
     private fun reject(error: ViewerFailure, target: Position?) {
-        // A failed coast step needs its retry action just like a finger drag.
-        failure = Failure(error, target)
+        val origin = page
+        val action = retryAction
+        if (target == null && window.failedToOpenChapter && origin != null && action != null) {
+            val text = "切换章节失败，${error.message}"
+            if (onErrorPage || placeholder != null) {
+                // The previous transfer was cancelled. Keep its page number
+                // and a single retry button, now bound to the chapter request.
+                failure = Failure(ViewerFailure("retry", text), origin)
+            } else {
+                chapterFailure = ChapterFailure(text, pendingScroll, action)
+                pendingScroll = 0f
+                retryAction = null
+            }
+        } else {
+            // A failed coast step needs its retry action just like a finger drag.
+            failure = Failure(error, target)
+        }
         stopFling()
         releaseKey()
         clearTurns()
         resetDrag()
+        // Only a chapter notice with the old scene still visible keeps the
+        // prepared pages. Every error placeholder invalidates them.
+        if (chapterFailure != null) return
         placeholder = null
         stripTravel = null
         ahead?.cancel()
         reader.clearPrepared()
         tap?.cancel()
-        tools = false
+        if (page == null) tools = false
         if (error.code != "updated") return
         if (replacement == null) replacement = Replacement(error, reopenLocation() ?: start)
         pendingScroll = 0f
@@ -688,19 +873,16 @@ internal class ReaderState(
             val resume = replacement?.resume ?: reopenLocation()
             if (resume == null) startReading()
             else submit {
-                val reopened = reader.reopen(resume)
-                display(window.load(reopened, resume = resume))
+                displayStart(reader.reopen(resume), resume)
             }
         } else retryAction?.let { submit(action = it) } ?: if (current == null) startReading()
         else submit { display(window.load(current.pos, resume = current.location())) }
     }
 
-    fun skip() {
-        if (problem?.code != "bad_page") return
-        val from = page ?: return
-        if (scene == null && !canSkip) return edge(forward)
-        if (from.page + forward in 1..from.book.data.total) return step(forward)
-        turnPast(from, forward)
+    fun retryChapter() {
+        val attempt = chapterFailure ?: return
+        pendingScroll = attempt.scroll
+        submit(action = attempt.retry)
     }
 
     private fun turnPast(from: Position, direction: Int) {
@@ -718,8 +900,12 @@ internal class ReaderState(
 
     private fun Scene.clampPan(shift: Offset, scale: Float): Offset {
         val dx = ((tiles.first().slice.width * scale - bounds.width) / 2).coerceAtLeast(0f)
-        val dy = ((view.imageHeight(pos) * scale - bounds.height) / 2).coerceAtLeast(0f)
-        return Offset(shift.x.coerceIn(-dx, dx), shift.y.coerceIn(-dy, dy))
+        val half = bounds.height / 2f
+        // Fit-width pages can have off-screen sections that were never
+        // loaded. Pan within the actual drawn rows when zooming a crop.
+        val minY = (half - (tiles.last().slice.bottom - half) * scale).coerceAtMost(0f)
+        val maxY = ((half - tiles.first().slice.top) * scale - half).coerceAtLeast(0f)
+        return Offset(shift.x.coerceIn(-dx, dx), if (scale == 1f) 0f else shift.y.coerceIn(minY, maxY))
     }
 
     fun panZoomed(delta: Offset, horizontal: Boolean) {
@@ -727,7 +913,9 @@ internal class ReaderState(
         // Only the distance beyond the edge turns the page. Reversing the
         // same drag first pulls the preview back, then pans the image again.
         val shift = pan + delta + Offset(drag, 0f)
-        pan = current.clampPan(shift, zoom)
+        val next = current.clampPan(shift, zoom)
+        if (next != pan) noteMotion()
+        pan = next
         val excess = shift.x - pan.x
         if ((horizontal || dragging != 0) && excess != drag) swipe(excess - drag)
     }
@@ -742,7 +930,9 @@ internal class ReaderState(
         val next = (zoom * factor).coerceIn(1f, 5f)
         val relative = center - Offset(bounds.width / 2f, bounds.height / 2f)
         val shifted = (pan - relative) * (next / zoom) + relative + delta
-        pan = current.clampPan(shifted, next)
+        val nextPan = current.clampPan(shifted, next)
+        if (next != zoom || nextPan != pan) noteMotion()
+        pan = nextPan
         zoom = next
     }
 
@@ -758,6 +948,7 @@ internal class ReaderState(
     fun swipe(distance: Float) {
         if (!foreground || problem != null) return
         val current = scene ?: return
+        if (distance != 0f) noteMotion()
         val width = bounds.width.toFloat()
         if (turning) {
             followDrag = (followDrag + distance).coerceIn(-width, width)
@@ -858,7 +1049,10 @@ internal class ReaderState(
         drag = translation
         committedDrag = 0f
         val duration = (140 * abs(end - drag) / bounds.width).roundToInt().coerceIn(64, 130)
-        animate(drag, end, animationSpec = tween(duration)) { value, _ -> drag = value }
+        animate(drag, end, animationSpec = tween(duration)) { value, _ ->
+            noteMotion()
+            drag = value
+        }
     }
 
     private suspend fun finishSwipe(direction: Int, target: Scene?, commit: Boolean, recheck: Boolean = false) {
@@ -918,8 +1112,18 @@ internal class ReaderState(
     private fun scrollPlaceholders(frame: Scene, delta: Float): Boolean {
         val height = frame.view.height.toFloat()
         val waiting = placeholder
-        val origin: Position
-        val distance: Float
+        fun resumeScroll(): Boolean {
+            if (waiting != null) {
+                work?.cancel()
+                loading = false
+                placeholder = null
+                pendingScroll = checkNotNull(stripTravel)
+                stripTravel = null
+            }
+            return false
+        }
+        var origin: Position
+        var distance: Float
         var travel: Float? = null
         if (waiting != null && stripTravel == null) {
             origin = waiting
@@ -932,7 +1136,7 @@ internal class ReaderState(
             val end = if (last.part + 1 == last.pos.size.parts) last.bottom else
                 frame.tiles.distinctBy { it.slice.pos }.sumOf { frame.view.imageHeight(it.slice.pos) } - frame.offset
             when {
-                top >= end && frame.boundary == null && frame.blocked == null && last.pos.page < last.pos.book.data.total -> {
+                top >= end && frame.blocked == null && last.pos.page < last.pos.book.data.total -> {
                     origin = last.pos.copy(page = last.pos.page + 1)
                     distance = top - end
                 }
@@ -942,21 +1146,39 @@ internal class ReaderState(
                     origin = frame.pos.copy(page = frame.pos.page - 1)
                     distance = top + frame.offset + height
                 }
-                else -> {
-                    if (waiting != null) {
-                        work?.cancel()
-                        loading = false
-                        placeholder = null
-                        pendingScroll = checkNotNull(stripTravel)
-                        stripTravel = null
-                    }
-                    return false
-                }
+                else -> return resumeScroll()
             }
         }
         val reverse = (travel ?: 0f) < 0f
+        val direction = if (reverse) -1 else 1
+        // Count only the prepared prefix at its real height. A longer
+        // gesture can still skip a slow page beyond that prefix.
+        while (travel != null && reader.preparedEdge(origin, direction)) {
+            val extent = frame.view.imageHeight(origin)
+            val next = origin.page + direction
+            if (direction * distance < extent || next !in 1..origin.book.data.total) return resumeScroll()
+            distance -= direction * extent
+            origin = origin.copy(page = next)
+        }
         val steps = if (reverse) (distance / height).toInt() else kotlin.math.floor(distance / height).toInt()
         val page = (origin.page + steps).coerceIn(1, origin.book.data.total)
+        // Placeholders only address pages in one book. Once the top can
+        // cross a seam, let ReadingWindow walk the full signed displacement
+        // from the verified frame, including any earlier placeholder steps.
+        if (travel != null && origin.hasAdjacentChapter(direction)) {
+            if (page != origin.page + steps) return resumeScroll()
+            var cursor = origin
+            var remaining = if (reverse) height - distance else distance
+            while (true) {
+                // Keep the same one-screen estimate for unknown pages so a
+                // pending size check cannot block a later in-book target.
+                remaining -= if (cursor.book.sizes[cursor.page - 1] == null) height
+                    else frame.view.imageHeight(cursor).toFloat()
+                if (remaining < 0 || reverse && remaining == 0f) break
+                if (cursor.page + direction !in 1..cursor.book.data.total) return resumeScroll()
+                cursor = cursor.copy(page = cursor.page + direction)
+            }
+        }
         val offset = (distance - (page - origin.page) * height).coerceIn(
             if (reverse) 1f - height else 0f, if (reverse) 0f else height - 1f,
         )
@@ -982,14 +1204,36 @@ internal class ReaderState(
         pendingScroll = pendingScroll.coerceAtMost(0f)
     }
 
-    fun scroll(delta: Float) {
+    fun scrollByTouch(delta: Float) {
+        if (delta != 0f) noteMotion()
+        scroll(delta)
+    }
+
+    fun scroll(delta: Float, held: Boolean = false) {
         val frame = scene ?: return
-        if (!foreground || !frame.strip || problem != null || blockedGesture == gesture && delta > 0) return
-        if (scrollPlaceholders(frame, delta)) return
-        pendingScroll += delta
+        if (!foreground || onErrorPage || blockedGesture == gesture && delta > 0) return
+        if (frame.strip) {
+            if (scrollPlaceholders(frame, delta)) return
+            pendingScroll += delta
+        } else {
+            if (frame.view.layout != Layout.Width || placeholder != null || turning || dragging != 0) return
+            pendingScroll = (pendingScroll + delta).coerceIn(
+                -frame.offset.toFloat(), (frame.view.bottom(frame.pos) - frame.offset).toFloat())
+        }
+        chapterFailure = null
         // A poster scrolled fully out of sight no longer owns the foreground
         // request. Continue the gesture without waiting for that page.
         if (restoring?.let { !tileVisible(frame, it) } == true) work?.cancel()
+        // A slow, newly entered chapter may have left the screen before its
+        // first pixels arrived. A reversal must not wait behind that request.
+        val requested = window.requested
+        if (frame.strip && work === stripLoad && work?.isActive == true &&
+            (requested == null || frame.tiles.none { it.slice.pos.book == requested.book }) &&
+            (pendingScroll * forward <= 0f || frame.shifted(pendingScroll.toInt()) != null)) {
+            work?.cancel()
+            loading = false
+            retryAction = null
+        }
         if (abs(pendingScroll) < 1f || work?.isActive == true) return
         if (authorizedGesture == gesture && shiftVisible()) return
         // A new gesture still needs authorization, but it need not interrupt
@@ -1009,7 +1253,7 @@ internal class ReaderState(
                 forward = move.compareTo(0)
                 stripLoad = currentCoroutineContext().job
                 val moved = try {
-                    window.scroll(current, move, tv)
+                    window.scroll(current, move)
                 } catch (failure: ViewerFailure) {
                     currentCoroutineContext().ensureActive()
                     // A transient failure on a withdrawn request should not
@@ -1029,17 +1273,14 @@ internal class ReaderState(
                     retainWindow()
                     continue
                 }
-                if (!moved.strip) pendingScroll = 0f
-                else if (moved.blocked != null && move > 0) stopAtTail()
+                if (moved.blocked != null && move > 0) stopAtTail()
                 else pendingScroll -= move
-                if (tv && moved.progress == current.progress && moved.blocked == current.blocked) {
-                    if (move > 0 && moved.boundary != null) display(window.load(moved.boundary))
-                    else edge(forward)
+                if (tv && !held && moved.progress == current.progress && moved.blocked == current.blocked) {
+                    edge(forward, moved)
                     pendingScroll = 0f
                     break
                 }
                 display(moved)
-                if (!moved.strip) break
             }
         }
     }
@@ -1047,20 +1288,23 @@ internal class ReaderState(
     private var coast: Job? = null
     private var coastLoad: Job? = null
 
+    // Withdraw only a frame that still owns the request. A later tap,
+    // retry or jump has its own load and must survive the release.
+    private fun cancelFrameLoad(frame: Job?): Boolean {
+        if (frame?.isActive != true || work !== frame || problem != null || chapterIssue != null) return false
+        pendingScroll = 0f
+        frame.cancel()
+        loading = false
+        retryAction = null
+        return true
+    }
+
     private fun stopFling(): Boolean {
-        // A seam request can outlive the decay. Withdraw only a pending
-        // frame started by inertia, never a finger drag or volume step.
-        val pending = coastLoad?.isActive == true && work === coastLoad && problem == null
+        val pending = cancelFrameLoad(coastLoad)
         val braking = coast?.isActive == true || pending
         coast?.cancel()
         coast = null
         coastLoad = null
-        if (pending) {
-            pendingScroll = 0f
-            work?.cancel()
-            loading = false
-            retryAction = null
-        }
         return braking
     }
 
@@ -1075,20 +1319,24 @@ internal class ReaderState(
                     if (!frame.strip || problem != null) return 0f
                     val waiting = placeholder
                     val move = when {
+                        waiting != null && stripTravel != null && waiting.hasAdjacentChapter(pixels.compareTo(0f)) -> pixels
                         waiting != null -> {
                             val height = frame.view.height.toFloat()
                             val min = -(waiting.page - 1) * height - placeholderOffset
                             val max = (waiting.book.data.total - waiting.page) * height - placeholderOffset
                             pixels.coerceIn(min, max.coerceAtLeast(0f))
                         }
-                        pixels > 0 && frame.boundary == null && frame.blocked == null &&
-                            frame.tiles.last().slice.pos.let { it.page < it.book.data.total } -> pixels
-                        pixels < 0 && frame.pos.page > 1 -> pixels
+                        // Authorization may still be in flight when a fling
+                        // crosses a short chapter. Keep the signed distance;
+                        // ReadingWindow clamps it at the actual layout/end.
+                        pixels > 0 && frame.blocked == null &&
+                            !frame.tiles.last().slice.pos.atEdge(1) -> pixels
+                        pixels < 0 && !frame.pos.atEdge(-1) -> pixels
                         else -> frame.limitScroll(pendingScroll + pixels) - frame.limitScroll(pendingScroll)
                     }
                     if (move != 0f) {
                         val before = work
-                        scroll(move)
+                        scrollByTouch(move)
                         if (work !== before) coastLoad = work?.takeIf { it.isActive && placeholder == null }
                     }
                     return move
@@ -1107,6 +1355,8 @@ internal class ReaderState(
     }
 
     fun pause() {
+        chapterFailure = null
+        clearRefresh()
         stopFling()
         releaseKey()
         flush()

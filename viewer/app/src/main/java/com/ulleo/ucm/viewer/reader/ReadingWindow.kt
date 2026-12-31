@@ -1,6 +1,7 @@
 package com.ulleo.ucm.viewer.reader
 
 import com.ulleo.ucm.viewer.ViewerFailure
+import com.ulleo.ucm.viewer.shelf.Member
 import com.ulleo.ucm.viewer.shelf.ReadingStart
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -10,7 +11,6 @@ internal data class Scene(
     val view: Viewport,
     val offset: Int,
     val tiles: List<Tile>,
-    val boundary: Position? = null,
     val blocked: Position? = null,
 ) {
     val progress = view.progress(pos, offset, tiles.first().picture.imageId)
@@ -26,16 +26,15 @@ internal data class Scene(
         else -> progress
     }
     val strip get() = view.layout == Layout.Strip
+    val filledHeight get() = minOf(view.height, last.bottom)
 
     // Stay inside exactly the same authorized, visible parts. Let load handle
-    // a part entering/leaving, a broken page or the next-chapter affordance.
+    // a part entering/leaving or a broken page.
     fun shifted(delta: Int): Scene? {
-        if (!strip || blocked != null || boundary != null) return null
+        if (view.layout == Layout.Whole || blocked != null) return null
         val first = tiles.first().slice
         val bottom = view.height + delta
         if (delta !in first.top until first.bottom || bottom <= last.top || bottom > last.bottom) return null
-        if (delta > 0 && bottom == last.bottom && last.part == last.pos.size.parts - 1 &&
-            last.pos.page == last.pos.book.data.total) return null
         return copy(offset = offset + delta, tiles = tiles.map { (slice, picture) ->
             Tile(slice.copy(top = slice.top - delta, bottom = slice.bottom - delta), picture)
         })
@@ -46,15 +45,18 @@ internal data class Scene(
 // Reuse still-visible tiles when rebuilding the window during a scroll.
 internal class ReadingWindow(
     private val reader: Reader,
-    private val viewport: (Position) -> Viewport,
+    private val viewport: () -> Viewport,
 ) {
     var requested: Position? = null
+        private set
+    var failedToOpenChapter = false
         private set
 
     // A size check can fail before load gets a chance to set requested.
     // An unopened chapter has no reliable page number yet.
     fun beginRequest() {
         requested = null
+        failedToOpenChapter = false
     }
 
     suspend fun resolve(target: Position): Position {
@@ -65,21 +67,36 @@ internal class ReadingWindow(
     suspend fun turn(from: Position, direction: Int): Position? {
         val page = from.page + direction
         if (page in 1..from.book.data.total) return resolve(from.copy(page = page))
-        requested = null
-        return reader.turn(from, direction)
+        return openChapter(manual = false) { reader.turn(from, direction) }
+    }
+
+    suspend fun chapter(member: Member) = openChapter(manual = true) { reader.chapter(member) }
+
+    // Opening a chapter and fetching its first visible page have different
+    // retry destinations. Only the former can leave us in the old chapter.
+    private suspend fun <T> openChapter(manual: Boolean, open: suspend () -> T): T {
+        beginRequest()
+        return try {
+            open()
+        } catch (error: ViewerFailure) {
+            currentCoroutineContext().ensureActive()
+            failedToOpenChapter = error.code in setOf("offline", "busy", "retry") ||
+                manual && error.code == "unavailable"
+            throw error
+        }
     }
 
     suspend fun close() {
-        requested = null
+        beginRequest()
         reader.close()
     }
 
     suspend fun load(
         page: Position, offset: Int = 0, resume: ReadingStart? = null, previous: Scene? = null,
-        offerNext: Boolean = false,
+        joined: MutableMap<Position, Position>? = null,
     ): Scene {
         requested = page
-        val view = viewport(page)
+        val view = viewport()
         var scroll = offset
         val strip = view.layout == Layout.Strip
         if (resume != null && strip && resume.imageId.isNotEmpty()) {
@@ -89,7 +106,6 @@ internal class ReadingWindow(
         val tiles = mutableListOf<Tile>()
         var y = if (strip) -scroll else (view.height - view.imageHeight(page)).coerceAtLeast(0) / 2 - scroll
         var cursor = page
-        var boundary: Position? = null
         suspend fun tail(failure: ViewerFailure, firstTile: Int): Scene {
             if (!strip || firstTile == 0) throw failure
             // An initial short page must remain readable even if the next
@@ -104,7 +120,7 @@ internal class ReadingWindow(
             // Auto-fill can fail before the next chapter has even opened.
             // Leave the short last image in place until an explicit turn.
             val blocked = requested
-            if (blocked == null && offerNext) throw failure
+            if (blocked == null && joined != null) throw failure
             return alignTail(Scene(page, view, scroll, tiles.take(firstTile), blocked = blocked), gap)
         }
         while (y < view.height) {
@@ -124,51 +140,72 @@ internal class ReadingWindow(
                 tiles += Tile(slice, picture)
             }
             y += view.imageHeight(cursor)
-            // An exact phone scroll can reach the chapter end without leaving
-            // a gap. Offer the ordinary chapter there too, without requiring
-            // an extra chapter lookup on first display or a resize.
-            val atEnd = offerNext && cursor.page == cursor.book.data.total
-            if (!strip || y > view.height || y == view.height && !atEnd) break
+            if (!strip || y >= view.height) break
             val next = try {
-                turn(cursor, 1)
+                joined?.get(cursor) ?: turn(cursor, 1)?.also { joined?.put(cursor, it) }
             } catch (failure: ViewerFailure) {
                 return tail(failure, tiles.size)
             }
-            if (next == null || viewport(next).layout != Layout.Strip) {
-                boundary = next
-                // At the end of a strip keep the bottom aligned with the screen.
-                if (scroll > 0 && y < view.height) return load(page, (scroll - (view.height - y)).coerceAtLeast(0),
-                    previous = Scene(page, view, scroll, tiles)).copy(boundary = next)
+            if (next == null) {
+                // A manually opened short tail can already have empty space.
+                // Only correct space introduced by this movement.
+                val bottom = if (joined != null && previous != null) previous.filledHeight else view.height
+                if (scroll > 0 && y < bottom) return load(page, (scroll - (bottom - y)).coerceAtLeast(0),
+                    previous = Scene(page, view, scroll, tiles), joined = joined)
                 break
             }
             cursor = next
         }
         if (tiles.isEmpty()) throw ViewerFailure("bad_page", "无法显示这一页")
-        return Scene(page, view, scroll, tiles, boundary)
+        return Scene(page, view, scroll, tiles)
     }
 
-    suspend fun scroll(from: Scene, delta: Int, tv: Boolean): Scene {
+    suspend fun scroll(from: Scene, delta: Int): Scene {
         if (delta > 0 && from.blocked != null) return load(resolve(from.blocked))
-        if (tv && delta > 0 && from.progress.finished && from.boundary != null) {
-            return turn(from.pos, 1)?.let { load(it) } ?: from.copy(boundary = null)
-        }
         var page = from.pos
         var top = from.offset + delta
         val view = from.view
         if (!from.strip) return load(page, top, previous = from)
+        // Reuse only the links already visible (authorized by the current
+        // gesture) or confirmed while walking this frame. In particular,
+        // moving the top over a visible seam must not reopen the lower book.
+        val joined = mutableMapOf<Position, Position>()
+        for (i in 1 until from.tiles.size) {
+            val previous = from.tiles[i - 1].slice.pos
+            val next = from.tiles[i].slice.pos
+            if (previous != next) joined[previous] = next
+        }
+        val crossed = mutableListOf<Position>()
         while (top < 0 || top >= view.imageHeight(page)) {
             val direction = if (top < 0) -1 else 1
-            val next = turn(page, direction)
-            if (next == null || viewport(next).layout != Layout.Strip) {
-                if (next != null && (tv || direction < 0)) return load(next)
+            val next = if (direction < 0) turn(page, -1) else joined[page] ?: turn(page, 1)
+            if (next == null) {
                 top = if (direction < 0) 0 else view.bottom(page)
-                if (next != null) return load(page, top, previous = from).copy(boundary = next)
                 break
             }
-            if (direction < 0) top += view.imageHeight(next) else top -= view.imageHeight(page)
+            if (direction < 0) {
+                joined[next] = page
+                top += view.imageHeight(next)
+            } else {
+                crossed += page
+                joined[page] = next
+                top -= view.imageHeight(page)
+            }
             page = next
         }
-        return load(page, top, previous = from, offerNext = !tv && delta > 0)
+        val result = load(page, top, previous = from, joined = joined)
+        val gap = from.filledHeight - result.tiles.last().slice.bottom
+        if (crossed.isEmpty() || gap <= 0 || result.blocked != null) return result
+        // A large step can reach a final chapter shorter than a screen.
+        // Backfill with the actual preceding heights, without pulling in any
+        // chapter before an explicit start, jump or manually selected page.
+        top = result.offset - gap
+        while (top < 0 && crossed.isNotEmpty()) {
+            page = crossed.removeAt(crossed.lastIndex)
+            top += view.imageHeight(page)
+        }
+        val visible = from.copy(tiles = from.tiles + result.tiles)
+        return load(page, top.coerceAtLeast(0), previous = visible, joined = joined)
     }
 
     private suspend fun alignTail(visible: Scene, gap: Int): Scene {
@@ -176,7 +213,7 @@ internal class ReadingWindow(
         return load(visible.pos, visible.offset - gap, previous = visible).copy(blocked = visible.blocked)
     }
 
-    // Keep the strip's other players, exact offset and chapter boundary.
+    // Keep the strip's other players and exact offset across chapters.
     // A manual retry can happen after the other visible books have expired.
     suspend fun reload(scene: Scene, tile: Tile): Scene {
         if (scene.tiles.size > 1) authorize(scene)
@@ -187,7 +224,7 @@ internal class ReadingWindow(
             tile.copy(picture = reader.picture(slice))
         } catch (failure: ViewerFailure) {
             if (failure.code != "bad_page" || !scene.strip || scene.tiles.first() === tile) throw failure
-            val tail = scene.copy(tiles = scene.tiles.takeWhile { it !== tile }, boundary = null, blocked = slice.pos)
+            val tail = scene.copy(tiles = scene.tiles.takeWhile { it !== tile }, blocked = slice.pos)
             return alignTail(tail, scene.view.height - slice.top)
         }
         return scene.copy(tiles = scene.tiles.map { if (it === tile) replacement else it })
@@ -205,28 +242,44 @@ internal class ReadingWindow(
     }
 
     suspend fun prepare(scene: Scene, ahead: Int = 3) {
-        if (ahead <= 0 || scene.blocked != null) return
+        if (ahead <= 0) return
         val order = Reader.PrefetchOrder(scene)
+        val visible = scene.tiles.mapTo(mutableSetOf()) { it.slice.pos.book }
+        scene.blocked?.let { visible += it.book }
         // Page and part numbers define the order, even after a backward jump.
-        // Only the immediate successor can open another chapter.
         suspend fun neighbour(edge: Slice, step: Int, distance: Int = 1): Slice? {
             val immediate = distance == 1
             val part = edge.part + step
             val next = if (part in 0 until edge.pos.size.parts) edge.copy(part = part) else {
-                val crossing = edge.pos.page + step !in 1..edge.pos.book.data.total
-                if (crossing && (!immediate || step < 0)) return null
                 val pos = reader.turn(edge.pos, step, prefetch = true) ?: return null
+                if (pos.book !== edge.pos.book) {
+                    // The cursor can span many one-page chapters. Only its
+                    // current book needs to stay open beyond the neighbours.
+                    reader.retain(visible, prefetch = true, cursor = pos.book)
+                    currentCoroutineContext().ensureActive()
+                }
                 edge.copy(pos = pos, part = if (step > 0) 0 else pos.size.parts - 1)
             }
-            reader.prefetch(next.pos, next.part, if (immediate) viewport(next.pos).imageWidth(next.pos) else 0,
+            reader.prefetch(next.pos, next.part, if (immediate) scene.view.imageWidth(next.pos) else 0,
                 distant = distance > 3, order = order)
-            return next.takeIf { it.pos.book === edge.pos.book }
+            return next
         }
 
-        val first = scene.tiles.first().slice
-        val last = scene.tiles.last().slice
-        var cursor = neighbour(last, 1)
-        neighbour(first, -1)
-        for (distance in 2..ahead) cursor = neighbour(cursor ?: return, 1, distance)
+        // A transient miss in one direction must not prevent the other edge
+        // from warming up. Session invalidation is handled by ReaderState.
+        suspend fun immediate(edge: Slice, step: Int) = try {
+            neighbour(edge, step)
+        } catch (e: ViewerFailure) {
+            currentCoroutineContext().ensureActive()
+            if (e.code !in setOf("busy", "retry", "offline", "bad_page")) throw e
+            null
+        }
+        try {
+            var cursor = if (scene.blocked == null) immediate(scene.tiles.last().slice, 1) else null
+            immediate(scene.tiles.first().slice, -1)
+            for (distance in 2..ahead) cursor = neighbour(cursor ?: return, 1, distance)
+        } finally {
+            reader.retain(visible, prefetch = true)
+        }
     }
 }

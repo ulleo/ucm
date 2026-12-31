@@ -31,9 +31,7 @@ class WindowTest {
     private val chapters = listOf("spring", "summer", "fall").map { Member(it, "id-$it", readable = true) }
     private val entry = ReadingStart("seasons", chapters.first())
     private val reader = Reader(Desktop(), entry)
-    private val window = ReadingWindow(reader) {
-        Viewport(100, 400, if (it.book.data.strip) Layout.Strip else Layout.Whole)
-    }
+    private val window = ReadingWindow(reader) { Viewport(100, 400, Layout.Strip) }
 
     @Test fun reversingBeforeTheNextPartArrivesDoesNotReloadTheVisiblePart() = runBlocking {
         val desktop = Desktop()
@@ -106,11 +104,13 @@ class WindowTest {
                 desktop.prefetched.await()
                 clock.expire()
                 state.beginGesture()
-                state.scroll(80f)
+                state.scrollByTouch(80f)
+                assertTrue(state.highRefreshRequested)
                 checking.await()
                 assertEquals(80f, state.stripPreview, 0f)
-                state.scroll(90f)
+                state.scrollByTouch(90f)
                 assertEquals(70f, state.gap, 0f)
+                while (state.highRefreshRequested) delay(10)
                 assertSame(original, state.scene)
                 assertNull(state.preview)
                 state.shown(original)
@@ -457,6 +457,73 @@ class WindowTest {
         }
     }
 
+    @Test fun preparedNeighbourDoesNotBlockSkippingASlowerPageBeyondIt() = runBlocking {
+        for (direction in listOf(1, -1)) withTimeout(3000) {
+            val desktop = StripDesktop(listOf(400), pages = 5)
+            val pending = CompletableDeferred<Unit>()
+            val remote = object : ViewerRemote by desktop {
+                override suspend fun fetch(path: String, body: String): ViewerBytes {
+                    if (JSONObject(body).getInt("page") == 3) {
+                        pending.complete(Unit)
+                        awaitCancellation()
+                    }
+                    return desktop.fetch(path, body)
+                }
+            }
+            val start = ReadingStart("", desktop.members.single(), page = 3 - 2 * direction)
+            val state = ReaderState(this, remote, prefs, start, false, prefetchAhead = 1) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) yield()
+                state.shown(state.scene!!)
+                desktop.prefetched.await()
+                yield()
+                state.beginGesture()
+                state.scroll(if (direction > 0) 940f else -800f)
+                pending.await()
+                state.scroll(400f * direction)
+                while (state.scene?.pos?.page != 3 + direction) yield()
+                assertEquals(if (direction > 0) 140 else 0, state.scene!!.offset)
+            } finally {
+                state.close()
+            }
+        }
+    }
+
+    @Test fun pendingSizeCanBeSkippedWithinAChapterWithANeighbour() = runBlocking {
+        val desktop = Desktop(total = 12, partial = true)
+        val checks = mutableListOf<Int>()
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun post(path: String, body: String): String {
+                if (path != "check") return desktop.post(path, body)
+                val request = JSONObject(body)
+                val page = request.getInt("page")
+                checks += page
+                if (page == 7) awaitCancellation()
+                return request.put("size", JSONObject().put("width", 100).put("height", 1000).put("parts", 2)).toString()
+            }
+        }
+        val state = ReaderState(this, remote, prefs, entry.copy(page = 6), false, prefetchAhead = 0) {}
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) yield()
+                state.beginGesture()
+                state.scroll(1140f)
+                while (7 !in checks) yield()
+                assertEquals(7, state.placeholder?.page)
+                state.scroll(400f)
+                while (state.scene?.pos?.page != 8) yield()
+                assertEquals(140, state.scene!!.offset)
+                assertTrue(8 in checks)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
     @Test fun finalDragIsNotLostDuringAVolumeStep() = runBlocking {
         val desktop = Desktop()
         val clock = TestClock()
@@ -727,7 +794,7 @@ class WindowTest {
             state.resume()
             state.resize(IntSize(100, 110))
             withTimeout(3000) {
-                while (desktop.opens == 0) yield()
+                while (desktop.opened.isEmpty()) yield()
                 state.resize(IntSize(100, 120))
                 while (desktop.pages == 0) yield()
                 state.resize(IntSize(100, 130))
@@ -737,8 +804,9 @@ class WindowTest {
                 while (state.scene?.view?.height != 140) delay(10)
             }
             assertEquals(20, state.scene!!.tiles.single().slice.top)
-            assertEquals(1, desktop.opens)
-            assertEquals(1, desktop.pages)
+            // The previous chapter can now preload independently of resizing.
+            assertEquals(1, desktop.opened.count { it == chapters.last().bookId })
+            assertEquals(1, desktop.downloaded.count { it == chapters.last().bookId })
         } finally {
             state.close()
         }
@@ -804,6 +872,180 @@ class WindowTest {
                     state.shown(state.scene!!)
                     assertEquals(listOf(1), marks)
                 }
+            } finally {
+                state.close()
+            }
+        }
+    }
+
+    @Test fun turningAwayFromAPendingRetryRejectsLatePixelsAndProgress() = runBlocking {
+        for (tv in listOf(false, true)) withTimeout(4000) {
+            val desktop = Desktop(total = 3)
+            val started = CompletableDeferred<Unit>()
+            val ready = CompletableDeferred<Unit>()
+            var broken = true
+            val remote = object : ViewerRemote by desktop {
+                override suspend fun fetch(path: String, body: String): ViewerBytes {
+                    if (JSONObject(body).getInt("page") == 2) {
+                        if (broken) throw ViewerFailure("bad_page", "坏页")
+                        started.complete(Unit)
+                        return withContext(NonCancellable) {
+                            ready.await()
+                            desktop.fetch(path, body)
+                        }
+                    }
+                    return desktop.fetch(path, body)
+                }
+            }
+            val marks = mutableListOf<Int>()
+            val state = ReaderState(this, remote, prefs, entry.copy(member = chapters.last()), tv, prefetchAhead = 0) {
+                marks += it.page
+            }
+            try {
+                state.resume()
+                state.resize(IntSize(100, 200))
+                while (state.scene == null) delay(5)
+                state.shown(state.scene!!)
+                state.tools = true
+                state.step(1)
+                while (state.problem == null) delay(5)
+                assertTrue(state.tools)
+                assertNull(state.chapterIssue)
+                state.tools = false
+                broken = false
+                state.retry()
+                started.await()
+                assertTrue(state.retrying)
+                assertEquals("坏页", state.retryIssue?.message)
+                assertEquals(2, state.page?.page)
+                state.readingKey(1, true, 0)
+                state.readingKey(1, false, 0)
+                while (state.scene?.pos?.page != 3) delay(5)
+                val current = checkNotNull(state.scene)
+                state.shown(current)
+                ready.complete(Unit)
+                coroutineContext.job.children.toList().joinAll()
+                assertSame(current, state.scene)
+                assertNull(state.retryIssue)
+                assertEquals(listOf(1, 3), marks)
+            } finally {
+                ready.complete(Unit)
+                state.close()
+            }
+        }
+    }
+
+    @Test fun manualChapterRetryKeepsTheOldSceneUntilTheNewChapterOpens() = runBlocking {
+        val desktop = Desktop(total = 3)
+        var attempts = 0
+        var offline = true
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun post(path: String, body: String): String {
+                if (path == "open" && JSONObject(body).getString("bookId") == "summer" && ++attempts <= 2)
+                    throw ViewerFailure("unavailable", "暂不可读")
+                return desktop.post(path, body)
+            }
+
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                if (offline && JSONObject(body).getString("session") == "summer")
+                    throw ViewerFailure("offline", "连接已断开")
+                return desktop.fetch(path, body)
+            }
+        }
+        val state = ReaderState(this, remote, prefs, entry.copy(member = chapters.last(), page = 3), true,
+            prefetchAhead = 0) {}
+        try {
+            withTimeout(4000) {
+                state.resume()
+                state.resize(IntSize(100, 200))
+                while (state.scene == null) delay(5)
+                val original = state.scene
+                state.chapter(chapters[1])
+                repeat(2) {
+                    while (state.chapterIssue == null) delay(5)
+                    assertSame(original, state.scene)
+                    assertEquals(3, state.page?.page)
+                    assertNull(state.retryIssue)
+                    state.retryChapter()
+                }
+                while (state.problem == null) delay(5)
+                assertEquals(3, attempts)
+                assertNull(state.chapterIssue)
+                assertEquals(chapters[1], state.page?.book?.member)
+                assertEquals(1, state.page?.page)
+                offline = false
+                state.retry()
+                while (state.onErrorPage) delay(5)
+                assertEquals(chapters[1], state.scene?.pos?.book?.member)
+                assertEquals(1, state.page?.page)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun unopenedChapterKeepsTheFailedOrPendingPageForRetryAndDirectionKeys() = runBlocking {
+        for (pending in listOf(true, false)) for (code in listOf("busy", "offline", "retry")) withTimeout(4000) {
+            val desktop = Desktop(total = 3)
+            var attempts = 0
+            var secondPageReads = 0
+            val remote = object : ViewerRemote by desktop {
+                override suspend fun post(path: String, body: String): String {
+                    if (path == "open" && JSONObject(body).getString("bookId") == "summer" && ++attempts <= 2)
+                        throw ViewerFailure(code, "稍后重试")
+                    return desktop.post(path, body)
+                }
+
+                override suspend fun fetch(path: String, body: String): ViewerBytes {
+                    val request = JSONObject(body)
+                    if (request.getString("session") == "fall" && request.getInt("page") == 1) {
+                        if (pending) awaitCancellation()
+                        throw ViewerFailure("bad_page", "坏页")
+                    }
+                    if (request.getString("session") == "fall" && request.getInt("page") == 2) secondPageReads++
+                    return desktop.fetch(path, body)
+                }
+            }
+            val marks = mutableListOf<ReadingProgress>()
+            val state = ReaderState(this, remote, prefs, entry.copy(member = chapters.last(), page = 3), true,
+                prefetchAhead = if (code == "busy") 1 else 0, onProgress = marks::add)
+            fun press(direction: Int) {
+                state.readingKey(direction, true, 0)
+                state.readingKey(direction, false, 0)
+            }
+            try {
+                state.resume()
+                state.resize(IntSize(100, 200))
+                while (state.scene == null) delay(5)
+                state.shown(state.scene!!)
+                if (code == "busy") {
+                    desktop.ready.complete(Unit)
+                    desktop.prepared.await()
+                    assertEquals(1, secondPageReads)
+                }
+                state.jump(1)
+                if (pending) assertEquals(1, state.placeholder?.page) else while (state.problem == null) delay(5)
+                press(-1)
+                repeat(2) { attempt ->
+                    while (state.problem?.message?.contains("切换章节失败") != true) delay(5)
+                    assertEquals(chapters.last(), state.page?.book?.member)
+                    assertEquals(1, state.page?.page)
+                    assertNull(state.chapterIssue)
+                    assertEquals(listOf(3), marks.map { it.page })
+                    if (attempt == 0) state.retry()
+                }
+                if (code == "busy") {
+                    press(1)
+                    while (state.scene?.pos?.page != 2) delay(5)
+                    assertEquals(chapters.last(), state.page?.book?.member)
+                    assertEquals("错误占位必须清除之前预取的正文", 2, secondPageReads)
+                } else {
+                    state.retry()
+                    while (state.onErrorPage) delay(5)
+                    assertEquals(chapters[1], state.page?.book?.member)
+                    assertEquals(3, state.page?.page)
+                }
+                assertNull(state.retryIssue)
             } finally {
                 state.close()
             }
@@ -1223,69 +1465,218 @@ class WindowTest {
         }
     }
 
-    @Test fun continuousStripsMeetWithoutAGapAndOfferTheNormalChapterAtTheEnd() = runBlocking {
+    @Test fun continuousStripsMeetWithoutAGapAndFillTheShortFinalChapter() = runBlocking {
         val first = window.load(reader.start())
-        val across = window.scroll(first, 900, tv = false)
+        val across = window.scroll(first, 900)
         assertEquals(listOf(0, 100), across.tiles.map { maxOf(0, it.slice.top) })
         assertEquals(listOf("spring", "summer"), across.tiles.map { it.slice.pos.book.member.bookId })
-        val next = window.scroll(across, 320, tv = false)
+        val next = window.scroll(across, 320)
         assertEquals(chapters[1], next.pos.book.member)
         assertEquals(.22f, next.progress.offset, .001f)
         assertFalse(next.progress.finished)
-        val bottom = window.scroll(next, 430, tv = false)
+        val bottom = window.scroll(next, 430)
         assertTrue(bottom.progress.finished)
-        assertEquals(chapters[2], bottom.boundary?.book?.member)
-        val regular = window.scroll(bottom, 320, tv = true)
-        assertFalse(regular.strip)
-        assertEquals(chapters[2], regular.pos.book.member)
+        assertEquals(chapters[2], bottom.tiles.last().slice.pos.book.member)
+        assertEquals(350, bottom.tiles.last().slice.top)
+        val end = window.scroll(bottom, 320)
+        assertEquals(700, end.offset)
+        assertEquals(400, end.tiles.last().slice.bottom)
+        assertEquals(chapters[1], end.pos.book.member)
     }
 
-    @Test fun televisionRemembersEachBooksModeSeparatelyFromPhone() = runBlocking {
+    @Test fun manualStripJoinsOrdinaryChaptersAndIsSavedOnlyForTheSelectedBook() = runBlocking {
+        val modes = InstrumentationRegistry.getInstrumentation().context.getSharedPreferences("reader-strip-mode", 0)
+        for (tv in listOf(false, true)) withTimeout(3000) {
+            modes.edit().clear().apply()
+            val desktop = StripDesktop(listOf(200, 200), strip = false)
+            val start = ReadingStart("series", desktop.members.first())
+            val prefix = if (tv) "tv/" else ""
+            val first = "${prefix}test/work/target/${desktop.members.first().registration}"
+            fun open() = ReaderState(this, desktop, modes, start, tv, prefetchAhead = 0) {}
+            val state = open()
+            fun move(direction: Int) {
+                if (tv) state.step(direction) else {
+                    state.beginGesture()
+                    state.scroll(120f * direction)
+                }
+            }
+            try {
+                state.resume()
+                state.resize(IntSize(100, 150))
+                while (state.scene == null) delay(5)
+                assertFalse(state.scene!!.strip)
+                state.layout(ReadingMode.Strip)
+                // Pause before the requested layout has had a chance to load.
+                state.pause()
+                state.resume()
+                while (!state.scene!!.strip) delay(5)
+                move(1)
+                while (!state.scene!!.acrossChapters) delay(5)
+                assertEquals(desktop.members, state.scene!!.tiles.map { it.slice.pos.book.member })
+                move(1)
+                while (state.index != 1) delay(5)
+                assertTrue(state.scene!!.strip)
+                move(-1)
+                while (state.index != 0) delay(5)
+                assertTrue(state.scene!!.acrossChapters)
+                state.pause()
+                state.resume()
+                state.chapter(desktop.members.last())
+                while (state.index != 1) delay(5)
+                assertTrue(state.scene!!.strip)
+            } finally {
+                state.close()
+            }
+            assertEquals(mapOf(first to ReadingMode.Strip.name), modes.all)
+            val reopened = open()
+            try {
+                reopened.resume()
+                reopened.resize(IntSize(100, 150))
+                while (reopened.scene == null) delay(5)
+                assertEquals(ReadingMode.Strip, reopened.mode)
+                assertTrue(reopened.scene!!.strip)
+                reopened.layout(ReadingMode.Auto)
+                while (reopened.scene!!.strip) delay(5)
+                assertTrue(modes.all.isEmpty())
+            } finally {
+                reopened.close()
+            }
+        }
+    }
+
+    @Test fun onlyTheOpeningBooksPreferenceAndDetectionApplyUntilExit() = runBlocking {
         val modes = InstrumentationRegistry.getInstrumentation().context.getSharedPreferences("tv-reader-modes", 0)
-        modes.edit().clear().apply()
-        fun reader(tv: Boolean) = ReaderState(this, Desktop(), modes, entry, tv) {}
-        val original = reader(true)
+        val first = "tv/test/work/target/${chapters.first().registration}"
+        val second = "tv/test/work/target/${chapters[1].registration}"
+        val last = "tv/test/work/target/${chapters.last().registration}"
+        modes.edit().clear().putString(first, ReadingMode.Pages.name).putString(second, ReadingMode.Strip.name).apply()
+        fun reader(tv: Boolean) = ReaderState(this, Desktop(), modes, entry, tv, prefetchAhead = 0) {}
+        val state = reader(true)
         try {
             withTimeout(3000) {
-                original.resume()
-                original.resize(IntSize(100, 400))
-                while (original.scene == null) delay(5)
-                assertTrue(original.scene!!.strip)
-                original.layout(ReadingMode.Pages)
-                while (original.scene!!.strip) delay(5)
-                assertEquals(ReadingMode.Auto, reader(false).mode(chapters.first()))
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                assertFalse(state.scene!!.strip)
+                state.step(1)
+                while (state.index != 1) delay(5)
+                assertFalse(state.scene!!.strip)
+                state.chapter(chapters.last())
+                while (state.index != 2) delay(5)
+                assertFalse(state.scene!!.strip)
+                state.layout(ReadingMode.Auto)
+                while (!state.scene!!.strip) delay(5)
+                state.pause()
+                state.resume()
+                state.chapter(chapters.first())
+                while (state.index != 0) delay(5)
+                assertTrue(state.scene!!.strip)
+                state.chapter(chapters.last())
+                while (state.index != 2) delay(5)
+                assertTrue(state.scene!!.strip)
+                state.layout(ReadingMode.Pages)
+                while (state.scene!!.strip) delay(5)
+                state.chapter(chapters[1])
+                while (state.index != 1) delay(5)
+                assertFalse(state.scene!!.strip)
+                assertEquals(ReadingMode.Pages, state.mode)
             }
         } finally {
-            original.close()
+            state.close()
         }
-        val reopened = reader(true)
-        try {
-            withTimeout(3000) {
+        assertEquals(mapOf(first to ReadingMode.Pages.name, second to ReadingMode.Strip.name,
+            last to ReadingMode.Pages.name), modes.all)
+        for (tv in listOf(false, true)) withTimeout(3000) {
+            val reopened = reader(tv)
+            try {
                 reopened.resume()
                 reopened.resize(IntSize(100, 400))
                 while (reopened.scene == null) delay(5)
-                assertFalse(reopened.scene!!.strip)
-                reopened.step(1)
-                while (reopened.index != 1) delay(5)
-                assertTrue(reopened.scene!!.strip)
-                reopened.step(-1)
-                while (reopened.index != 0) delay(5)
-                assertFalse(reopened.scene!!.strip)
-                reopened.layout(ReadingMode.Auto)
-                while (!reopened.scene!!.strip) delay(5)
+                assertEquals(if (tv) ReadingMode.Pages else ReadingMode.Auto, reopened.mode)
+                assertEquals(!tv, reopened.scene!!.strip)
+            } finally {
+                reopened.close()
             }
-        } finally {
-            reopened.close()
-            modes.edit().clear().apply()
         }
     }
 
-    @Test fun phoneOffersOrdinaryChapterAfterAnExactOrOversizedScrollAndTvTurns() = runBlocking {
+    @Test fun dynamicRefreshFollowsThePhoneAcrossBooksAndNeverEnablesOnTV() = runBlocking {
+        val options = InstrumentationRegistry.getInstrumentation().context.getSharedPreferences("reader-refresh", 0)
+        options.edit().clear().apply()
+        val original = ReaderState(this, Desktop(), options, entry, false) {}
+        assertTrue(original.dynamicRefresh)
+        original.selectRefresh(false)
+        original.close()
+        val other = ReaderState(this, Desktop(), options, entry.copy(member = chapters.last()), false) {}
+        assertFalse(other.dynamicRefresh)
+        other.selectRefresh(true)
+        other.close()
+        val tv = ReaderState(this, Desktop(), options, entry, true) {}
+        assertFalse(tv.dynamicRefresh)
+        tv.selectRefresh(false)
+        tv.close()
+        val reopened = ReaderState(this, Desktop(), options, entry, false) {}
+        assertTrue(reopened.dynamicRefresh)
+        reopened.close()
+    }
+
+    @Test fun smoothVolumeIsAnOptInPhonePreferenceAcrossBooksAndReaderSessions() = runBlocking {
+        val options = InstrumentationRegistry.getInstrumentation().context.getSharedPreferences("reader-volume-mode", 0)
+        options.edit().clear().apply()
+        val original = ReaderState(this, Desktop(), options, entry, false) {}
+        assertFalse(original.smoothVolume)
+        original.toggleVolume()
+        original.toggleSmoothVolume()
+        original.toggleVolume()
+        original.close()
+        val next = ReaderState(this, Desktop(), options, entry.copy(member = chapters.last()), false) {}
+        assertFalse(next.volume)
+        assertTrue(next.smoothVolume)
+        assertFalse(ReaderState(this, Desktop(), options, entry, true) {}.smoothVolume)
+        next.toggleVolume()
+        assertTrue(next.smoothVolume)
+        next.toggleSmoothVolume()
+        next.close()
+        assertFalse(ReaderState(this, Desktop(), options, entry, false) {}.smoothVolume)
+    }
+
+    @Test fun phoneWidthScrollStaysOnOnePageAndRemembersOnlyTheInterfacePreference() = runBlocking {
+        val modes = InstrumentationRegistry.getInstrumentation().context.getSharedPreferences("reader-width", 0)
+        modes.edit().clear().apply()
+        val state = ReaderState(this, Desktop(total = 2), modes, entry, false, prefetchAhead = 0) {}
+        try {
+            withTimeout(4000) {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                state.tools = true
+                state.layout(ReadingMode.Pages)
+                while (state.scene?.view?.layout != Layout.Whole) delay(5)
+                state.layout()
+                while (state.scene?.view?.layout != Layout.Width) delay(5)
+                assertTrue(state.tools)
+                state.tools = false
+                state.beginGesture()
+                state.scroll(900f)
+                while (state.scene?.offset != 600) delay(5)
+                assertEquals(1, state.page?.page)
+                state.scroll(-200f)
+                while (state.scene?.offset != 400) delay(5)
+                state.layout(ReadingMode.Strip)
+                while (state.scene?.strip != true) delay(5)
+                assertTrue(ReaderState(this, Desktop(), modes, entry.copy(member = chapters.last()), false) {}.wide)
+                assertFalse(ReaderState(this, Desktop(), modes, entry, true) {}.wide)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun automaticStripKeepsItsLayoutThroughAnOrdinaryChapterForAllInputs() = runBlocking {
         for (input in listOf("volume", "touch", "overshoot", "tv")) withTimeout(3000) {
             val tv = input == "tv"
             val start = entry.copy(member = chapters[1])
-            val state = ReaderState(this, Desktop(stripHeight = 720), prefs, start, tv) {}
-            // Repeated input at the bottom can leave the same scene on screen.
+            val state = ReaderState(this, Desktop(stripHeight = 180), prefs, start, tv) {}
             suspend fun settle() {
                 coroutineContext.job.children.toList().joinAll()
                 assertNull(state.problem)
@@ -1293,45 +1684,109 @@ class WindowTest {
             }
             try {
                 state.resume()
-                state.resize(IntSize(100, 400))
+                state.resize(IntSize(100, 100))
                 settle()
-                repeat(2) { step ->
+                repeat(if (input == "overshoot") 1 else 3) { step ->
                     when (input) {
                         "touch", "overshoot" -> {
                             state.beginGesture()
-                            state.scroll(if (input == "touch") 320f else 850f)
+                            state.scroll(if (input == "touch") 80f else 250f)
                         }
                         "volume" -> state.pressVolume()
                         else -> state.step(1)
                     }
                     settle()
-                    if (step == 0 || !tv) assertEquals(320, state.scene!!.offset)
-                    if (!tv) assertEquals(input, chapters[2], state.scene!!.boundary?.book?.member)
-                }
-                if (!tv) {
-                    assertEquals(chapters[1], state.scene!!.pos.book.member)
-                    state.chapter(state.scene!!.boundary!!.book.member)
-                    settle()
+                    if (input != "overshoot" && step < 2) {
+                        assertEquals(input, chapters[1], state.page!!.book.member)
+                        assertEquals(input, 80 * (step + 1), state.scene!!.offset)
+                        assertEquals(input, step == 1, state.scene!!.acrossChapters)
+                    }
                 }
                 assertEquals(chapters[2], state.scene!!.pos.book.member)
-                assertFalse(state.scene!!.strip)
+                assertTrue(state.scene!!.strip)
+                assertEquals(0, state.scene!!.offset)
             } finally {
                 state.close()
             }
         }
     }
 
-    @Test fun phoneScrollFromStripToOrdinaryChapterGoesToItsLastPage() = runBlocking {
-        val reader = Reader(Desktop(total = 3), entry.copy(member = chapters[1]))
-        val window = ReadingWindow(reader) {
-            Viewport(100, 400, if (it.book.member == chapters[0]) Layout.Whole else Layout.Strip)
+    @Test fun reopeningFromTheFirstChapterIgnoresTheSecondChaptersMode() = runBlocking {
+        for (tv in listOf(false, true)) withTimeout(3000) {
+            val desktop = StripDesktop(listOf(200, 200), pages = 2, strip = false)
+            val modes = InstrumentationRegistry.getInstrumentation().context.getSharedPreferences("reader-reopen", 0)
+            val prefix = if (tv) "tv/" else ""
+            val second = "${prefix}test/work/target/${desktop.members.last().registration}"
+            modes.edit().clear().apply()
+            fun open(index: Int) = ReaderState(this, desktop, modes, ReadingStart("series", desktop.members[index]),
+                tv, prefetchAhead = 0) {}
+            val original = open(1)
+            try {
+                original.resume()
+                original.resize(IntSize(100, 150))
+                while (original.scene == null) yield()
+                original.layout(ReadingMode.Strip)
+                while (original.scene?.strip != true) yield()
+            } finally {
+                original.close()
+            }
+            assertEquals(mapOf(second to ReadingMode.Strip.name), modes.all)
+            val reopened = open(0)
+            try {
+                reopened.resume()
+                reopened.resize(IntSize(100, 150))
+                while (reopened.scene == null) yield()
+                for (page in 1..3) {
+                    reopened.step(1)
+                    while (reopened.index != page / 2 || reopened.page?.page != page % 2 + 1) yield()
+                    assertEquals(ReadingMode.Auto, reopened.mode)
+                    assertFalse(reopened.scene!!.strip)
+                }
+                assertEquals(ReadingMode.Strip.name, modes.getString(second, null))
+                // Explicitly choosing the inherited Auto clears only this chapter.
+                val before = reopened.scene
+                reopened.layout(ReadingMode.Auto)
+                assertTrue(modes.all.isEmpty())
+                assertSame(before, reopened.scene)
+            } finally {
+                reopened.close()
+            }
         }
-        val start = window.load(reader.start())
-        val prior = window.scroll(start, -80, tv = false)
-        assertEquals(chapters[0], prior.pos.book.member)
-        assertEquals(3, prior.pos.page)
-        assertFalse(prior.strip)
-        assertEquals(1, reader.chapter(chapters[0]).page)
+    }
+
+    @Test fun openingOrdinaryPagesKeepsPageTurnsAcrossStripChapters() = runBlocking {
+        for (tv in listOf(false, true)) for (wide in listOf(false, true)) withTimeout(3000) {
+            val options = InstrumentationRegistry.getInstrumentation().context.getSharedPreferences("reader-pages", 0)
+            options.edit().clear().putBoolean(if (tv) "tv/width" else "width", wide).apply()
+            val start = entry.copy(member = chapters.last())
+            val state = ReaderState(this, Desktop(total = 3), options, start, tv, prefetchAhead = 0) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                state.step(-1)
+                while (state.index != 1) delay(5)
+                assertEquals(3, state.page!!.page)
+                assertEquals(if (wide) Layout.Width else Layout.Whole, state.scene!!.view.layout)
+                assertEquals(if (wide) 600 else 0, state.scene!!.offset)
+                state.layout(ReadingMode.Strip)
+                while (!state.scene!!.strip) delay(5)
+                state.chapter(chapters.first())
+                while (state.index != 0) delay(5)
+                assertEquals(1, state.page!!.page)
+                assertTrue(state.scene!!.strip)
+                state.layout(ReadingMode.Auto)
+                while (state.scene!!.strip) delay(5)
+                assertEquals(if (wide) Layout.Width else Layout.Whole, state.scene!!.view.layout)
+                state.chapter(chapters[1])
+                while (state.index != 1) delay(5)
+                assertEquals(1, state.page!!.page)
+                assertEquals(0, state.scene!!.offset)
+                assertFalse(state.scene!!.strip)
+            } finally {
+                state.close()
+            }
+        }
     }
 
     @Test fun stripCanResumeReverseAndRejectAnOffsetFromADifferentImage() = runBlocking {
@@ -1340,10 +1795,10 @@ class WindowTest {
         assertEquals(400, window.load(page, resume = same).offset)
         assertEquals(0, window.load(page, resume = same.copy(imageId = "old")).offset)
         val bottom = window.load(page, offset = 600)
-        val next = window.scroll(bottom, 320, tv = false)
+        val next = window.scroll(bottom, 320)
         assertEquals(920, next.offset)
         assertTrue(next.progress.finished)
-        assertEquals(600, window.scroll(next, -320, tv = true).offset)
+        assertEquals(600, window.scroll(next, -320).offset)
     }
 
     @Test fun shortLastStripPageMustReachTheBottomBeforeFinishing() = runBlocking {
@@ -1380,6 +1835,418 @@ class WindowTest {
             assertEquals(entry, history.plan(card.copy(members = chapters.take(2))).resume)
         } finally {
             state.close()
+        }
+    }
+
+    @Test fun chapterPreloadTraversesBothEdgesAndReusesVerifiedBytes() = runBlocking {
+        for (tv in listOf(false, true)) for ((start, expected) in listOf(
+            (0 to 19) to listOf(0 to 20, 0 to 18, 1 to 1, 1 to 2),
+            (0 to 20) to listOf(1 to 1, 0 to 19, 1 to 2, 1 to 3),
+            (1 to 1) to listOf(1 to 2, 0 to 20, 1 to 3, 1 to 4),
+        )) {
+            val desktop = StripDesktop(listOf(100, 100), pages = 20, strip = false)
+            val entry = ReadingStart("series", desktop.members[start.first], start.second)
+            val reader = Reader(desktop, entry, tv)
+            val window = ReadingWindow(reader) { Viewport(100, 100, Layout.Whole) }
+            try {
+                val scene = window.load(reader.start())
+                reader.visibleBook = scene.pos.book
+                window.prepare(scene, 0)
+                assertEquals(listOf(start), desktop.downloads)
+                window.prepare(scene)
+                assertEquals(listOf(start) + expected, desktop.downloads)
+                assertEquals(1, desktop.foregroundPages)
+                val neighbour = if (start.first == 0) reader.turn(scene.pos.copy(page = 20), 1)!!
+                    else reader.turn(scene.pos, -1)!!
+                val next = window.load(neighbour)
+                assertEquals(expected.first { it.first != start.first }, desktop.members.indexOf(next.pos.book.member) to next.pos.page)
+                assertEquals(1, desktop.foregroundPages)
+                assertEquals(listOf(1 - start.first), desktop.checks)
+                assertEquals(1, window.chapter(desktop.members.first()).page)
+            } finally {
+                window.close()
+            }
+            assertTrue(desktop.sessions.isEmpty())
+        }
+    }
+
+    @Test fun phoneKeepsNearestChaptersWhenCompressedPagesExceedBudget() = runBlocking {
+        val budget = minOf(32L shl 20, Runtime.getRuntime().maxMemory() / 8)
+        val priority = listOf(1, 2, 0, 3, 4)
+        for ((fraction, capacity) in listOf(.22 to 4, .30 to 3, .36 to 2)) {
+            val desktop = StripDesktop(List(5) { 100 }, strip = false)
+            val remote = object : ViewerRemote by desktop {
+                override suspend fun fetch(path: String, body: String): ViewerBytes {
+                    val png = desktop.fetch(path, body)
+                    return png.copy(bytes = png.bytes.copyOf((budget * fraction).toInt()))
+                }
+            }
+            val reader = Reader(remote, ReadingStart("series", desktop.members[1]))
+            val window = ReadingWindow(reader) { Viewport(100, 100, Layout.Whole) }
+            try {
+                val scene = window.load(reader.start())
+                reader.visibleBook = scene.pos.book
+                window.prepare(scene)
+                assertEquals(priority, desktop.downloads.map { it.first })
+                assertSame(scene.tiles.single().picture, window.load(scene.pos).tiles.single().picture)
+                for (index in priority.take(capacity).drop(1)) {
+                    window.load(window.chapter(desktop.members[index]))
+                    assertEquals("capacity=$capacity chapter=$index", 1, desktop.foregroundPages)
+                }
+                assertEquals(2, desktop.checks.first())
+                window.load(window.chapter(desktop.members[priority[capacity]]))
+                assertEquals(2, desktop.foregroundPages)
+            } finally {
+                window.close()
+            }
+        }
+    }
+
+    @Test fun extendedPreloadReleasesDistantChaptersAndChecksTheirVersions() = runBlocking {
+        for (tv in listOf(false, true)) {
+            val desktop = StripDesktop(List(13) { 100 }) { it != 5 }
+            val reader = Reader(desktop, ReadingStart("series", desktop.members[2]), tv)
+            val window = ReadingWindow(reader) { Viewport(100, 100, Layout.Strip) }
+            try {
+                val scene = window.load(reader.start())
+                window.prepare(scene, 8)
+                assertEquals(listOf(2, 3, 1, 4, 6, 7, 8, 9, 10, 11), desktop.downloads.map { it.first })
+                assertEquals(listOf(1, 2, 3), desktop.sessions.values.sorted())
+                val fourth = window.chapter(desktop.members[4])
+                desktop.replaced = 4
+                val stale = runCatching { window.load(fourth) }.exceptionOrNull()
+                assertEquals("updated", (stale as? ViewerFailure)?.code)
+                desktop.replaced = -1
+                assertEquals("image-4", window.load(fourth).tiles.single().picture.imageId)
+                assertTrue(4 in desktop.checks)
+                assertEquals(1, desktop.foregroundPages)
+            } finally {
+                window.close()
+            }
+            assertTrue(desktop.sessions.isEmpty())
+        }
+    }
+
+    @Test fun cancelledDistantPreloadKeepsBothNeighboursAndProtectsNewRequests() = runBlocking {
+        for (tv in listOf(false, true)) for (takeOver in listOf(false, true)) withTimeout(5000) {
+            val desktop = StripDesktop(List(5) { 100 }, strip = false)
+            val fetching = CompletableDeferred<String>()
+            val lateReply = CompletableDeferred<Unit>()
+            val checking = CompletableDeferred<String>()
+            val allowCheck = CompletableDeferred<Unit>()
+            val remote = object : ViewerRemote by desktop {
+                override suspend fun fetch(path: String, body: String): ViewerBytes {
+                    val request = JSONObject(body)
+                    val session = request.getString("session")
+                    if (request.getBoolean("prefetch") && desktop.sessions[session] == 3 && fetching.complete(session)) {
+                        if (!takeOver) awaitCancellation()
+                        withContext(NonCancellable) { lateReply.await() }
+                    }
+                    return desktop.fetch(path, body)
+                }
+
+                override suspend fun post(path: String, body: String): String {
+                    if (takeOver && path == "check") {
+                        checking.complete(JSONObject(body).getString("session"))
+                        allowCheck.await()
+                    }
+                    return desktop.post(path, body)
+                }
+            }
+            val start = ReadingStart("series", desktop.members[1])
+            val state = ReaderState(this, remote, prefs, start, tv) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, 100))
+                while (state.scene == null) delay(5)
+                state.shown(state.scene!!)
+                val distant = fetching.await()
+                val original = state.scene!!.pos.book
+                assertEquals(listOf(0, 1, 2, 3), desktop.sessions.values.sorted())
+                state.setPrefetchAhead(0)
+                if (takeOver) {
+                    // This foreground request now owns the very session a
+                    // late, cancelled prefetch would otherwise retire.
+                    state.chapter(desktop.members[3])
+                    assertEquals(distant, checking.await())
+                    lateReply.complete(Unit)
+                    yield()
+                    allowCheck.complete(Unit)
+                    while (state.index != 3 && state.problem == null) delay(5)
+                    assertNull(state.problem)
+                    assertEquals(distant, state.scene!!.pos.book.data.session)
+                } else {
+                    while (distant in desktop.sessions) delay(5)
+                    assertEquals(listOf(0, 1, 2), desktop.sessions.values.sorted())
+                    state.step(1)
+                    while (state.index != 2) delay(5)
+                    state.shown(state.scene!!)
+                    state.setPrefetchAhead(1)
+                    while (desktop.sessions.values.sorted() != listOf(1, 2, 3)) delay(5)
+                    state.step(-1)
+                    while (state.index != 1) delay(5)
+                    assertSame(original, state.scene!!.pos.book)
+                    assertEquals(1, desktop.foregroundPages)
+                }
+                assertTrue(desktop.sessions.size <= 3)
+            } finally {
+                lateReply.complete(Unit)
+                allowCheck.complete(Unit)
+                state.close()
+            }
+            assertTrue(desktop.sessions.isEmpty())
+        }
+    }
+
+    @Test fun reversingMultiChapterScrollRetiresAbandonedSessions() = runBlocking {
+        for (direction in listOf(1, -1)) withTimeout(3000) {
+            val desktop = StripDesktop(listOf(500, 50, 50, 50, 500))
+            val first = if (direction > 0) 0 else 4
+            val distance = if (direction > 0) 650f else -250f
+            val waiting = CompletableDeferred<Unit>()
+            val remote = object : ViewerRemote by desktop {
+                override suspend fun post(path: String, body: String): String {
+                    if (path == "open" && JSONObject(body).getString("bookId") == desktop.members[4 - first].bookId) {
+                        waiting.complete(Unit)
+                        awaitCancellation()
+                    }
+                    return desktop.post(path, body)
+                }
+            }
+            val start = ReadingStart("series", desktop.members[first], 1, "image-$first", .1f)
+            val state = ReaderState(this, remote, prefs, start, false, prefetchAhead = 0) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                val original = state.scene
+                state.beginGesture()
+                state.scroll(distance)
+                waiting.await()
+                assertEquals(4, desktop.sessions.size)
+                state.scroll(-distance)
+                while (desktop.sessions.size > 3) delay(5)
+                assertSame(original, state.scene)
+                assertTrue(first in desktop.sessions.values)
+                assertTrue(first + direction in desktop.sessions.values)
+                assertNull(state.problem)
+            } finally {
+                state.close()
+            }
+            assertTrue(desktop.sessions.isEmpty())
+        }
+    }
+
+    @Test fun openingAShortFinalChapterAndScrollingBackKeepsTheActualDistance() = runBlocking {
+        for (tv in listOf(false, true)) {
+            val desktop = StripDesktop(listOf(200, 25))
+            val reader = Reader(desktop, ReadingStart("series", desktop.members.last()), tv)
+            val window = ReadingWindow(reader) { Viewport(100, 100, Layout.Strip) }
+            try {
+                val start = window.load(reader.start())
+                val one = window.scroll(start, -1)
+                assertEquals(199, one.offset)
+                assertEquals(1, one.tiles.last().slice.top)
+                val two = window.scroll(one, -1)
+                assertEquals(198, two.offset)
+                assertEquals(2, two.tiles.last().slice.top)
+                assertEquals(198, window.scroll(two, 80).offset)
+                assertEquals(118, window.scroll(two, -80).offset)
+            } finally {
+                window.close()
+            }
+        }
+    }
+
+    @Test fun shortFinalChapterAtScreenBottomIsTheEndOfTheSeries() = runBlocking {
+        for (tv in listOf(false, true)) withTimeout(3000) {
+            val desktop = StripDesktop(listOf(200, 25))
+            val state = ReaderState(this, desktop, prefs, ReadingStart("series", desktop.members.first()), tv) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, 100))
+                while (state.scene == null) yield()
+                for (offset in listOf(80, 125)) {
+                    state.step(1)
+                    while (state.scene?.offset != offset) yield()
+                }
+                assertEquals(0, state.index)
+                assertEquals(desktop.members.last(), state.scene!!.tiles.last().slice.pos.book.member)
+                state.step(1)
+                while (state.notice.isEmpty()) yield()
+                assertEquals("已读完", state.notice)
+            } finally {
+                state.close()
+            }
+        }
+    }
+
+    @Test fun tvStepsThroughShortChaptersAtTheirActualHeight() = runBlocking {
+        val desktop = StripDesktop(listOf(140, 55, 100))
+        val reader = Reader(desktop, ReadingStart("series", desktop.members.first()), tv = true)
+        val window = ReadingWindow(reader) { Viewport(100, 100, Layout.Strip) }
+        try {
+            val first = window.scroll(window.load(reader.start()), 80)
+            val tail = window.scroll(first, 80)
+            assertEquals(20, tail.offset)
+            assertEquals(desktop.members.drop(1), tail.tiles.map { it.slice.pos.book.member })
+            assertEquals(35, tail.tiles.last().slice.top)
+            val next = window.scroll(tail, 80)
+            assertEquals(desktop.members.last(), next.pos.book.member)
+            assertTrue(next.strip)
+            assertEquals(0, next.offset)
+            assertEquals(115, window.scroll(next, -80).offset)
+        } finally {
+            window.close()
+        }
+    }
+
+    private suspend fun ReaderState.flingBy(pixels: Float) {
+        val moved = CompletableDeferred<Float>()
+        fling(pixels, object : FlingBehavior {
+            override suspend fun ScrollScope.performFling(initialVelocity: Float): Float {
+                moved.complete(scrollBy(initialVelocity))
+                return 0f
+            }
+        })
+        assertEquals(pixels, moved.await(), .01f)
+    }
+
+    @Test fun flingCrossesUnpreparedPagesInBothDirections() = runBlocking {
+        data class Trip(val height: Int, val drag: Float, val fling: Float, val page: Int = 1, val offset: Int = 50)
+        val trips = listOf(
+            Trip(100, 0f, 250f), Trip(100, 0f, -250f),
+            Trip(130, 140f, 170f), Trip(130, -110f, -230f),
+            // Only ten pixels of the previous chapter are visible.
+            Trip(130, -110f, -30f, page = 2, offset = 120),
+        )
+        for (trip in trips) withTimeout(3000) {
+            val desktop = StripDesktop(List(2) { trip.height }, pages = 2)
+            val origin = if (trip.fling > 0) 0 else 1
+            val start = ReadingStart("series", desktop.members[origin], page = origin + 1)
+            val remote = object : ViewerRemote by desktop {
+                override suspend fun fetch(path: String, body: String): ViewerBytes {
+                    // Hold the unprepared page until the seam has been crossed.
+                    if (desktop.sessions.size == 1 && JSONObject(body).getInt("page") != start.page) awaitCancellation()
+                    return desktop.fetch(path, body)
+                }
+            }
+            val state = ReaderState(this, remote, prefs, start, false, prefetchAhead = 0) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, 100))
+                while (state.scene == null) yield()
+                val original = state.scene
+                state.beginGesture()
+                if (trip.drag != 0f) {
+                    state.scroll(trip.drag)
+                    assertEquals(2 - origin, state.placeholder?.page)
+                }
+                state.flingBy(trip.fling)
+                assertTrue(state.highRefreshRequested)
+                while (state.scene === original && state.problem == null) yield()
+                assertNull(state.problem)
+                assertEquals(1 - origin, state.index)
+                assertEquals(trip.page, state.scene!!.pos.page)
+                assertEquals(trip.offset, state.scene!!.offset)
+            } finally {
+                state.close()
+            }
+        }
+    }
+
+    @Test fun shortChaptersKeepFlingDistanceAndFillTheFinalScreen() = runBlocking {
+        for (tv in listOf(false, true)) withTimeout(5000) {
+            val desktop = StripDesktop(List(9) { 100 } + 70)
+            val marks = mutableListOf<ReadingProgress>()
+            val state = ReaderState(this, desktop, prefs, ReadingStart("series", desktop.members.first()), tv,
+                onProgress = marks::add)
+            suspend fun at(line: Int) {
+                while (state.scene == null || state.index * 100 + state.scene!!.offset != line) {
+                    assertNull(state.problem)
+                    delay(5)
+                }
+                val frame = state.scene!!
+                assertEquals(-frame.offset, frame.tiles.first().slice.top)
+                for ((a, b) in frame.tiles.zipWithNext()) assertEquals(a.slice.bottom, b.slice.top)
+                assertTrue(frame.tiles.last().slice.bottom >= frame.view.height)
+                state.shown(frame)
+                state.flush()
+                assertEquals(frame.pos.book.member.bookId, marks.last().bookId)
+            }
+            suspend fun fling(pixels: Float) {
+                state.beginGesture()
+                state.flingBy(pixels)
+            }
+            try {
+                state.resume()
+                state.resize(IntSize(100, 250))
+                at(0)
+                while (desktop.downloads.size < 6) delay(5)
+                assertEquals(listOf(1, 2, 0), marks.map { mark -> desktop.members.indexOfFirst { it.bookId == mark.bookId } })
+                if (tv) {
+                    for (line in listOf(200, 400, 600, 720)) {
+                        state.step(1)
+                        at(line)
+                    }
+                    state.step(-1)
+                    at(520)
+                } else {
+                    fling(450f)
+                    at(450)
+                    fling(-345f)
+                    at(105)
+                    fling(900f)
+                    at(720)
+                    fling(-720f)
+                    at(0)
+                }
+            } finally {
+                state.close()
+            }
+            assertTrue(desktop.sessions.isEmpty())
+        }
+    }
+
+    @Test fun reversingAcrossASlowChapterDoesNotWaitForTheOffscreenRequest() = runBlocking {
+        for (direction in listOf(-1, 1)) for (delayOpen in listOf(false, true)) withTimeout(3000) {
+            val desktop = StripDesktop(List(3) { 500 })
+            val waiting = CompletableDeferred<Unit>()
+            val remote = object : ViewerRemote by desktop {
+                override suspend fun post(path: String, body: String): String {
+                    if (delayOpen && path == "open" &&
+                        JSONObject(body).getString("bookId") == desktop.members[1 + direction].bookId) {
+                        waiting.complete(Unit)
+                        awaitCancellation()
+                    }
+                    return desktop.post(path, body)
+                }
+
+                override suspend fun fetch(path: String, body: String): ViewerBytes {
+                    if (desktop.sessions[JSONObject(body).getString("session")] == 1 + direction) {
+                        waiting.complete(Unit)
+                        awaitCancellation()
+                    }
+                    return desktop.fetch(path, body)
+                }
+            }
+            val start = ReadingStart("series", desktop.members[1], 1, "image-1", .1f)
+            val state = ReaderState(this, remote, prefs, start, false, prefetchAhead = 0) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, 400))
+                while (state.scene == null) delay(5)
+                state.beginGesture()
+                state.scroll(direction * 100f)
+                waiting.await()
+                state.scroll(direction * -120f)
+                while (state.scene!!.offset != 50 - direction * 20) delay(5)
+                assertEquals(1, state.index)
+                assertEquals(1, desktop.foregroundPages)
+                assertNull(state.problem)
+            } finally {
+                state.close()
+            }
         }
     }
 
@@ -1434,13 +2301,16 @@ class WindowTest {
                 state.resize(IntSize(100, 400))
                 while (state.scene == null && state.problem == null) delay(5)
                 assertEquals(desktop.members.first(), state.scene?.pos?.book?.member)
+                val original = state.scene
                 state.step(1)
-                while (state.problem == null) delay(5)
-                assertEquals("offline", state.problem?.code)
-                assertNull(state.page)
+                while (state.chapterIssue == null) delay(5)
+                assertNull(state.problem)
+                assertEquals(desktop.members.first(), state.page?.book?.member)
+                assertSame(original, state.scene)
                 offline = false
-                state.retry()
-                while (state.onErrorPage) delay(5)
+                state.retryChapter()
+                while (state.scene === original) delay(5)
+                assertNull(state.chapterIssue)
                 assertEquals(desktop.members.last(), state.page?.book?.member)
             }
         } finally {
@@ -1497,9 +2367,9 @@ class WindowTest {
         }
     }
 
-    @Test fun stripReadsTheEntireTailBeforeRetryingOrSkippingABadPage() = runBlocking {
+    @Test fun stripReadsTheEntireTailBeforeRetryingOrTurningPastABadPage() = runBlocking {
         for (tv in listOf(false, true)) {
-            for (outcome in listOf("skip", "last", "retry", "busy", "offline")) {
+            for (outcome in listOf("turn", "last", "retry", "busy", "offline")) {
                 val temporary = outcome == "busy" || outcome == "offline"
                 val desktop = StripDesktop(listOf(1000), if (outcome == "last") 2 else 3)
                 desktop.failure = if (temporary) outcome else "bad_page"
@@ -1523,8 +2393,6 @@ class WindowTest {
                         advance()
                         if (temporary) {
                             assertEquals(outcome, state.problem?.code)
-                            state.skip()
-                            assertEquals(outcome, state.problem?.code)
                             assertEquals(320, state.scene!!.offset)
                             desktop.failure = null
                             state.pause()
@@ -1544,13 +2412,14 @@ class WindowTest {
                             if (outcome == "retry") {
                                 desktop.failure = null
                                 state.retry()
-                            } else state.skip()
+                            } else state.step(1)
                             if (outcome == "last") {
-                                while (state.notice.isEmpty() && state.problem == null) delay(10)
+                                assertEquals("bad_page", state.problem?.code)
+                                assertEquals("已到末页", state.notice)
                                 assertEquals(1, state.scene!!.pos.page)
                                 state.step(-1)
                                 while (tail === state.scene && state.problem == null) delay(10)
-                                assertTrue(state.scene!!.offset < tail.offset)
+                                assertEquals(600, state.scene!!.offset)
                             } else {
                                 while (tail === state.scene && state.problem == null) delay(10)
                                 assertEquals(if (outcome == "retry") 2 else 3, state.scene!!.pos.page)
@@ -1566,7 +2435,8 @@ class WindowTest {
     }
 
     private class StripDesktop(
-        private val heights: List<Int>, private val pages: Int = 1, readable: (Int) -> Boolean = { true },
+        private val heights: List<Int>, private val pages: Int = 1, private val strip: Boolean = true,
+        readable: (Int) -> Boolean = { true },
     ) : ViewerRemote {
         var failure: String? = null
         var replaced = -1
@@ -1574,6 +2444,9 @@ class WindowTest {
         private fun version(index: Int) = if (index == replaced) "new" else "v"
         val members = heights.indices.map { Member("chapter-$it", "id-$it", readable = readable(it)) }
         val sessions = mutableMapOf<String, Int>()
+        val downloads = mutableListOf<Pair<Int, Int>>()
+        var foregroundPages = 0
+        val checks = mutableListOf<Int>()
         val prefetched = CompletableDeferred<Unit>()
         private var sequence = 0
         override val computerId = "test"
@@ -1593,9 +2466,9 @@ class WindowTest {
                     val index = members.indexOfFirst { it.bookId == request.getString("bookId") }
                     val id = "session-${++sequence}"
                     sessions[id] = index
-                    return Json.encodeToString(Session(id, version(index), 1, members, pages, true, List(pages) { PageSize(100, heights[index], 1) }))
+                    return Json.encodeToString(Session(id, version(index), 1, members, pages, strip, List(pages) { PageSize(100, heights[index], 1) }))
                 }
-                "check" -> chapter(request)
+                "check" -> checks += chapter(request)
                 "close" -> sessions.remove(request.getString("session"))
                 else -> error(path)
             }
@@ -1606,7 +2479,8 @@ class WindowTest {
             val request = JSONObject(body)
             val index = chapter(request)
             if (request.getInt("page") == 2) failure?.let { throw ViewerFailure(it, it) }
-            if (request.getBoolean("prefetch")) prefetched.complete(Unit)
+            downloads += index to request.getInt("page")
+            if (request.getBoolean("prefetch")) prefetched.complete(Unit) else foregroundPages++
             val bitmap = Bitmap.createBitmap(100, heights[index], Bitmap.Config.ARGB_8888)
             val buffer = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, buffer)
@@ -1619,8 +2493,9 @@ class WindowTest {
         private val total: Int = 1, private val rejectPrefetch: Boolean = false, private val shortLast: Boolean = false,
         private val stripHeight: Int = 1000, private val partial: Boolean = false,
     ) : ViewerRemote {
-        var opens = 0
-        var pages = 0
+        val opened = mutableListOf<String>()
+        val downloaded = mutableListOf<String>()
+        val pages get() = downloaded.size
         val ready = CompletableDeferred<Unit>()
         val prepared = CompletableDeferred<Unit>()
         val checking = CompletableDeferred<Unit>()
@@ -1636,9 +2511,9 @@ class WindowTest {
                     JSONObject().put("width", 100).put("height", 100).put("parts", 1)).toString()
             }
             if (path != "open") return body
-            opens++
-            yield()
             val id = JSONObject(body).getString("bookId")
+            opened += id
+            yield()
             val strip = id != "fall"
             val sizes = List(total) {
                 if (partial && it >= total / 2) null
@@ -1648,9 +2523,9 @@ class WindowTest {
         }
 
         override suspend fun fetch(path: String, body: String): ViewerBytes {
-            pages++
-            yield()
             val request = JSONObject(body)
+            downloaded += request.getString("session")
+            yield()
             if (request.getBoolean("prefetch")) {
                 ready.await()
                 prepared.complete(Unit)

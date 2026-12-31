@@ -9,6 +9,7 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PixelCopy
+import android.view.WindowManager
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Box
@@ -16,21 +17,26 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ulleo.ucm.viewer.*
 import com.ulleo.ucm.viewer.shelf.Member
 import com.ulleo.ucm.viewer.shelf.ReadingProgress
 import com.ulleo.ucm.viewer.shelf.ReadingStart
+import com.ulleo.ucm.viewer.shelf.registration
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
-import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.*
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -94,6 +100,7 @@ class ReaderToolsTest {
         val wasInTouchMode = activity.window.decorView.isInTouchMode
         val prefs = test.context.getSharedPreferences("reader-tools-test", 0)
         prefs.edit().clear().apply()
+        val prefetch = mutableIntStateOf(3)
         val context = object : ContextWrapper(activity) {
             override fun getSharedPreferences(name: String, mode: Int) = prefs
         }
@@ -106,7 +113,10 @@ class ReaderToolsTest {
                         // The host connection form can still be dismissing its IME.
                         val bounds = if (short) Modifier.requiredHeight(210.dp) else Modifier
                         Box(bounds.consumeWindowInsets(WindowInsets.ime)) {
-                            ViewerTheme(tv) { ReaderScreen(remote, tv, ReadingStart("", member), onProgress, onBack) }
+                            ViewerTheme(tv) {
+                                ReaderScreen(remote, tv, ReadingStart("", member), onProgress, onBack,
+                                    prefetchAhead = prefetch.intValue, selectPrefetch = { prefetch.intValue = it })
+                            }
                         }
                     }
                 }
@@ -187,12 +197,12 @@ class ReaderToolsTest {
             await("第 1 页")
             activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
             await("第 2 页")
-            assertNotNull(find("1 / 3"))
+            assertEquals(listOf(1), history)
             test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
             ui.waitForIdle(150, 2000)
             assertNull(find("阅读进度"))
             activity.openTools()
-            await("第 1 页")
+            await("1 / 3")
             activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
             activity.confirm()
             await("2 / 3")
@@ -242,7 +252,10 @@ class ReaderToolsTest {
                 val y = view.height / 2
                 PixelCopy.request(activity.window, Rect(x, y, x + 1, y + 1), pixel, { result.complete(it) }, view.handler)
                 assertEquals(PixelCopy.SUCCESS, result.get(3, TimeUnit.SECONDS))
-                assertEquals(Color.DKGRAY, pixel.getPixel(0, 0))
+                val background = pixel.getPixel(0, 0)
+                assertTrue(Color.red(background) < 40 && Color.green(background) < 50 && Color.blue(background) < 60)
+                assertNull(find("跳过此页"))
+                assertNull(find("返回详情"))
                 assertEquals(listOf(1), history)
                 next()
                 await("3 / 3")
@@ -253,7 +266,7 @@ class ReaderToolsTest {
         }
     }
 
-    @Test fun televisionPageFailureDismissesPreviewAndReturnsOnFirstBack() {
+    @Test fun televisionPageFailureKeepsTheActivePreviewUntilBack() {
         val ready = CompletableDeferred<Unit>()
         var left = false
         inReader(slowSecondPage(ready), tv = true, onBack = { left = true }) { activity ->
@@ -263,6 +276,10 @@ class ReaderToolsTest {
             activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
             await("第 3 页")
             ready.completeExceptionally(ViewerFailure("offline", "连接已断开"))
+            await("连接已断开")
+            await("阅读进度", focused = true)
+            await("第 3 页")
+            test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
             await("重试", focused = true)
             assertNull(find("阅读进度"))
             assertFalse(left)
@@ -273,11 +290,13 @@ class ReaderToolsTest {
 
     private fun book(
         total: Int, members: List<Member> = listOf(member), remote: ViewerRemote = desktop,
+        stripBook: String? = null,
     ) = object : ViewerRemote by remote {
         override suspend fun post(path: String, body: String): String {
             if (path != "open") return desktop.post(path, body)
-            return Json.encodeToString(Session(JSONObject(body).getString("bookId"), "v", 1, members, total,
-                false, List(total) { PageSize(300, 100, 1) }))
+            val id = JSONObject(body).getString("bookId")
+            return Json.encodeToString(Session(id, "v", 1, members, total,
+                id == stripBook, List(total) { PageSize(300, 100, 1) }))
         }
     }
 
@@ -303,7 +322,7 @@ class ReaderToolsTest {
             shown.get(3, TimeUnit.SECONDS)
             SystemClock.sleep(400)
             assertNotNull(find("第 $page 页"))
-            assertNotNull(find("2 / 60"))
+            assertNull(find("2 / 60"))
             activity.remoteKey(KeyEvent.KEYCODE_DPAD_LEFT)
             await("第 ${page - 1} 页")
             activity.confirm()
@@ -312,48 +331,396 @@ class ReaderToolsTest {
     }
 
     @Test fun televisionModesAndChapterControlsFollowFocus() {
-        val second = Member("other", "other-path", "合成第二章", readable = true)
-        inReader(book(3, listOf(member, second)), tv = true, short = true) { activity ->
+        val first = Member("before", "before-path", "合成第一章", readable = true)
+        val last = Member("other", "other-path", "合成末章", readable = true)
+        inReader(book(3, listOf(first, member, last)), tv = true, short = true) { activity ->
             fun focus(code: Int, label: String) {
                 activity.remoteKey(code)
                 await(label, focused = true)
             }
-            activity.openTools()
-            focus(KeyEvent.KEYCODE_DPAD_DOWN, "自动识别")
-            focus(KeyEvent.KEYCODE_DPAD_DOWN, "适宽")
-            activity.confirm()
-            activity.openTools()
-            focus(KeyEvent.KEYCODE_DPAD_DOWN, "自动识别")
-            focus(KeyEvent.KEYCODE_DPAD_DOWN, "整页")
-            focus(KeyEvent.KEYCODE_DPAD_UP, "自动识别")
+            focus(KeyEvent.KEYCODE_MENU, "自动识别")
+            await("阅读模式")
+            assertNull(find("音量键翻页"))
+            assertNull(find("长按音量键平滑滚动"))
+            assertNull(find("刷新率"))
+            assertNull(find("阅读进度"))
             focus(KeyEvent.KEYCODE_DPAD_RIGHT, "左右翻页")
             focus(KeyEvent.KEYCODE_DPAD_RIGHT, "上下连读")
-            activity.confirm()
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_CENTER)
+            ui.waitForIdle(200, 3000)
+            assertNull(find("普通页显示"))
+            activity.remoteKey(KeyEvent.KEYCODE_MENU)
+            ui.waitForIdle(200, 3000)
+            assertNull(find("阅读设置"))
             activity.openTools()
-            focus(KeyEvent.KEYCODE_DPAD_DOWN, "自动识别")
-            focus(KeyEvent.KEYCODE_DPAD_DOWN, "继续阅读")
-            focus(KeyEvent.KEYCODE_DPAD_RIGHT, "下一章")
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+            await("第 2 页")
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "下一章")
+            await("1 / 3")
+            await("下一章 · 合成末章")
+            focus(KeyEvent.KEYCODE_DPAD_LEFT, "上一章")
+            await("上一章 · 合成第一章")
+            focus(KeyEvent.KEYCODE_DPAD_UP, "阅读进度")
+            focus(KeyEvent.KEYCODE_DPAD_UP, "阅读设置")
+            focus(KeyEvent.KEYCODE_DPAD_CENTER, "上下连读")
+            test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+            await("阅读设置", focused = true)
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "阅读进度")
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "下一章")
+            focus(KeyEvent.KEYCODE_MENU, "上下连读")
+            focus(KeyEvent.KEYCODE_MENU, "下一章")
             activity.confirm()
+            await(last.title)
+            focus(KeyEvent.KEYCODE_MENU, "上下连读")
+            val prefs = test.context.getSharedPreferences("reader-tools-test", 0)
+            val key = "tv/test/work/target/${last.registration}"
+            assertFalse(prefs.contains(key))
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_CENTER)
+            assertEquals(ReadingMode.Strip.name, prefs.getString(key, null))
+            activity.remoteKey(KeyEvent.KEYCODE_MENU)
+            ui.waitForIdle(200, 3000)
             activity.openTools()
-            await(second.title)
-            focus(KeyEvent.KEYCODE_DPAD_DOWN, "自动识别")
-            focus(KeyEvent.KEYCODE_DPAD_DOWN, "适宽")
+            focus(KeyEvent.KEYCODE_DPAD_DOWN, "上一章")
+            await("已是末章 · 上一章 · 合成测试")
             activity.confirm()
-            activity.openTools()
-            focus(KeyEvent.KEYCODE_DPAD_DOWN, "自动识别")
-            focus(KeyEvent.KEYCODE_DPAD_DOWN, "整页")
-            focus(KeyEvent.KEYCODE_DPAD_RIGHT, "上一章")
-            activity.confirm()
-            activity.openTools()
             await(member.title)
-            focus(KeyEvent.KEYCODE_DPAD_DOWN, "自动识别")
-            focus(KeyEvent.KEYCODE_DPAD_DOWN, "继续阅读")
+        }
+    }
+
+    @Test fun singlePageStillAllowsChaptersAndSettingsWithoutAnExtraPage() {
+        val last = Member("other", "other-path", "合成末章", readable = true)
+        inReader(book(1, listOf(member, last)), tv = true, total = 1) { activity ->
+            activity.openTools()
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_DOWN)
+            await("下一章", focused = true)
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_LEFT)
+            await("下一章", focused = true)
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_UP)
+            await("阅读进度", focused = true)
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_UP)
+            await("阅读设置", focused = true)
+        }
+    }
+
+    @Test fun settingsChangePrefetchAndDisplayWithoutReopeningTheBook() = inReader { activity ->
+        activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+        await("2 / 3")
+        activity.remoteKey(KeyEvent.KEYCODE_MENU)
+        click("阅读设置")
+        await("阅读模式")
+        await("普通页显示")
+        await("刷新率")
+        val prefs = test.context.getSharedPreferences("reader-tools-test", 0)
+        click("跟随系统")
+        assertFalse(prefs.getBoolean("dynamicRefresh", true))
+        click("适宽")
+        click("5 + 1")
+        await("后续 5 页，之前 1 页")
+        click("动态高刷")
+        assertTrue(prefs.getBoolean("dynamicRefresh", false))
+        click("页码常显")
+        click("时间常显")
+        click("关闭设置")
+        await("2 / 3")
+        assertNull(find("当前时间"))
+        test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+        ui.waitForIdle(200, 3000)
+        assertNull(find("2 / 3"))
+        activity.remoteKey(KeyEvent.KEYCODE_MENU)
+        await("2 / 3")
+        assertNull(find("返回"))
+    }
+
+    @Test fun televisionCanOpenSettingsOrTurnWhileRetrying() {
+        val retry = CompletableDeferred<Unit>()
+        val broken = object : ViewerRemote by desktop {
+            var failed = false
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                val payload = JSONObject(body)
+                if (payload.getInt("page") == 2) {
+                    if (failed) retry.await()
+                    else {
+                        failed = !payload.getBoolean("prefetch")
+                        throw ViewerFailure("bad_page", "合成坏页")
+                    }
+                }
+                return desktop.fetch(path, body)
+            }
+        }
+        inReader(broken, tv = true) { activity ->
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+            await("重试", focused = true)
+            activity.remoteKey(KeyEvent.KEYCODE_MENU)
+            await("自动识别", focused = true)
+            activity.remoteKey(KeyEvent.KEYCODE_MENU)
+            await("重试", focused = true)
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("重试中")
+            activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)
+            await("3 / 3")
+            retry.complete(Unit)
+            ui.waitForIdle(250, 3000)
+            assertNotNull(find("3 / 3"))
+        }
+    }
+
+    private fun stripKeys(remote: ViewerRemote, check: suspend (ReaderState, Boolean, BroadcastFrameClock) -> Unit) = runBlocking {
+        for (tv in listOf(true, false)) withTimeout(5000) {
+            val prefs = test.context.getSharedPreferences("strip-keys-test", 0)
+            prefs.edit().clear().putBoolean("volume", true).putBoolean("smoothVolume", true).apply()
+            val frames = BroadcastFrameClock()
+            val state = ReaderState(this + frames, remote, prefs, ReadingStart("series", member), tv, prefetchAhead = 0) {}
+            try {
+                state.resume()
+                state.resize(IntSize(300, 100))
+                while (state.scene == null) delay(1)
+                if (state.scene?.strip != true) state.layout(ReadingMode.Strip)
+                while (state.scene?.strip != true) delay(1)
+                state.tools = !tv
+                check(state, tv, frames)
+            } finally {
+                state.close()
+            }
+        }
+    }
+
+    private suspend fun BroadcastFrameClock.frame(millis: Long) {
+        while (!hasAwaiters) delay(1)
+        sendFrame(millis * 1_000_000)
+        yield()
+    }
+
+    @Test fun stripKeysTapOnReleaseAndHoldAtConstantSpeedAcrossPagesAndChapters() {
+        val last = Member("last", "last-path", "合成末章", readable = true)
+        stripKeys(book(2, listOf(member, last))) { state, tv, frames ->
+            fun key(direction: Int, down: Boolean, repeat: Int = 0) = state.readingKey(direction, down, repeat, vertical = tv)
+            assertEquals(!tv, state.dynamicRefresh)
+            key(1, true)
+            delay(50)
+            assertFalse(state.highRefreshRequested)
+            assertEquals(0f, state.stripPreview, 0f)
+            assertEquals(0, state.scene!!.offset)
+            key(1, false)
+            while (state.scene!!.offset != 80) delay(1)
+            assertFalse(state.highRefreshRequested)
+            key(1, true)
+            frames.frame(0)
+            assertEquals(!tv, state.highRefreshRequested)
+            key(1, true, repeat = 1)
+            key(1, true)
+            // 100 px per screen, 50 ms per frame. No jump at hold onset.
+            for (i in 1..35) {
+                frames.frame(i * 50L)
+                assertEquals(!tv, state.highRefreshRequested)
+                while (!frames.hasAwaiters) delay(1)
+                val current = state.scene!!
+                assertEquals(80 + 4 * i, state.index * 200 + (current.pos.page - 1) * 100 + current.offset)
+            }
+            key(-1, true)
+            key(1, false)
+            assertEquals(!tv, state.highRefreshRequested)
+            for (i in 0..10) frames.frame(2000 + i * 50L)
+            while (!frames.hasAwaiters) delay(1)
+            key(-1, false)
+            assertEquals(!tv, state.highRefreshRequested)
+            val stopped = state.scene!!
+            assertEquals(member, stopped.pos.book.member)
+            assertEquals(2, stopped.pos.page)
+            assertEquals(80, stopped.offset)
+            frames.sendFrame(3_000_000_000L)
+            yield()
+            withTimeout(1000) { while (state.highRefreshRequested) delay(10) }
+            assertSame(stopped, state.scene)
+
+            key(-1, true)
+            state.releaseKey()
+            key(-1, false)
+            assertEquals(0f, state.stripPreview, 0f)
+            assertSame(stopped, state.scene)
+            // Horizontal TV keys and the original phone setting still step on key-down.
+            if (!tv) state.toggleSmoothVolume()
+            state.readingKey(-1, true, 0)
+            while (state.scene!!.offset != 0) delay(1)
+            state.readingKey(-1, false, 0)
+            assertFalse(state.highRefreshRequested)
+        }
+    }
+
+    @Test fun refreshResumesForTheSlideAfterHoldingAPageStill() = phonePage { state, frames ->
+        state.beginGesture()
+        state.swipe(-40f)
+        assertTrue(state.highRefreshRequested)
+        while (state.highRefreshRequested) delay(10)
+        state.settle(false)
+        frames.frame(0)
+        frames.frame(50)
+        assertTrue(state.highRefreshRequested)
+        frames.frame(200)
+        assertEquals(0f, state.drag, 0f)
+        while (state.highRefreshRequested) delay(10)
+    }
+
+    @Test fun stationaryPinchDoesNotRequestRefreshButZoomAndPanDo() = phonePage { state, _ ->
+        val center = Offset(150f, 50f)
+        state.zoom(1f, Offset.Zero, center)
+        assertFalse(state.highRefreshRequested)
+        state.zoom(2f, Offset.Zero, center)
+        assertTrue(state.highRefreshRequested)
+        while (state.highRefreshRequested) delay(10)
+        state.panZoomed(Offset(10f, 0f), true)
+        assertTrue(state.highRefreshRequested)
+    }
+
+    private fun phonePage(check: suspend (ReaderState, BroadcastFrameClock) -> Unit) = runBlocking {
+        val prefs = test.context.getSharedPreferences("refresh-page", 0)
+        val frames = BroadcastFrameClock()
+        val state = ReaderState(this + frames, desktop, prefs, ReadingStart("", member), false) {}
+        try {
+            withTimeout(3000) {
+                state.resume()
+                state.resize(IntSize(300, 100))
+                while (state.scene == null) delay(1)
+                check(state, frames)
+            }
+        } finally {
+            state.close()
+        }
+    }
+
+    @Test fun windowRefreshUsesAnAdvertisedRateAndRestoresOnlyItsOwnHint() {
+        val window = WindowManager.LayoutParams()
+        val writes = mutableListOf<Float>()
+        fun request(vararg rates: Float) = window.preferReadingRate(rates) { writes.add(it.preferredRefreshRate) }
+        request()()
+        request(59.94f, 60f)()
+        window.preferredDisplayModeId = 3
+        request(60f, 120f)()
+        assertTrue(writes.isEmpty())
+        window.preferredDisplayModeId = 0
+        window.preferredRefreshRate = 60f
+        val restore = request(119.88f, 90f, 60f)
+        assertEquals(listOf(119.88f), writes)
+        restore()
+        assertEquals(listOf(119.88f, 60f), writes)
+        val release = request(60f, 144f)
+        window.preferredRefreshRate = 90f
+        release()
+        assertEquals(90f, window.preferredRefreshRate, 0f)
+        assertEquals(listOf(119.88f, 60f, 144f), writes)
+    }
+
+    @Test fun phoneRefreshRequestStopsImmediatelyWhenDisabledOrPaused() = stripKeys(desktop) { state, tv, frames ->
+        if (tv) return@stripKeys
+        state.readingKey(1, true, 0)
+        frames.frame(0)
+        assertTrue(state.highRefreshRequested)
+        state.selectRefresh(false)
+        assertFalse(state.highRefreshRequested)
+        frames.frame(50)
+        assertFalse(state.highRefreshRequested)
+        state.readingKey(1, false, 0)
+        state.selectRefresh(true)
+        state.readingKey(1, true, 0)
+        frames.frame(100)
+        assertTrue(state.highRefreshRequested)
+        state.pause()
+        assertFalse(state.highRefreshRequested)
+    }
+
+    @Test fun automaticStripHoldsCrossOrdinaryChaptersInBothDirections() {
+        val first = Member("first", "first-path", readable = true)
+        val last = Member("last", "last-path", readable = true)
+        val remote = book(1, listOf(first, member, last), stripBook = member.bookId)
+        stripKeys(remote) { state, tv, frames ->
+            var time = 0L
+            suspend fun hold(direction: Int, count: Int) {
+                state.readingKey(direction, true, 0, vertical = tv)
+                repeat(count + 1) {
+                    frames.frame(time)
+                    time += 50
+                }
+                while (!frames.hasAwaiters) delay(1)
+                state.readingKey(direction, false, 0, vertical = tv)
+            }
+            hold(1, 25)
+            assertEquals(last, state.page!!.book.member)
+            assertTrue(state.scene!!.strip)
+            hold(-1, 30)
+            assertEquals(first, state.page!!.book.member)
+            assertEquals(80, state.scene!!.offset)
+            assertTrue(state.scene!!.strip)
+        }
+    }
+
+    @Test fun failedChapterDuringAHoldRetainsTheLastFrameAndRetriesOnce() {
+        val last = Member("last", "last-path", readable = true)
+        val books = book(1, listOf(member, last))
+        var offline = true
+        val remote = object : ViewerRemote by books {
+            override suspend fun post(path: String, body: String): String {
+                if (offline && path == "open" && JSONObject(body).getString("bookId") == last.bookId)
+                    throw ViewerFailure("offline", "连接已断开")
+                return books.post(path, body)
+            }
+        }
+        stripKeys(remote) { state, tv, frames ->
+            offline = true
+            val original = state.scene
+            state.readingKey(1, true, 0, vertical = tv)
+            frames.frame(0)
+            frames.frame(50)
+            while (state.chapterIssue == null) delay(1)
+            assertSame(original, state.scene)
+            assertEquals(0f, state.stripPreview, 0f)
+            state.readingKey(1, false, 0, vertical = tv)
+            offline = false
+            state.retryChapter()
+            while (state.scene === original) delay(1)
+            assertTrue(state.scene!!.acrossChapters)
+            assertEquals(4, state.scene!!.offset)
+            assertFalse(frames.hasAwaiters)
+        }
+    }
+
+    @Test fun releasingAStripKeyWithdrawsOnlyItsPendingFrameAndFailuresStopTheHold() {
+        val waiting = mutableListOf<CompletableDeferred<Unit>>()
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                if (JSONObject(body).getInt("page") == 2) CompletableDeferred<Unit>().also { waiting += it }.await()
+                return desktop.fetch(path, body)
+            }
+        }
+        stripKeys(remote) { state, tv, frames ->
+            val original = state.scene
+            for (release in listOf(true, false)) {
+                waiting.clear()
+                state.readingKey(1, true, 0, vertical = tv)
+                frames.frame(if (release) 0 else 1000)
+                frames.frame(if (release) 50 else 1050)
+                while (waiting.isEmpty()) delay(1)
+                assertEquals(0f, state.stripPreview, 0f)
+                assertFalse(frames.hasAwaiters)
+                if (release) state.readingKey(1, false, 0, vertical = tv)
+                waiting.single().completeExceptionally(ViewerFailure("bad_page", "合成坏页"))
+                yield()
+                if (release) {
+                    assertNull(state.problem)
+                    assertSame(original, state.scene)
+                    assertEquals(0f, state.stripPreview, 0f)
+                } else {
+                    while (state.problem == null) delay(1)
+                    assertEquals("bad_page", state.problem?.code)
+                    assertEquals(2, state.page?.page)
+                    assertFalse(frames.hasAwaiters)
+                }
+            }
         }
     }
 
     @Test fun holdingVolumeRepeatsWithoutAndroidKeyRepeatsAndStopsOnRelease() {
         val ready = CompletableDeferred<Unit>()
-        inReader(slowSecondPage(ready)) { activity ->
+        val third = CompletableFuture<Unit>()
+        inReader(slowSecondPage(ready), onProgress = { if (it.page == 3) third.complete(Unit) }) { activity ->
             fun key(code: Int, action: Int) {
                 test.runOnMainSync { assertTrue(activity.window.superDispatchKeyEvent(KeyEvent(action, code))) }
             }
@@ -362,8 +729,7 @@ class ReaderToolsTest {
             click("阅读设置")
             click("音量键翻页")
             key(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_DOWN)
-            await("2 / 3")
-            await("3 / 3")
+            third.get(5, TimeUnit.SECONDS)
             key(KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.ACTION_UP)
             ready.complete(Unit)
             assertNotNull(find("音量键翻页"))
@@ -390,6 +756,8 @@ class ReaderToolsTest {
             key(KeyEvent.KEYCODE_MENU)
             click("阅读设置")
             click("音量键翻页")
+            click("关闭设置")
+            await("阅读进度")
             key(KeyEvent.KEYCODE_VOLUME_DOWN)
             val ring = Rect().also { await("正在读取").getBoundsInScreen(it) }
             val page = Rect().also { await("2 / 3").getBoundsInScreen(it) }
@@ -400,7 +768,32 @@ class ReaderToolsTest {
             ui.waitForIdle(200, 3000)
             assertNotNull(find("3 / 3"))
             assertNull(find("正在读取"))
-            assertNotNull(find("音量键翻页"))
+            assertNotNull(find("阅读进度"))
+        }
+    }
+
+    @Test fun firstFrameHintWaitsForSettingsAndLeavesWithThePage() {
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                val page = desktop.fetch(path, body)
+                return if (page.imageId == "2") page.copy(contentType = "image/png; ucm-first-frame=1") else page
+            }
+        }
+        val hint = "动图无法播放，已显示静态首帧"
+        inReader(remote) { activity ->
+            activity.remoteKey(KeyEvent.KEYCODE_MENU)
+            click("阅读设置")
+            click("音量键翻页")
+            activity.remoteKey(KeyEvent.KEYCODE_VOLUME_DOWN)
+            SystemClock.sleep(2000)
+            assertNull(find(hint))
+            test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+            await("2 / 3")
+            test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+            await(hint)
+            activity.remoteKey(KeyEvent.KEYCODE_VOLUME_DOWN)
+            await("3 / 3")
+            assertNull(find(hint))
         }
     }
 
@@ -418,12 +811,19 @@ class ReaderToolsTest {
         assertNull(find("音量键翻页"))
         click("阅读设置")
         await("音量键翻页")
+        assertNull(find("长按音量键平滑滚动"))
         key(KeyEvent.KEYCODE_VOLUME_DOWN, consumed = false)
         click("音量键翻页")
+        click("长按音量键平滑滚动")
+        click("音量键翻页")
+        ui.waitForIdle(200, 3000)
+        assertNull(find("长按音量键平滑滚动"))
+        click("音量键翻页")
+        await("长按音量键平滑滚动")
         key(KeyEvent.KEYCODE_VOLUME_DOWN)
-        await("2 / 3")
         assertNotNull(find("音量键翻页"))
         test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+        await("2 / 3")
         key(KeyEvent.KEYCODE_VOLUME_UP)
         await("1 / 3")
         assertNull(find("音量键翻页"))

@@ -7,17 +7,22 @@ import com.ulleo.ucm.viewer.shelf.Member
 import com.ulleo.ucm.viewer.shelf.ReadingStart
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
 
 @Serializable
-internal data class PageSize(val width: Int, val height: Int, val parts: Int) {
+internal data class PageSize(val width: Int, val height: Int, val parts: Int, val apng: Boolean = false) {
     // Every part covers at least one source row. An unreadable page keeps one placeholder.
     fun validParts() = (width > 0 && parts in 1..height) || (width == 0 && height == 0 && parts == 1)
 }
@@ -28,7 +33,7 @@ internal class Session(
     val members: List<Member>, val total: Int, val strip: Boolean, val pages: List<PageSize?>,
 )
 
-internal class Book(val member: Member, val data: Session) {
+internal class Book(val member: Member, val data: Session, val orderIndex: Int = 0) {
     val sizes = data.pages.toMutableList()
 
     fun position(page: Int) = Position(this, when (page) {
@@ -40,7 +45,15 @@ internal class Book(val member: Member, val data: Session) {
 
 internal data class Position(val book: Book, val page: Int) {
     val size get() = checkNotNull(book.sizes[page - 1])
+    fun key(part: Int) = PartKey(book.member.pathId, book.member.bookId, book.data.packageVersion, page, part, size.apng)
 }
+
+// An extended prefetch may release a short chapter before it becomes visible.
+// Keep the bytes under the same identity as PageCache, without retaining its
+// whole Session. The authorization below still belongs to one open session.
+internal data class PartKey(
+    val pathId: String, val bookId: String, val version: String, val page: Int, val part: Int, val apng: Boolean,
+)
 
 internal class Reader(
     private val remote: ViewerRemote, private val entry: ReadingStart,
@@ -54,7 +67,7 @@ internal class Reader(
 
     private val transfers = Semaphore(2)
     // Only a page transfer or check in this session starts the reuse interval.
-    private inner class Prepared(val data: ViewerBytes) {
+    private inner class Prepared(val data: ViewerBytes, var session: String) {
         var received = clock()
         var lastRead = 0L
         var width = -1
@@ -70,16 +83,30 @@ internal class Reader(
     private val budget = if (tv) minOf(24L shl 20, heap / 12).toInt() else minOf(32L shl 20, heap / 8).toInt()
     private val bitmapBudget = minOf(48L shl 20, heap / 6).toInt()
     private var readOrder = 0L
-    private val prepared = LinkedHashMap<Pair<Position, Int>, Prepared>(8, .75f, true)
+    private val prepared = LinkedHashMap<PartKey, Prepared>(8, .75f, true)
     var visibleBook: Book? = null
 
-    fun clearPrepared() = prepared.clear()
+    // Opening an existing session already checks its entry part. Only the
+    // immediately following foreground read of that exact position, in the
+    // same operation, can consume this check. Never use it for a disk hit.
+    private class EntryCheck(val pos: Position, val part: Int, val job: Job, val time: Long)
+    private var entryCheck: EntryCheck? = null
+    fun clearPrepared() {
+        entryCheck = null
+        prepared.clear()
+    }
 
+    fun preparedEdge(pos: Position, direction: Int): Boolean {
+        val size = pos.book.sizes[pos.page - 1] ?: return false
+        return pos.key(if (direction > 0) 0 else size.parts - 1) in prepared
+    }
+
+    private fun recent(time: Long) = clock() - time < 30_000_000_000L
     private fun Prepared.fresh(pos: Position) =
-        pos.book === visibleBook && clock() - received < 30_000_000_000L
+        pos.book === visibleBook && session == pos.book.data.session && recent(received)
 
     fun ready(scene: Scene) = scene.tiles.all { (slice) ->
-        prepared[slice.pos to slice.part]?.fresh(slice.pos) == true
+        prepared[slice.pos.key(slice.part)]?.fresh(slice.pos) == true
     }
 
     suspend fun recheckVisible(scene: Scene, sample: Slice) {
@@ -88,22 +115,22 @@ internal class Reader(
         // extend the first chapter's permission to reuse its visible parts.
         val now = clock()
         for ((slice) in scene.tiles) {
-            if (slice.pos.book === sample.pos.book) prepared[slice.pos to slice.part]?.received = now
+            if (slice.pos.book === sample.pos.book) prepared[slice.pos.key(slice.part)]?.received = now
         }
     }
 
     // Keep this order local to one pass. A cancelled prefetch must not
     // leave stale priorities on the next page or keep an old book alive.
     class PrefetchOrder(scene: Scene) {
-        val visible = scene.tiles.map { it.slice.pos to it.slice.part }
-        val neighbours = mutableListOf<Pair<Position, Int>>()
-        val further = mutableListOf<Pair<Position, Int>>()
+        val visible = scene.tiles.map { it.slice.pos.key(it.slice.part) }
+        val neighbours = mutableListOf<PartKey>()
+        val further = mutableListOf<PartKey>()
     }
 
-    private fun store(key: Pair<Position, Int>, entry: Prepared, order: PrefetchOrder? = null) {
+    private fun store(key: PartKey, entry: Prepared, order: PrefetchOrder? = null) {
         if (entry.data.bytes.size > budget) return
         prepared[key] = entry
-        if (!tv) return trimPhone()
+        if (!tv) return trimPhone(order)
         if (prepared.size <= 5 && prepared.values.sumOf { it.data.bytes.size + it.bitmapBytes } <= budget) return
         val neighbours = order?.neighbours.orEmpty()
         val priority = buildSet {
@@ -135,14 +162,18 @@ internal class Reader(
         others.forEach(::keepPicture)
     }
 
-    private fun trimPhone() {
+    private fun trimPhone(order: PrefetchOrder?) {
         var bytes = prepared.values.sumOf { it.data.bytes.size }
         var bitmapBytes = prepared.values.sumOf { it.bitmapBytes }
         var pictures = prepared.values.count { it.picture != null }
         if (bytes <= budget && prepared.size <= 64 && bitmapBytes <= bitmapBudget && pictures <= 5) return
-        // Prefetch touches four neighbours on each turn. Protect the current
-        // part and two recent foreground reads before applying normal LRU.
-        val oldestFirst = prepared.entries.sortedBy { (_, item) -> if (item.recent) item.lastRead else 0L }
+        // Protect the last three foreground reads, then this pass's next,
+        // previous and farther parts. Unranked entries keep their LRU order.
+        val evictionOrder = order?.let { (it.neighbours + it.further).asReversed() }.orEmpty()
+        val oldestFirst = prepared.entries.sortedWith(compareBy(
+            { if (it.value.recent) it.value.lastRead else 0L },
+            { evictionOrder.indexOf(it.key) },
+        ))
         for ((key, item) in oldestFirst) {
             if (bytes > budget || prepared.size > 64) {
                 prepared.remove(key)
@@ -189,10 +220,16 @@ internal class Reader(
     }
 
     private suspend fun cached(pos: Position, part: Int, prefetch: Boolean): Prepared? {
-        val hit = prepared[pos to part]
+        val entry = if (prefetch) null else entryCheck.also { entryCheck = null }
+        val hit = prepared[pos.key(part)]
         if (hit != null) {
-            if (!prefetch && !hit.fresh(pos)) {
-                check(pos, part)
+            if (entry != null && pos === entry.pos && part == entry.part &&
+                currentCoroutineContext().job === entry.job && recent(entry.time)) {
+                hit.session = pos.book.data.session
+                hit.received = entry.time
+            } else if (hit.session != pos.book.data.session || !prefetch && !hit.fresh(pos)) {
+                check(pos, part, prefetch)
+                hit.session = pos.book.data.session
                 hit.received = clock()
             }
             return hit
@@ -201,31 +238,31 @@ internal class Reader(
         // A disk hit has no prior authorization in this session. Check the
         // exact package and part before decoding or publishing it in memory.
         check(pos, part, prefetch)
-        return Prepared(bytes)
+        return Prepared(bytes, pos.book.data.session)
     }
 
     private suspend fun download(pos: Position, part: Int): Prepared {
-        val entry = Prepared(fetch(pos, part, false))
+        val entry = Prepared(fetch(pos, part, false), pos.book.data.session)
         pageCache?.store(pos, part, entry.data)
         return entry
     }
 
     suspend fun prefetch(pos: Position, part: Int, width: Int = 0, distant: Boolean = false,
         order: PrefetchOrder? = null) {
-        val key = pos to part
+        val key = pos.key(part)
         if (width > 0) order?.neighbours?.add(key) else if (!distant) order?.further?.add(key)
         if (distant && key !in prepared && pageCache != null) {
             // An extended preload must not displace the immediate neighbours.
             // Leave existing files on disk until a checked read is needed.
             if (pageCache.contains(pos, part)) return
-            val entry = Prepared(fetch(pos, part, true))
+            val entry = Prepared(fetch(pos, part, true), pos.book.data.session)
             if (!tv && prepared.size < 64 &&
                 prepared.values.sumOf { it.data.bytes.size } + entry.data.bytes.size <= budget) store(key, entry)
             pageCache.store(pos, part, entry.data)
             return
         }
         val hit = cached(pos, part, true)
-        val entry = hit ?: Prepared(fetch(pos, part, true))
+        val entry = hit ?: Prepared(fetch(pos, part, true), pos.book.data.session)
         // A turn can cancel disk I/O or decoding. Publish the verified bytes
         // first so cancellation never forces a second download.
         store(key, entry, order)
@@ -253,7 +290,7 @@ internal class Reader(
     }
 
     suspend fun discard(pos: Position, part: Int) {
-        prepared.remove(pos to part)
+        prepared.remove(pos.key(part))
         pageCache?.discard(pos, part)
     }
 
@@ -263,7 +300,7 @@ internal class Reader(
     suspend fun picture(slice: Slice): Picture = picture(slice, cached(slice.pos, slice.part, false))
 
     private suspend fun picture(slice: Slice, hit: Prepared?): Picture {
-        val key = slice.pos to slice.part
+        val key = slice.pos.key(slice.part)
         if (hit != null && hit.width == slice.width) hit.picture?.let {
             hit.lastRead = ++readOrder
             return it
@@ -285,10 +322,15 @@ internal class Reader(
     }
 
     private val sessions = LinkedHashMap<String, Book>(4, .75f, true)
+    // Claim a reused session before its check can suspend. An older,
+    // cancelled operation must leave the new operation's books alone.
+    private val pending = mutableMapOf<Book, Job>()
+    private var displayed = emptySet<Book>()
 
-    private suspend fun release(book: Book) {
-        prepared.keys.removeAll { it.first.book == book }
-        val request = JSONObject().put("session", book.data.session)
+    fun holdsSessions(job: Job) = job in pending.values
+
+    private suspend fun release(session: String) {
+        val request = JSONObject().put("session", session)
         try {
             remote.post("close", request.toString())
         } catch (_: ViewerFailure) {
@@ -296,48 +338,85 @@ internal class Reader(
         }
     }
 
-    // A strip can span several chapters. Evict only after assembling
-    // the window, keeping two adjacent books as well.
-    suspend fun retain(visible: Set<Book>) {
-        val retired = sessions.values.filterNot { it in visible }.dropLast(2)
-        for (book in retired) {
-            sessions.remove(book.member.pathId)
-            release(book)
+    suspend fun retain(visible: Set<Book>, prefetch: Boolean = false, cursor: Book? = null) {
+        val job = currentCoroutineContext().job
+        if (!job.isActive && !holdsSessions(job)) return
+        if (entryCheck?.job === job) entryCheck = null
+        pending.entries.removeAll { it.value === job || !it.value.isActive }
+        if (cursor != null) pending[cursor] = job
+        if (!prefetch) displayed = visible
+        // A cancelled prefetch may finish after a new scene has been shown.
+        val window = displayed.ifEmpty { visible }
+        val spare = sessions.values.filterNot { it in window || it in pending }
+        if (spare.size <= 2) return
+        // Retain one book on either side. Opening farther chapters more
+        // recently must not displace the chapter we just scrolled out of.
+        val first = window.minOfOrNull { it.orderIndex } ?: -1
+        val last = window.maxOfOrNull { it.orderIndex } ?: -1
+        val before = spare.filter { it.orderIndex < first }.maxByOrNull { it.orderIndex }
+        val after = spare.filter { it.orderIndex > last }.minByOrNull { it.orderIndex }
+        val retired = spare.sortedBy { it === before || it === after }.dropLast(2)
+        // Detach the complete selection before the first network suspension.
+        // A newer request may immediately open a fresh session for that path.
+        for (book in retired) sessions.remove(book.member.pathId, book)
+        withContext(NonCancellable) {
+            for (book in retired) withTimeoutOrNull(1800) { release(book.data.session) }
         }
     }
 
     suspend fun close() {
-        prepared.clear()
+        clearPrepared()
+        visibleBook = null
+        pending.clear()
+        displayed = emptySet()
         val old = sessions.values.toList()
         sessions.clear()
-        for (book in old) release(book)
+        for (book in old) release(book.data.session)
     }
 
     private suspend fun open(member: Member, page: Int = 1, prefetch: Boolean = false): Position {
         if (!member.readable) throw ViewerFailure("unavailable", member.reason)
+        if (!prefetch) entryCheck = null
         sessions[member.pathId]?.let {
             valid(it.member.bookId == member.bookId)
+            pending[it] = currentCoroutineContext().job
             // Check eligibility while automatic navigation can still skip a
             // withdrawn chapter. Page delivery retains its own operation check.
             val pos = it.position(page)
-            if (!prefetch || it.sizes[pos.page - 1] == null) check(pos, 0, prefetch)
+            val size = it.sizes[pos.page - 1]
+            if (!prefetch) {
+                val part = if (page == -1 && size != null) size.parts - 1 else 0
+                check(pos, part)
+                if (pos.key(part) in prepared) entryCheck = EntryCheck(pos, part, currentCoroutineContext().job, clock())
+            } else if (size == null) check(pos, 0, prefetch = true)
             return pos
         }
         val body = JSONObject().put("bookId", member.bookId)
             .put("seriesId", entry.seriesId).put("pathId", member.pathId)
             .put("prefetch", prefetch).put("operation", "partial").put("page", page)
         val response = remote.post("open", body.toString())
-        val data = withContext(Dispatchers.Default) { json.decodeFromString<Session>(response) }
+        // The server may have registered a chapter just before a reversal.
+        // Finish reading the id even if this request is no longer wanted.
+        val request = currentCoroutineContext()
+        val data = withContext(NonCancellable) {
+            val opened = withContext(Dispatchers.Default) { json.decodeFromString<Session>(response) }
+            if (!request.isActive && opened.session.isNotBlank()) {
+                withTimeoutOrNull(1800) { release(opened.session) }
+            }
+            request.ensureActive()
+            opened
+        }
         valid(data.session.isNotBlank() && data.packageVersion.isNotBlank() &&
             data.total > 0 && data.pages.size == data.total && data.pages.all { it == null || it.validParts() } &&
             data.members.any { it.bookId == member.bookId && it.pathId == member.pathId })
         if (order.isEmpty()) order = data.members
-        val fixed = order.firstOrNull { it.bookId == member.bookId && it.pathId == member.pathId }
-            ?: throw ViewerFailure("gone", "章节信息已变化，请重新进入详情")
-        val book = Book(fixed, data)
+        val index = order.indexOfFirst { it.bookId == member.bookId && it.pathId == member.pathId }
+        if (index < 0) throw ViewerFailure("gone", "章节信息已变化，请重新进入详情")
+        val book = Book(order[index], data, index)
         val pos = book.position(page)
         valid(book.sizes[pos.page - 1] != null)
         sessions[member.pathId] = book
+        pending[book] = request.job
         return pos
     }
 

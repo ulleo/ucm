@@ -514,6 +514,11 @@ func TestViewerSessionBindsDeviceOperationAndCurrentPack(t *testing.T) {
 	if got := ask(t, v, "check", page, ""); got.Operation != "2" || got.Page != 2 || got.PackageVersion != open.PackageVersion {
 		t.Fatal(got)
 	}
+	// A v0.2 client keys disk slices by the bare package digest. Even when
+	// the archive is unchanged, its old first slice must not pass as a page.
+	page["packageVersion"] = strings.TrimPrefix(open.PackageVersion, "p2-")
+	ask(t, v, "check", page, "updated")
+	page["packageVersion"] = open.PackageVersion
 	if err := os.Rename(path, path+".old"); err != nil {
 		t.Fatal(err)
 	}
@@ -577,6 +582,26 @@ func TestViewerPartialLayoutStopsWhenDecidedAndIncludesReadingPage(t *testing.T)
 				t.Fatal("旧版客户端仍需完整尺寸")
 			}
 		})
+	}
+}
+
+func TestViewerAnimationFailureIdentifiesAUsableFirstFrame(t *testing.T) {
+	frame := image.NewPaletted(image.Rect(0, 0, 3, 4), color.Palette{color.Black, color.White})
+	var data bytes.Buffer
+	if err := gif.EncodeAll(&data, &gif.GIF{Image: []*image.Paletted{frame, frame}, Delay: []int{5, 5}}); err != nil {
+		t.Fatal(err)
+	}
+	// The missing GIF trailer prevents playback but leaves the first frame intact.
+	s, _ := viewerBooks(t, data.String()[:data.Len()-1])
+	v := viewerAt(t, s, t.TempDir())
+	open, req := openViewer(t, v)
+	page := body{"epoch": req["epoch"], "session": open.Session, "packageVersion": open.PackageVersion, "operation": "turn", "page": 1}
+	w := viewerCall(t, v, "phone", "page", page)
+	if got := w.Header().Get("Content-Type"); got != "image/jpeg; ucm-first-frame=1" {
+		t.Fatalf("静态首帧应附回退标记，得到 %d %q", w.Code, got)
+	}
+	if _, err := jpeg.Decode(w.Body); err != nil {
+		t.Fatal(err)
 	}
 }
 

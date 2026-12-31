@@ -15,7 +15,7 @@ const manifestFile = join(dir, manifestName)
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const tools = join(sdk ?? '', 'build-tools', '37.0.0')
 const windows = process.platform === 'win32'
-export const notes = '修复部分超长图片因分段过多无法打开的问题。手机和电视加载失败时，占位页会显示原因，可重试或继续翻页。大图按设备内存缩放，较大的 GIF 和动态 WebP 也能播放。提前准备相邻动图的首帧，减少翻页和回看时的灰闪。请配合新版 UCM 使用，以读取过去因文件大小、像素或帧数受限的页面。'
+export const notes = '手机和电视会跨章预加载，可以连续滚动和回看。跨章时沿用第一本或最后一次手选的阅读模式。手选只记在当前册，选「自动识别」可清除该册偏好。上下连读时电视长按上下键匀速滚动，松手即停。手机开启音量键翻页后可选择长按平滑滚动。手机默认在滑动、缩放和长按音量键平滑滚动时请求高刷，可在阅读设置里改为跟随系统。两端可在阅读设置中调整背景、时间、页码、进度条和预加载数量。手机竖屏在进度条下方换章，横屏和电视在左侧换章。电视按确认选页，按下优先选择下一章，菜单键直达设置。坏页可原地重试或直接翻页。配合新版 UCM 可播放 APNG，动图无法播放时会尝试显示首帧。'
 const development = process.env.UCM_RELEASE_TAG === undefined
 
 export function sourceDigest() {

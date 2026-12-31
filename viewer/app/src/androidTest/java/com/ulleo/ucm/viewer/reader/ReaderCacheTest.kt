@@ -112,7 +112,7 @@ class ReaderCacheTest {
         }
     }
 
-    @Test fun restoringOneStripPlayerKeepsTheOtherRunningAndPreservesTheChapterButton() = runBlocking {
+    @Test fun restoringOneStripPlayerKeepsTheOtherRunningAcrossTheChapterSeam() = runBlocking {
         val desktop = Desktop(null, total = 4, strip = true, pageSize = IntSize(100, 100))
         val next = Member("next", "next-path", readable = true)
         val remote = object : ViewerRemote by animatedPage(desktop, "gif", 3..4) {
@@ -130,10 +130,10 @@ class ReaderCacheTest {
             awaitWork()
             state.shown(checkNotNull(state.scene))
             awaitWork()
-            state.scroll(150f)
+            state.scroll(175f)
             awaitWork()
-            assertEquals(next, state.scene?.boundary?.book?.member)
-            val (running, poster) = checkNotNull(state.scene).tiles
+            val (running, poster, neighbour) = checkNotNull(state.scene).tiles
+            assertEquals(next, neighbour.slice.pos.book.member)
             assertNotNull(running.picture.movie)
             assertNotNull(poster.picture.replay)
             desktop.calls.clear()
@@ -141,9 +141,9 @@ class ReaderCacheTest {
             awaitWork()
             val after = checkNotNull(state.scene).tiles
             assertSame(running.picture, after.first().picture)
-            assertNotNull(after.last().picture.movie)
-            assertEquals(next, state.scene?.boundary?.book?.member)
-            assertEquals(listOf(Call("page", 4, false)), desktop.calls)
+            assertNotNull(after[1].picture.movie)
+            assertSame(neighbour.picture, after.last().picture)
+            assertEquals(listOf(Call("check", 3, false), Call("check", 1, false), Call("page", 4, false)), desktop.calls)
         } finally {
             state.close()
         }
@@ -193,7 +193,9 @@ class ReaderCacheTest {
     @Test fun remoteCanPassPendingPagesAndKeepsWidthNavigation() = runBlocking {
         withTimeout(5000) {
             val desktop = Desktop(null)
-            val state = ReaderState(this, desktop, prefs, entry, true, prefetchAhead = 0) {}
+            val modes = InstrumentationRegistry.getInstrumentation().context.getSharedPreferences("reader-tv-width", 0)
+            modes.edit().clear().apply()
+            val state = ReaderState(this, desktop, modes, entry, true, prefetchAhead = 0) {}
             try {
                 state.resume()
                 state.resize(IntSize(100, 100))
@@ -229,6 +231,78 @@ class ReaderCacheTest {
             } finally {
                 state.close()
             }
+        }
+    }
+
+    @Test fun changingPrefetchUsesTheExistingBookAndKeepsTheVisibleScene() = runBlocking {
+        for (tv in listOf(false, true)) withTimeout(5000) {
+            val desktop = Desktop(null)
+            var opens = 0
+            val remote = object : ViewerRemote by desktop {
+                override suspend fun post(path: String, body: String): String {
+                    if (path == "open") opens++
+                    return desktop.post(path, body)
+                }
+            }
+            val state = ReaderState(this, remote, prefs, entry, tv, prefetchAhead = 0) {}
+            try {
+                state.resume()
+                state.resize(IntSize(100, 160))
+                awaitWork()
+                val visible = state.page(3)
+                desktop.calls.clear()
+                state.shown(visible)
+                awaitWork()
+                assertTrue(desktop.calls.isEmpty())
+                state.setPrefetchAhead(1)
+                awaitWork()
+                assertEquals(listOf(Call("page", 4, true), Call("page", 2, true)), desktop.calls)
+                state.setPrefetchAhead(3)
+                awaitWork()
+                assertEquals(listOf(4, 2, 5, 6), desktop.calls.map { it.page })
+                assertSame(visible, state.scene)
+                state.setPrefetchAhead(0)
+                state.step(1)
+                awaitWork()
+                state.shown(state.page(4))
+                awaitWork()
+                assertEquals(4, desktop.calls.size)
+                assertEquals(1, opens)
+            } finally {
+                state.close()
+            }
+        }
+    }
+
+    @Test fun firstFrameFallbackNotifiesOnlyOnDisplayAndAllowsFurtherTurns() = runBlocking {
+        val desktop = Desktop(null)
+        val remote = object : ViewerRemote by desktop {
+            override suspend fun fetch(path: String, body: String): ViewerBytes {
+                val page = desktop.fetch(path, body)
+                return if (JSONObject(body).getInt("page") == 4)
+                    page.copy(contentType = "image/png; ucm-first-frame=1") else page
+            }
+        }
+        val state = ReaderState(this, remote, prefs, entry, false) {}
+        try {
+            state.resume()
+            state.resize(IntSize(100, 160))
+            awaitWork()
+            state.shown(state.page(3))
+            awaitWork()
+            assertNull(state.firstFramePage)
+            state.tapPage(1)
+            val next = state.page(4)
+            assertTrue(next.tiles.single().picture.firstFrameOnly)
+            state.shown(next)
+            assertEquals(next.pos, state.firstFramePage)
+            assertFalse(state.onErrorPage)
+            state.tapPage(1)
+            withTimeout(3000) { while (state.scene?.pos?.page != 5) delay(5) }
+            assertNull(state.firstFramePage)
+            assertNull(state.problem)
+        } finally {
+            state.close()
         }
     }
 
