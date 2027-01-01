@@ -16,10 +16,13 @@
 
 - **模式切换**　整理、书架和离线页共用[主工具栏](../../frontend/src/DesktopToolbar.vue)和[模式导航](../../frontend/src/shelf/Navigation.vue)。设置入口留在整理，书架直接切换配色，从来源菜单管理远程连接。用合成书库在 1120 × 760 和 820 × 520 下切换，核对图标和两个模式按钮位置不变。工具栏高 64 像素，窗口高度不超过 640 像素时高 56 像素。确认长库名不挤走操作按钮，书架正文占满剩余高度，夜间连接弹窗与离线页配色一致。
 - **书目**　[书架界面](../../frontend/src/shelf/ShelfView.vue)通过[桌面绑定](../../frontend/src/shelf/api.ts)查询书目、详情与标签。本机在进程内调用 [Viewer 处理器](../../internal/library/viewer_http.go)，复用工作库身份、打包避让和登记包核验，无需启动 HTTPS 监听。远端使用同一组 `/v1` 接口。收齐同一快照再更新书目。封面走独立资源路径，封面墙不额外统计页数，资料索引只为可见行请求 `operation=index`，返回页数、作者和净化后的标签身份，不读取备注。仅主动打开详情使用 `metadata`。
+- **详情背景**　[桌面详情](../../frontend/src/shelf/ShelfDetail.vue)在主封面加载后将其绘入背景画布。封面响应不缓存，复用已解码图片可避免重复请求。画布按封面地址重建，章节缩略图不参与。用[详情测试](../../frontend/src/shelf/ShelfDetail.test.ts)检查切章、旧封面迟到、加载失败和章节移除。切换日夜配色时，另核对标题、标签、选中章和键盘焦点是否清晰。
 - **键盘与鼠标**　[书架界面](../../frontend/src/shelf/ShelfView.vue)只在书架激活时分派按键，输入框、滑块、菜单和弹窗保留各自操作。退格键与 `Esc` 共用逐层返回逻辑，编辑时保留删除行为。问号按钮和 `H` 打开[书架操作说明](../../frontend/src/shelf/ShelfHelp.vue)，关闭后由原生对话框恢复焦点。鼠标侧键在按下时处理一次，抑制松开和辅助点击的默认导航。[焦点移动](../../frontend/src/shelf/focus.ts)读取实际网格列数，按显示顺序移动。[书架导航](../../frontend/src/shelf/shelfNavigation.ts)在当前来源内存中保留最近 50 步，按历史往返与逐层返回分开处理，离开后释放搜索结果和详情数据。重新显示后再恢复滚动和焦点。从书目快捷搜索时，[搜索框](../../frontend/src/shelf/ShelfSearch.vue)在取消或提交前归还焦点，让返回时能继续选择原书。[详情页](../../frontend/src/shelf/ShelfDetail.vue)在阅读按钮、页签和章节之间按行移动焦点。键盘选章后，在该系列内多次后退、前进仍恢复原章焦点。鼠标重新点选章节时不抢焦点。验证续读与从头阅读的起始章、页码，确认未入库系列跳过阅读按钮。用合成数据核对[书架导航](../../frontend/src/shelf/ShelfView.test.ts)和[章节操作](../../frontend/src/shelf/ShelfDetail.test.ts)，手动检查长标题、末行、窄窗口及日夜配色。
 - **配对**　[发现](../../internal/remote/desktop_client_discovery.go)返回候选地址。[首次握手](../../internal/remote/desktop_client_http.go)检查证书链和主机 IP，用户核对校验码后才发送登录请求。[客户端](../../internal/remote/desktop_client.go)绑定主机身份并记住手选线路。配对摘要在受来源保护的 `viewer/desktop-client.json`，凭据使用 macOS 钥匙串或 Windows DPAPI 保护。确认撤权后通过 `ucm:shelf-revoked` 只卸载匹配的远程书架，普通断线可重试。Wails 不返回令牌，也不提供任意网络请求。
 - **正文**　[书架开册](../../shelf_reader.go)与整理的 `OpenReader` 分别准备数据，共用[独立窗口](../../reader.go)。书架跨章始终使用开册时的 Viewer 顺序和登记条件。为复用桌面整页排版与动图，开册请求 `operation=desktop`，须收到 `desktopPage=true`。按页使用 `desktop` 或 `desktop-still`，保留移动端原有分段分支。远端需要配套 UCM。书架预载超过 30 秒再次显示前复核，过期会话仅能重开同版包。确认换包、撤权或切库后退役旧会话，图内位置须匹配当前页的 `X-Image-Id`。
 - **记录**　[页面显示](../../frontend/src/readerPages.ts)仅为书架会话写入[本机进度](../../frontend/src/shelf/history.ts)，按主机、工作库、目标、登记路径和完整作品标识匹配。主窗读取同源 WebView 存储，切回时重新核对。配色、布局和[标签收藏](../../frontend/src/shelf/preferences.ts)也保存在阅读电脑，均不写入漫画工作库。
+
+[全库搜索框](../../frontend/src/shelf/ShelfSearch.vue)先于窗口快捷键处理按键。两处均将 `isComposing` 或键码 `229` 的事件留给输入法，兼顾先结束组词再收到确认键的情况。验证回车确认英文时保留焦点和文字，不提交高亮标签，按住不触发搜索，松开再按才提交一次。
 
 回归用 `go test -race . ./internal/remote -run 'Test(DesktopShelf|ShelfReader|DesktopClient)'` 覆盖本地书架、隔离回环 HTTPS、撤权、整页取图和跨章。执行 `npm test` 核对[首次启动与切换](../../frontend/src/Desktop.test.ts)、[书架导航](../../frontend/src/shelf/ShelfView.test.ts)、[进度计算](../../frontend/src/shelf/history.test.ts)和[阅读窗口](../../frontend/src/ReaderWindow.test.ts)。手动验收仅使用隔离合成库，按[操作手册](../operations.md#桌面书架)核对本地、远程和设置返回。
 
@@ -111,9 +114,19 @@
 
 **手动切换**　[Login](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/Device.kt) 沿用加密记录中的 `address` 保存原地址，旧记录默认无备用地址。`pastedEndpoint` 只解析用户输入的一组明确地址，不读剪贴板，不发起连接。通过穿透首配、替换或切换时只在 `session` 成功后保存选择。已有配对沿用凭证和缓存目录。用[连接测试](../../viewer/app/src/test/java/com/ulleo/ucm/viewer/ConnectionTest.kt)验证地址解析、首配、重开和错误身份零凭证发送，用[界面测试](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/ConnectionPanelTest.kt)验证填写、替换、切换和移除。实测时用隔离书库，分别停掉两个入口，确认重试只访问选中地址。
 
-手机的色彩和字号由 [ViewerTheme](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/MainActivity.kt) 统一设置，保留系统字体缩放。首连表单在窄屏或大字体时将地址和端口分行，校验码按组换行。见[首连和退出测试](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/ConnectionPanelTest.kt)。手机[应用设置](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/ConnectionPanel.kt)将连接、界面模式和更新分区，退出登录需二次确认。测试时先取消退出并核对书架和登录仍有效，电视继续走原有遥控器界面。
+手机的色彩和字号由 [ViewerTheme](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/MainActivity.kt) 统一设置，保留系统字体缩放。首连表单在窄屏或大字体时将地址和端口分行，校验码按组换行。见[首连和退出测试](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/ConnectionPanelTest.kt)。[应用设置](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/ConnectionPanel.kt)在手机上按「电脑连接」「应用」「版本更新」分卡显示，退出登录需二次确认。电视按「电脑连接」「阅读」「版本更新」分区，标题不占遥控器焦点。测试时检查窄屏下的版本号和检查按钮，取消退出后核对书架和登录仍有效。
+
+**关于 Viewer**　[连接页与设置](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/ConnectionPanel.kt)共用[关于页](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/About.kt)。版本类型、版本号和构建号取自本机 `BuildConfig`，无需登录或授予局域网权限。只有选择链接后才调用系统浏览器。用[连接页测试](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/ConnectionPanelTest.kt)核对链接、缺少浏览器时显示的网址和返回后的地址草稿。横屏电视另用遥控器从「自动」按左键直达「关于」，避免途经地址输入框。登录后从设置打开，按返回应回到原设置位置。
 
 ### Viewer 更新
+
+**分行展示**　[构建脚本](../../viewer-build.mjs)给每条更新事项加项目符号，用换行符拼成 `notes`，保留签名清单中的原文。手机和电视的「版本更新」共用版本及说明组件。下载、安装和取消操作排在说明前面。电视长说明复用[详情文字滚动](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/DetailFields.kt)，仅在文字溢出时加入遥控器焦点。核对[清单测试](../../viewer-package.test.mjs)、[传输测试](../../viewer/app/src/test/java/com/ulleo/ucm/viewer/ConnectionTest.kt)和[界面测试](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/ConnectionPanelTest.kt)，确认说明逐条显示，滚动到顶或底后可以用方向键离开。
+
+**验证更新操作**　用测试电脑提供长、短两组说明。手机和电视都要核对版本类型、版本号、操作按钮、说明的先后顺序。操作路径见[更新 Viewer](../operations.md#更新-viewer)。
+
+- 手机在窄屏上检查版本号和「检查更新」分行显示。已有长说明时再点「检查更新」，请求期间清空旧结果会缩短页面，成功后要将下载按钮滚入可视区。仅进入设置或收到后台检查结果时不应主动滚动。
+- 电视从「检查更新」按一次 ↓ 到「下载更新」。再按 ↓ 时，短说明直接跳到「关于」，长说明可逐屏阅读。在首尾继续按同方向键应能离开说明。下载完成后核对「安装更新」获得焦点。
+- 对照检查中、下载中和校验通过三种状态。手机顶栏和电视版本区的「取消」应在说明之前可用。校验通过后，「取消下载的更新」只清除这次下载的包。
 
 **[电脑检查更新](../../internal/remote/update_check.go)与[选包](../../internal/remote/update_github.go)**　开启远程阅读后按本机自然日自动检查，常驻复用网络监视定时器。手动调用 `CheckViewerUpdate` 可在服务关闭时执行。[代理开关](../../internal/remote/update_proxy.go)独立保存。每次检查按需读取「网络与代理」中已保存的地址，为本轮请求单独设置传输层，不读取 Cookie 文件或恢复书库。切换开关取消当前检查，代理失败不改走直连。HTTP、HTTPS、SOCKS5 和 SOCKS5H 共用地址解析。
 
@@ -151,7 +164,7 @@ Viewer 按册解析分组，旧服务或缓存缺少分组时从结构化标签�
 
 [顶部资料](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/DetailFields.kt)在封面右侧。手机单本、系列和章节详情省去导航行，封面和资料从系统安全区内开始，保留错误提示和重试。系统返回按当前层级关闭抽屉或退出详情。电视保留顶部返回焦点。手机上方用文字链接，下方每类占一行，标签保留紧凑底色。用交错的角色、原作和自定义标签检查分行、换行与同名标签的精确搜索，切到章节详情时只显示该章的标签。
 
-详情封面与背景共用[同一张已解码的缩略图](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/Widgets.kt)，背景用 `ContentScale.Crop` 居中铺满整窗。检查无标签和长备注样本，旋转或滚动时核对状态栏、按钮周边和底边无留白，切章不得残留旧封面。
+手机和电视的单本、系列、章节详情中，封面与背景共用[同一张已解码的缩略图](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/Widgets.kt)，背景用 `ContentScale.Crop` 居中铺满整窗。电视沿用手机夜间模式的透明度和渐变遮罩，资料密集时降低封面不透明度。检查无标签和长备注样本，旋转或滚动时核对状态栏、按钮周边和底边无留白，切章不得残留旧封面。
 
 阅读按钮独立于手机详情滚动网格，底部按实际按钮高度留空。用短标题与长系列对照，展开资料并滚到末行，核对按钮边界不变、末行可见、长章名不挤掉续读页码。
 
@@ -161,11 +174,19 @@ Viewer 按册解析分组，旧服务或缓存缺少分组时从结构化标签�
 
 两种布局共用 `ChapterList`、阅读操作行和 `DetailPosition` 的抽屉开关及滚动位置。状态栏背景和详情共用遮罩，收起时不请求章节缩略图。用短系列和长系列分别检查抽屉位置，展开时旋转，核对按钮始终在列表上方、背景点按只关闭抽屉、返回后仍能看到原章节。滚至底部进阅读再返回时，详情为恢复中的系统栏预留空间，避免列表偏移。竖屏点靠下的章图或章名，转成横屏后返回，检查新视口中该章可见。列表重新测量后仅在所选章不再可见时定位一次，继续滚动不得回跳。
 
-电视保留原有标签样式与阅读入口，宽屏资料分两列，章节在其他标签和备注之前，按 200 dp 的目标最小列宽自适应分列。检查遥控器跨行和返回焦点。章节详情直接选取对应成员继续使用原系列编号。手机点章图看资料、点文字从首页读，电视分别聚焦两个入口。返回时保存章节、展开状态和滚动位置。见[资料测试](../../viewer/app/src/test/java/com/ulleo/ucm/viewer/shelf/MetadataTest.kt)和[章节交互](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/shelf/BookDetailTest.kt)。
+手机点章图看资料、点章名从该册首页读。续读章右侧的按钮与顶部「继续阅读」都使用 `History.plan` 的完整续读目标，保留页码、图片标识和图内位置。不可读章整行打开资料。「定位续读章」只滚动列表。检查读完当前章后可定位到下一可读章，定位后返回开头不改进度。
+
+电视从「开始阅读」返回时，由最新的 `History.plan` 选择可用的阅读按钮，首次产生进度后优先聚焦「继续阅读」。明确选过「从头阅读」时才恢复到这个按钮。直接选章后仍按作品编号恢复原章节焦点。
+
+电视宽屏资料分两列，系列的「章节」和「作品资料」共用一组页签。章节按 200 dp 最小列宽排布，一章一个焦点。左右按章序跨行，上下按网格实际列数移动。下一行尚未显示时也要保持列位置，末行缺列才落到最后一章。用三列长系列检查从第 18 章按下到第 21 章，再按上回到第 18 章。按确认从章首读，长按确认看详情，不可读章按确认也看详情。用遥控器和 `input keyevent --longpress 23` 分别验证长按只触发一次。返回时按作品编号恢复原章，若该章已被移出系列则回到页签。章节详情沿用原系列编号。见[资料测试](../../viewer/app/src/test/java/com/ulleo/ucm/viewer/shelf/MetadataTest.kt)和[章节交互](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/shelf/BookDetailTest.kt)。
 
 ### 搜索与收藏
 
 **电视遥控器**　[左侧菜单](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/CategoryDrawer.kt)与书架在同一窗口并排，保留书架列数。缩窄后用临时网格状态，避免末屏回填更多行后改写原滚动位置。一级菜单左键直达设置，确认或右键进入分组或收藏。分组内联编辑器只在确认后创建，避免打开侧栏时输入法抢焦点。在带软键盘的隔离模拟器上用 [ShelfScreenTest](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/shelf/ShelfScreenTest.kt) 检查长按左键、收起后回原卡（含末行）、百组直达设置、刷新改变排序（收起菜单前后分别返回结果）、两级返回、收藏确认和两处输入法。需要硬件键盘连接时仍显示软键盘。用手机模式另测左右抽屉、夜间模式和下拉刷新。
+
+**每行漫画**　[列数菜单](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/ShelfColumns.kt)按窗口安全宽度、书架边距和列间距计算上限。手机沿用 `layout`，电视用 `tv-layout`，其中 0 表示自动。窗口缩窄只限制当前显示列数。电视三列时先给书名和最近阅读位置留出高度，再缩放封面。书架和章节按同一规则计算下一行焦点，确保完全在屏外的下一行也能沿同列选中。用[列数测试](../../viewer/app/src/test/java/com/ulleo/ucm/viewer/shelf/ShelfColumnsTest.kt)核对宽度边界，在手机横竖屏、电视 3 列和最大列数下检查菜单取消、焦点恢复及重启后的偏好。
+
+**阅读状态**　书架和详情复用[本机历史](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/Reading.kt)。封面进度和「最近阅读」的位置来自已显示的正文，选章标记取续读目标。系列进度按章等权，未读章计零。仅所有章节都读完时才显示 100%。不为进度额外拉取详情。用[历史测试](../../viewer/app/src/test/java/com/ulleo/ucm/viewer/shelf/HistoryTest.kt)检查回翻、末图未到底、扫描移除和跨系列共用记录。
 
 **书架工具栏**　[书架](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/ShelfScreen.kt)在手机把菜单、默认的「最近更新」提示及当前筛选放在同一个搜索框内。只观察网格实际消耗的上滑和用户下拉手势，保留原有惯性。手机书架仅在顶部下拉刷新，Material 3 进度指示器覆盖在列表上方，不挪动搜索框。电视顶栏固定单行，窄屏合并当前分类与搜索入口。刷新在左栏底部的设置旁。用遥控器确认刷新时在原按钮内展示进度，加载期间重复确认不应另发请求，完成后焦点仍在该按钮。用多屏合成书目上滑到中段再小幅下拉，核对手机收起和恢复、电视同排不动。顶栏收起时进入详情并从标签连续搜索两层，逐层返回时顶栏状态和原书卡屏幕坐标都应恢复。
 
@@ -191,7 +212,7 @@ Viewer 按册解析分组，旧服务或缓存缺少分组时从结构化标签�
 
 右侧管理中的固定状态按标签身份保存，左侧按收藏顺序生成快捷入口，不改变原分组顺序。应用回前台和搜索页切换分开处理，各页记录已完成的刷新请求。全库书目加载完成后，点固定标签应只发一轮搜索，再点普通分组不应发起新的书目查询。用相同书目版本覆盖旧包，核对星标只迁移一次，再交叉验证取消固定保留收藏、删除后重开不复现。
 
-单列停稳后才将可见卡片的页数查询加入队列，同时最多查询两张。再次拖动时不为新出现的卡片排队，仍留在界面中的卡片可以继续处理已排队的请求，避免来回拖动时重复取数。用[书架交互测试](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/shelf/ShelfScreenTest.kt)核对搜索、收藏顺序、手机和电视取消收藏确认、普通更新只标记手机侧栏的设置且不挤动书架、抽屉双向拖动、三种排版及空书架的下拉刷新、单列统计与离线复用。
+单列停稳后才将可见卡片的页数查询加入队列，同时最多查询两张。再次拖动时不为新出现的卡片排队，仍留在界面中的卡片可以继续处理已排队的请求，避免来回拖动时重复取数。用[书架交互测试](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/shelf/ShelfScreenTest.kt)核对搜索、收藏顺序、手机和电视取消收藏确认、普通更新只标记手机侧栏的设置且不挤动书架、抽屉双向拖动、列数选择、不同排版及空书架的下拉刷新、单列统计与离线复用。
 
 ### 取图与缓存
 
@@ -223,11 +244,11 @@ Viewer 按册解析分组，旧服务或缓存缺少分组时从结构化标签�
 
 ### 翻页与连读
 
-[清单](../../viewer/app/src/main/AndroidManifest.xml)声明由 MainActivity 处理方向和尺寸变化，保留当前页面并按新视口重排。手机横划直接平移当前页，同册已确认且已解码的邻页在触摸事件内交给界面。未取到时，松手动画独立于取图完成，同册落点先用一屏灰色页码占位。点按两侧和提交进度条跳页直接切换落点。继续翻页取消已越过的请求，保留最后实际显示的 Scene 供回退，迟回不得覆盖新页或写进度。
+[清单](../../viewer/app/src/main/AndroidManifest.xml)声明由 MainActivity 处理方向和尺寸变化，保留当前页面并按新视口重排。手机横划直接平移当前页，同册已确认且已解码的邻页在触摸事件内交给界面。未取到时，松手动画独立于取图完成。横划和条漫滚动露出的缺口以及整屏占位都透出所选阅读背景。手机点按两侧、音量键翻普通页、电视方向键翻普通页和两端进度条跳页先切换逻辑页码。直接跳页时，若当前场景已经绘制且没有错误，[阅读画布](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/reader/ReaderScreen.kt)保留它直到新图就绪，避免复核或解码期间闪过整屏底色。已滑离、未画过或失败的场景不能用作过渡。继续翻页取消已越过的请求，保留最后实际显示的 Scene 供回退，迟回不得覆盖新页或写进度。
 
 [单页错误占位](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/reader/PageMessage.kt)和正文互斥。前台先记录补取尺寸的目标页，新册已打开但正文不可读时使用新册的目标页码。保留重试操作及条漫待滚动距离，改为翻页、换章或切换排版时舍弃旧位移。条漫已显示到图底时，再往前滑一次就显示下一页的错误。错误页允许触控、按键和进度条继续翻页，电视确认键重试。用 ReaderToolsTest 检查错误页交互和进度，用 WindowTest 检查首页失败、跨章重试、图底续读和短条漫回翻。
 
-手机沿用 500 毫秒加载提示延迟，工具栏展开时加载圈跟随页码。收起工具栏且有足够占位时，加载圈放在缺口正中，目标页码放在下方。没有正文时整页居中，仍显示当前页且缺口小于 32 dp 时在当前页码旁显示小圈。
+加载提示延迟 500 毫秒，工具栏展开时加载圈跟随页码。直接跳页仍保留画面、工具收起时，在画面中央用小面板显示加载圈和目标页码。收起工具栏且有足够占位时，加载圈放在缺口正中，目标页码放在下方。没有正文时整页居中，仍显示当前页且缺口小于 32 dp 时在当前页码旁显示小圈。
 
 放大后只有超过图片左右边缘的位移参与翻页。复核已显示区段时，同一册的多个区段合并为一次检查，跨章分别检查。
 
@@ -243,7 +264,9 @@ Viewer 按册解析分组，旧服务或缓存缺少分组时从结构化标签�
 
 用 ReaderToolsTest 和 WindowTest 核对手机偏好、长按首帧、跨章与反向、惯性滑动、停指后回弹、原地双指触摸、停止和窗口偏好恢复。真机用同一组合成图片，在「动态高刷」和「跟随系统」下分别长按音量键、拖动、轻扫和缩放，对比屏幕刷新率和实际绘制帧间隔。长按期间不要触屏，以免系统触摸提速影响结果。检查静止、失焦、退后台和返回书架时结束请求。
 
-手动回归时在普通册中间或条漫半屏来回旋转，核对页码、图内位置和返回层级。展开工具、设置后分别用音量键翻页，再关闭开关核对是否交还系统。拖动进度条时只预览目标页，松手才跳转。
+手机通过系统手势左右边距扣除导航栏占用来识别侧边手势区。有侧边手势时只隐藏状态栏，正文延伸到透明导航栏下方，工具避开手势条。侧边开始的单指拖动留给系统返回，避免系统接管前先翻页。其他设备保留原有全屏方式。阅读设置打开时停用底层画布手势。手机顶部和进度条面板在内边距外参与触控命中，文字、边框与空白均不向下透传。切章后保留工具，切章失败时在顶栏下方提供重试。用手势导航从左右边缘各滑一次，逐层核对设置、工具、正文和详情，检查页码不变。
+
+手动回归时在普通册中间或条漫半屏来回旋转，核对页码、图内位置和返回层级。展开工具、设置后分别用音量键翻页，再关闭开关核对是否交还系统。手机点按进度条立即跳页，拖动时只预览目标页，松手才跳转。两种操作提交后都清空预览并保持工具展开，电视确认跳页仍收起工具。用 [MotionTest.jumpPastPendingPage](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/reader/MotionTest.kt) 核对只唤出一次工具就能跳过加载中的页，再按返回只收起工具。
 
 ### 滑动测量
 
@@ -261,13 +284,13 @@ adb -s "$ANDROID_SERIAL" shell am instrument -w -e motion true -e delay 140 \
 
 测试向实际 Compose 窗口分发触摸事件，用 PixelCopy 采样画面中线。比较首次移动到像素变化的时间、相邻正文出现时间、连续 36 次移动中采到的变化次数，以及 FrameMetrics 的窗口帧耗时。普通单次拖动的像素变化只统计首次移动派发至抬手，帧统计包含抬手后约 40 毫秒。`revealMs` 和 `previewMs` 分别估计横划右边缘开始露出正文与完全显色的时间。
 
-`neighbors` 正反向测试采到抬手后模拟延迟再加 260 毫秒，`rapid` 连划测试另记每笔变化和末次抬手后 1.2 秒的过渡。两者同时采样最外侧和内侧的合成色带。检查黑色、旧灰蓝填充、中性灰占位和其他偏色，并用红通道确认确实看到了邻页。暖缓存时正反向长划和短划都应在手指抬起前直接显色。
+`neighbors` 正反向测试采到抬手后模拟延迟再加 260 毫秒，`rapid` 连划测试另记每笔变化和末次抬手后 1.2 秒的过渡。两者同时采样最外侧和内侧的合成色带。区分黑帧、夜间阅读背景、旧灰色遮罩和其他偏色，并用红通道确认确实看到了邻页。暖缓存时正反向长划和短划都应在手指抬起前直接显色。
 
 `loadingInPageGap` 暂停下一页响应，检查横划和条漫的加载圈跟随缺口中心，正文到达后消失。新增反馈可用同一份测试复制到 `18b3d52` 的独立副本复现，无需主题适配。
 
 `fling` 在 1080 × 2220 竖屏从条漫第 1 页的 80% 开始，测松手后 40–160 毫秒和再次按下后 50–210 毫秒的绿通道变化，核对滑行越过接缝、反向回滚、按停后无漂移且未打开工具，再单击确认工具仍可用。另测从条漫回翻到普通章时不松手继续横拖，确认仍沿用连读，竖拖可回到原章。实际显示延迟还受屏幕和设备影响。确认四次快速拖动落在第 5 页，条漫已显示区段的移动不等待网络。
 
-用 `turnPastPendingPage`、`scrollPastPendingPage`、`jumpPastPendingPage` 挂起第 2 页，核对横划、条漫和点击进度条能分别显示第 4、3、10 页，整屏占位不留旧图且不记进度。`volumeTurnsPastPendingPage` 和 `heldVolumeScrollsPastPendingPage` 向阅读窗口发送音量键，检查占位回翻、连续按键和条漫长按松手后的落点。用 [WindowTest](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/reader/WindowTest.kt) 验证惯性越过占位、反向回到原图和落点图内偏移。
+用 `turnPastPendingPage`、`scrollPastPendingPage`、`jumpPastPendingPage` 挂起第 2 页，核对横划、条漫和点击进度条能分别显示第 4、3、10 页，横划落地后不留旧图，直接跳页保留原图，两者等图时都不记进度。`volumeTurnsPastPendingPage` 和 `heldVolumeScrollsPastPendingPage` 向阅读窗口发送音量键，检查占位回翻、连续按键和条漫长按松手后的落点。用 [WindowTest](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/reader/WindowTest.kt) 验证惯性越过占位、反向回到原图和落点图内偏移。
 
 ### 回归与真机验收
 
