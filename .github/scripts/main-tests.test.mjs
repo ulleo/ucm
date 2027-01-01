@@ -11,7 +11,7 @@ const repo = 'owner/project'
 const sha = 'a'.repeat(40)
 const options = { repo, sha, mode: 'joint' }
 
-function fixture() {
+function fixture(mac = 'macos-26-intel', windows = 'windows-2025-vs2026') {
   const records = {}
   function workflow(name, id, labels) {
     const path = '.github/workflows/' + name + '.yml'
@@ -34,7 +34,7 @@ function fixture() {
     return { run, runs, jobs, artifacts }
   }
   const checks = workflow('checks', 1, ['ubuntu-latest'])
-  const desktop = workflow('desktop', 2, ['windows-latest', 'macos-latest'])
+  const desktop = workflow('desktop', 2, [windows, mac])
   const viewer = workflow('viewer', 4, ['ubuntu-latest'])
   return { checks, desktop, viewer, api: path => records[path.split('?')[0]] }
 }
@@ -47,9 +47,16 @@ test('按发布范围核对主分支，手动补跑有效，试验不能代替�
   assert.deepEqual(mainTests(options, api), hashes)
   assert.deepEqual(mainTests({ ...options, mode: 'published' }, api), hashes.slice(0, 2))
   assert.deepEqual(mainTests({ ...options, mode: 'standalone' }, api), hashes.slice(2))
-  assert.throws(() => mainTests({ ...options, intel: true }, api), /macos-26-intel/)
   desktop.runs.shift()
   assert.throws(() => mainTests(options, api), /desktop.yml/)
+})
+
+test('默认只复用 Intel 和指定 Windows 镜像，显式切换 ARM64 时重新核对', () => {
+  const arm = fixture('macos-latest')
+  assert.throws(() => mainTests(options, arm.api), /macos-26-intel/)
+  assert.throws(() => mainTests({ ...options, intel: false }, fixture().api), /macos-latest/)
+  assert.equal(mainTests({ ...options, intel: false }, arm.api).length, 3)
+  assert.throws(() => mainTests(options, fixture('macos-26-intel', 'windows-latest').api), /windows-2025-vs2026/)
 })
 
 test('不借用其他仓库、分支、提交或旧的成功结果，不遗漏取消和跳过的步骤', () => {
@@ -64,7 +71,7 @@ test('不借用其他仓库、分支、提交或旧的成功结果，不遗漏�
   assert.throws(() => mainTests(options, api), /desktop.yml/)
   desktop.runs.pop()
   desktop.jobs[0].steps.find(s => s.name === '验证其余桌面功能').conclusion = 'skipped'
-  assert.throws(() => mainTests(options, api), /windows-latest/)
+  assert.throws(() => mainTests(options, api), /windows-2025-vs2026/)
   viewer.jobs[0].conclusion = 'cancelled'
   assert.throws(() => mainTests({ ...options, mode: 'standalone' }, api), /viewer.yml/)
 })
@@ -83,7 +90,7 @@ test('仅标签推送可以复用与当前环境完全匹配的测试', t => {
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   const output = join(cwd, 'output')
   const script = fileURLToPath(new URL('test-environment.mjs', import.meta.url))
-  const run = env => execFileSync(process.execPath, [script, 'desktop', 'macos-latest'], {
+  const run = env => execFileSync(process.execPath, [script, 'desktop', 'macos-26-intel'], {
     cwd, env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_EVENT_NAME: 'push', GITHUB_REF_TYPE: 'tag',
       GITHUB_SHA: sha, ImageOS: 'os', ImageVersion: '1', GITHUB_RUN_ATTEMPT: '1', ...env },
   })

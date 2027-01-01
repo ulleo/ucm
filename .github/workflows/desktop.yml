@@ -5,7 +5,7 @@ run-name: ${{ startsWith(inputs.build_mode, 'mac-cross') && 'Mac 集中打包试
   workflow_dispatch:
     inputs:
       build_mode:
-        description: 原生并行构建，或试验由默认 Mac / Intel Mac 集中打包、Windows 验收
+        description: 原生并行构建，或试验由 ARM64 / Intel Mac 集中打包、Windows 验收
         type: choice
         default: native
         options: [native, mac-cross, mac-cross-intel]
@@ -57,11 +57,16 @@ jobs:
       EXPORT_INSTALLERS: ${{ github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
       UCM_VIEWER_CERT_SHA256: ${{ vars.UCM_VIEWER_CERT_SHA256 }}
     strategy:
-      fail-fast: ${{ github.event_name != 'push' || github.ref_type != 'tag' }}
+      # 保留另一平台的验收结果，方便只重跑失败的作业。
+      fail-fast: false
       matrix:
         os: ${{ fromJSON(startsWith(inputs.build_mode, 'mac-cross') && '["mac"]' || '["windows","mac"]') }}
-    # ARM64 托管机容量不足时，可临时用 Intel 跑原生验收。仍只排一个 macOS 作业。
-    runs-on: &runner-label ${{ matrix.os == 'windows' && 'windows-latest' || (inputs.build_mode == 'mac-cross-intel' || vars.UCM_MACOS_INTEL == 'true') && 'macos-26-intel' || 'macos-latest' }}
+    # 原生并行默认使用 Intel，手动集中打包试验按选项选择架构。
+    runs-on: &runner-label >-
+      ${{ matrix.os == 'windows' && 'windows-2025-vs2026' ||
+          inputs.build_mode == 'mac-cross-intel' && 'macos-26-intel' ||
+          (inputs.build_mode == 'mac-cross' || vars.UCM_MACOS_INTEL == 'false') && 'macos-latest' ||
+          'macos-26-intel' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -117,10 +122,11 @@ jobs:
       - name: 验收产物启动、重开与旧库恢复
         env:
           EHV_TEST_LAUNCH: '1'
+          ROUNDS: ${{ github.event_name == 'workflow_dispatch' && runner.os == 'Windows' && '3' || '1' }}
         shell: bash
         run: |
-          node package.mjs --test -count=1 -v -run '^TestSwitchAndRestore$' ./acceptance | tee build/launch.log
-          grep -q '^--- PASS: TestSwitchAndRestore ' build/launch.log
+          node package.mjs --test -count="$ROUNDS" -v -run '^TestSwitchAndRestore$' ./acceptance | tee build/launch.log
+          test "$(grep -c '^--- PASS: TestSwitchAndRestore ' build/launch.log)" = "$ROUNDS"
       - name: 验证其余桌面功能
         if: ${{ !startsWith(inputs.build_mode, 'mac-cross') && steps.tests.outputs.reuse != 'true' }}
         env:
@@ -236,7 +242,7 @@ jobs:
     # DMG 失败仍可验证已上传的试验包。整个工作流保留 Mac 失败结果。
     if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && startsWith(inputs.build_mode, 'mac-cross') && needs.desktop.outputs.trial_digest != '' }}
     needs: desktop
-    runs-on: windows-latest
+    runs-on: windows-2025-vs2026
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
