@@ -12,6 +12,8 @@ name: Build Viewer
       UCM_VIEWER_KEY_PASSWORD:
         required: false
     outputs:
+      tested:
+        value: ${{ jobs.viewer.outputs.tested }}
       tag_object:
         value: ${{ jobs.viewer.outputs.tag_object }}
       latest:
@@ -24,6 +26,7 @@ name: Build Viewer
         value: ${{ jobs.viewer.outputs.apk }}
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -34,6 +37,7 @@ jobs:
     env:
       UCM_VIEWER_CERT_SHA256: ${{ vars.UCM_VIEWER_CERT_SHA256 }}
     outputs:
+      tested: ${{ steps.main.outputs.tested }}
       tag_object: ${{ steps.history.outputs.tag_object }}
       desktop: ${{ steps.history.outputs.desktop }}
       latest: ${{ steps.history.outputs.latest }}
@@ -67,6 +71,13 @@ jobs:
             jq 'add | map(select(.draft == false)) | sort_by(.published_at,.id) | reverse |
               map({id,tag_name,prerelease})' > build/releases.json
           node viewer-release.mjs
+      - name: 按发布范围核对同一提交的主分支检查
+        id: main
+        if: steps.history.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UCM_MACOS_INTEL: ${{ vars.UCM_MACOS_INTEL }}
+        run: node .github/scripts/main-tests.mjs
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -79,10 +90,17 @@ jobs:
         if: env.UCM_VIEWER_MODE != 'published'
         with:
           gradle-version: '9.6.0'
+      - name: 核对 Viewer 测试环境
+        id: tests
+        if: env.UCM_VIEWER_MODE != 'published'
+        env:
+          TESTED: ${{ steps.main.outputs.tested }}
+        run: node .github/scripts/test-environment.mjs viewer ubuntu-latest
       - name: 验证 Viewer 签名和版本规则
+        if: steps.tests.outputs.reuse != 'true'
         run: node --test viewer-package.test.mjs
       - name: 运行单元测试并编译设备测试，开发构建同时验收未签名的 Release
-        if: env.UCM_VIEWER_MODE != 'published'
+        if: env.UCM_VIEWER_MODE != 'published' && steps.tests.outputs.reuse != 'true'
         shell: bash
         env:
           RELEASE: ${{ steps.history.outcome == 'success' }}
@@ -90,6 +108,12 @@ jobs:
           tasks=(:app:testDebugUnitTest :app:compileDebugAndroidTestKotlin)
           if [[ "$RELEASE" != true ]]; then tasks+=(:app:assembleRelease); fi
           gradle -p viewer "${tasks[@]}"
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'branch'
+        with:
+          name: ${{ steps.tests.outputs.name }}
+          path: build/test-environment.json
+          if-no-files-found: error
       - name: 复用已核验的原包或构建一份新 APK
         id: prepare
         if: steps.history.outcome == 'success'

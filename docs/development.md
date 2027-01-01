@@ -107,15 +107,19 @@ go test ./internal/library -run '^$' -bench '^BenchmarkBatchPackLargePages$' -be
 
 | 工作流 | 推送到 `main` 时的触发条件 | 验证范围 |
 | --- | --- | --- |
-| [Checks](../.github/workflows/checks.yml) | 每次推送 | Linux 上配置 JDK 21，执行前端测试与构建，运行 `./internal/...` 和 `./acceptance` 的 Go 测试和静态检查 |
+| [Checks](../.github/workflows/checks.yml) | 每次推送 | Linux 上配置 JDK 21，执行[发布检查规则测试](../.github/scripts/main-tests.test.mjs)、前端测试与构建，运行 `./internal/...` 和 `./acceptance` 的 Go 测试和静态检查 |
 | [Viewer](../.github/workflows/viewer.yml) | 改动 `viewer/**`、`viewer-*`、`.github/workflows/viewer*.yml` 或 `version.mjs` | 一次 Gradle 调用运行单元测试、编译设备测试、构建未签名 Release APK。日常与手动运行均不分发 APK，也不在模拟器执行设备测试 |
-| [Desktop](../.github/workflows/desktop.yml) | 仅改动 `viewer/**`、`viewer-*`、`.github/workflows/viewer*.yml`、`README.md` 或 `docs/**` 时跳过 | macOS 和 Windows 并行构建，开启启动验收并验证旧库恢复。一端失败时取消另一端。日常和手动构建都跳过内嵌 Viewer 作业 |
+| [Desktop](../.github/workflows/desktop.yml) | 仅改动 `viewer/**`、`viewer-*`、`.github/workflows/viewer*.yml`、`README.md` 或 `docs/**` 时跳过 | macOS 和 Windows 并行执行前端测试和构建，先单独运行 `TestSwitchAndRestore` 验收真实应用，再跳过该用例运行其余原生测试。启动失败即可停止，一端失败时取消另一端。日常和手动构建都跳过内嵌 Viewer 作业 |
 
 两端日常构建可并行，改动共用的 `version.mjs` 会同时验证两端。每个工作流收到新的 `main` 推送时取消被取代的日常运行。手动任务和分支重跑按运行编号隔离，标签发布共用独立并发组。
 
 手动运行 Desktop 可按架构下载[开发版安装包](#安装包与校验)，产物名含提交号。需要验证 Android 时另行运行 Viewer。
 
 **Mac 集中打包试验**　手动运行 `gh workflow run desktop.yml --ref 分支名 -f mac_cross=true`。一台 Mac 复用同一份前端产物，制作两种 DMG，并用[固定版本的 Zig](../.github/scripts/cross-windows.sh) 交叉编译 Windows x64 ZIP 和独立验收程序。Windows 作业核对两份文件的 SHA-256，解压后直接运行验收，覆盖 WebP、两次启动和工作库恢复。开发版 ZIP 在 `trial-windows-<提交号>` 产物中，验收程序放在 ZIP 外。试验不签发 Viewer、不发布，也不能替代主分支的原生完整测试。对照时分别记录 Mac 排队、编译和 Windows 验收耗时。
+
+**标签复用源码测试**　[发布前检查](../.github/scripts/main-tests.mjs)按[发布范围](#选择发布方式)核对本仓库 `main` 上同一完整提交号的推送或手动运行。按最近更新时间取每个工作流的结果，排除集中打包试验。缺少成功运行、对应平台或必需步骤时，在签名前停止。路径过滤导致漏跑时，在该提交仍为 `main` 最新提交时手动补跑，再继续发布。修改步骤名称时同步核对检查脚本，执行 `node --test .github/scripts/main-tests.test.mjs`。
+
+Desktop 和 Viewer 完整验证通过后记录[测试环境](../.github/scripts/test-environment.mjs)。同一提交固定工作流和依赖锁文件，标签另对照平台、架构、运行器镜像、Node、Java 和桌面端的 Go 与 C 编译器版本。只有匹配的作业能跳过重复的前端、Go 或 Viewer 源码测试。记录过期、缺失、重复或环境变化时在对应平台补测。标签仍按正式配置构建，桌面每个平台都验证实际程序的启动、重开、版本和旧库恢复。签名、内嵌内容、安装包校验始终保留。
 
 **macOS 排队超时**　若 GitHub 明确提示 ARM64 运行器容量不足，先重跑受影响的作业。连续未分配机器时，可临时将仓库 Actions 变量 `UCM_MACOS_INTEL` 设为 `true`，再触发 Desktop。此时在 GitHub 的 `macos-26-intel` 上原生启动验收，交叉编译 Apple 芯片包。每次只用一台 Mac，两个架构的签名、架构和镜像校验保持不变。若要发布，确认同一提交的构建通过后再推标签，等发布完成再还原变量。未设置或值为其他内容时使用 `macos-latest`。实际应用测试只覆盖构建机的原生架构。
 
@@ -159,7 +163,7 @@ macOS 分开存储系统版本和构建号。Windows 将两者组成四段数字
 
 - macOS 用 `lipo -archs` 核对单一架构。`arm64` 对应 Apple 芯片，Go 的 `amd64` 对应 Intel 的 `x86_64` 和文件名中的 `x64`。用 `codesign --verify --strict` 验证签名，`hdiutil verify` 验证各自的镜像。
 - Windows 解压 ZIP，比对可执行文件、许可证和 libwebp 许可文件的摘要。
-- 桌面发布先取得已验证的 Viewer 清单，等两个平台都验收通过后再发布。上传前核对标签对象、提交、`main` 合入状态、上次发布和文件摘要。三份桌面安装包须非空。发布说明见[选择发布方式](#选择发布方式)。
+- 桌面发布先取得已验证的 Viewer 清单，等两个平台都验收通过后再发布。每个平台分别记录安装包和封装时使用的 APK、清单的 SHA-256。发布前核对两份记录、标签对象、提交、`main` 合入状态和上次发布。部分重跑更换了 APK 或清单时，旧安装包无法通过核对，须重新封装并验收。发布说明见[选择发布方式](#选择发布方式)。
 
 两种发布工作流都提供 `ucm-viewer-<版本号>.apk`、内容相同的 `ucm-viewer.apk`、`ucm-viewer.json` 和 `SHA256SUMS.txt`。独立发布为两份 APK 和清单生成三条校验记录，使用 `--latest=false`。桌面发布再加三份带版本号的安装包，共六条记录。
 
@@ -249,6 +253,6 @@ gradle -p viewer :app:testDebugUnitTest :app:lintRelease :app:compileDebugAndroi
 
 **清单签名**　新包通过 Android 工具核验后，用[同一签名库](../viewer-sign.java)对 `viewerPayload` 的 UTF-8 字节签名。清单附带 Base64 的 DER 证书和签名，支持 SHA256withRSA 和 SHA256withECDSA。发布历史、桌面封装、网络下载和缓存都只接受[签过的清单](../internal/remote/update_manifest.go)，证书指纹必须等于内嵌包经构建核实的指纹。桌面开发版不检查 GitHub。
 
-**验包与交付**　各平台使用 JDK 21 和 Build Tools 37.0.0 验包。仅构建新 APK 时，Linux 才另装 Gradle、Android 平台 37.0 和 Build Tools 36.0.0 并运行 Android 测试。Linux 作业提供唯一一套 APK 和清单，产物名为 `ucm-viewer-<提交号>`。用 `aapt2 dump badging` 核对最低和目标 API 版本，用 `unzip -v` 确认 `classes*.dex` 保留压缩以控制包大小。
+**验包与交付**　各平台使用 JDK 21 和 Build Tools 37.0.0 验包。仅构建新 APK 时，Linux 才另装 Gradle、Android 平台 37.0 和 Build Tools 36.0.0，按[测试环境核对结果](#github-actions)复用或补跑 Android 测试。Linux 作业提供唯一一套 APK 和清单，产物名为 `ucm-viewer-<提交号>`。用 `aapt2 dump badging` 核对最低和目标 API 版本，用 `unzip -v` 确认 `classes*.dex` 保留压缩以控制包大小。
 
 桌面作业核对上游清单摘要，用 `apksigner` 和 `aapt2` 校验签名、包名和版本，再核对长度、摘要及协议。完成应用签名或资源写入后比对内嵌字节。发布前再次核对上次发布未变、独立文件摘要相同。缺件、缺发布证书或任一核对失败均停止发布。验证见[版本与验包测试](../viewer-package.test.mjs)，发布文件清单见[安装包与校验](#安装包与校验)。
