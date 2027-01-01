@@ -21,6 +21,7 @@ go vet ./...
 ```
 
 - Go 在编译时嵌入 `frontend/dist/`，首次编译或修改前端后先执行 `npm run build`。在目标平台运行 `npm run package`，产物写入 `build/`。
+- 在维护者 Mac 上签发 Viewer 试用版或打包带 Viewer 的桌面开发版前，先检查[本机签名密钥库](docs/development.md#本机签名密钥库)。缺失时按指引从私有备份恢复。
 - 在根目录管理 Go 和 npm 依赖，同步维护 `go.mod`、`go.sum`、`package.json` 和 `package-lock.json`。请勿提交 `data/`、本地配置、凭据或构建产物。
 
 ## 代码入口

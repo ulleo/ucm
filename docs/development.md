@@ -202,6 +202,20 @@ gradle -p viewer :app:testDebugUnitTest :app:lintRelease :app:compileDebugAndroi
 
 未配置本机试用环境或在非发布 CI 上运行 `npm run package` 会忽略旧文件，生成无 APK 的开发版。`npm run dev`、`node package.mjs --test ./...` 和普通 Go 构建也不含 APK。
 
+#### 本机签名密钥库
+
+在维护者 Mac 上签发 Viewer 试用版或打包带 Viewer 的桌面开发版前，Codex 先检查 `~/.config/ucm/release/ucm-viewer.p12`。已有密钥库时沿用本机配置。缺少文件时，`npm run package` 会跳过 Viewer，因此要在打包前恢复。只构建桌面端时跳过恢复，构建脚本和 GitHub Actions 均不访问私有备份。
+
+1. 使用已登录的 GitHub CLI 定位维护者的私有备份仓库。仅在下列命令返回唯一匹配时，按该仓库首页的 UCM Viewer 恢复说明操作。
+
+   ```sh
+   gh repo list ulleo --visibility private --limit 1000 --json nameWithOwner,description \
+     --jq '.[] | select((.description // "") | contains("项目加密备份")) | .nameWithOwner'
+   ```
+
+2. 只取回加密的 `.p12`，核对文件摘要，再用登录钥匙串中的口令读取证书。证书 SHA-256 须与 `ulleo/ucm` 的 `UCM_VIEWER_CERT_SHA256` 一致。通过后以权限 `600` 放到上述路径，不覆盖已有文件。
+3. 备份无法定位、缺少权限或口令、校验失败时，停止此次签名或带 Viewer 的打包并说明原因。不要新建密钥。
+
 #### 本机试用包的签发与选包
 
 [试用包入口](../viewer-trial.mjs)通过已登录的 GitHub CLI 获取仓库配置的发布证书指纹，核验正式和预览渠道的最近一份签名清单。试用版取两个公开渠道和本机上份已签清单的最高构建号加一，版本名如 `0.1.0-dev+20261230.2`。北京时间的日序号同时参考当前工作区和本机试用清单。试用包不进入公开桌面安装包、公开更新缓存或 GitHub Release。
@@ -212,7 +226,7 @@ gradle -p viewer :app:testDebugUnitTest :app:lintRelease :app:compileDebugAndroi
 
 ### 发布签名与验包
 
-**签名配置**　在 GitHub Actions 仓库变量 `UCM_VIEWER_CERT_SHA256` 填固定发布证书的 SHA-256 十六进制指纹。仓库 Secrets 使用 `UCM_VIEWER_KEYSTORE_BASE64` 保存签名库的 Base64，`UCM_VIEWER_KEY_ALIAS` 保存别名，`UCM_VIEWER_STORE_PASSWORD` 和 `UCM_VIEWER_KEY_PASSWORD` 分别保存库和密钥密码。长期保管原密钥，签名材料不入库。只有[联发或单独发布 Viewer](#选择发布方式)需要生成新包时，独立的 `node viewer-build.mjs sign` 步骤才使用密钥。
+**签名配置**　在 GitHub Actions 仓库变量 `UCM_VIEWER_CERT_SHA256` 填固定发布证书的 SHA-256 十六进制指纹。仓库 Secrets 使用 `UCM_VIEWER_KEYSTORE_BASE64` 保存签名库的 Base64，`UCM_VIEWER_KEY_ALIAS` 保存别名，`UCM_VIEWER_STORE_PASSWORD` 和 `UCM_VIEWER_KEY_PASSWORD` 分别保存库和密钥密码。加密备份与口令分开保管，签名材料不提交到 UCM 源码仓库。只有[联发或单独发布 Viewer](#选择发布方式)需要生成新包时，独立的 `node viewer-build.mjs sign` 步骤才使用密钥。
 
 **版本与历史**　改动 Viewer 时同步更新[构建脚本](../viewer-build.mjs)的 `notes`，写明影响手机、电视或两端。两个工作流共用[构建与签名作业](../.github/workflows/viewer-build.yml)，发布时取完整 Git 历史。按实际发布时间和 Release ID 倒序分别取正式和预览渠道最新一份已发布 Viewer，跳过没有 Android 工程的旧桌面标签。核对 APK、签名清单和 `SHA256SUMS.txt`。旧清单的协议区间须有效，复用时还须与当前范围一致。
 
