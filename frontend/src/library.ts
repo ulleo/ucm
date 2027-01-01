@@ -104,8 +104,14 @@ export function visitGallery(gid: string): Promise<void> {
   return Call.ByName(dialogs + '.VisitGallery', gid)
 }
 
+export interface PackedDir {
+  gid: string
+  path: string
+}
+
 export interface TreeNode extends PackFlags {
   name: string
+  packed_dirs?: PackedDir[]
   target_folder?: string
   search_titles?: string[]
   search_tags?: string[]

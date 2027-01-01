@@ -8,15 +8,17 @@ import ListSort from './ListSort.vue'
 import { orderedItems, useListPage, type ListOrder } from './listView'
 import SeriesDetection from './SeriesDetection.vue'
 import FetchTagsButton from './FetchTagsButton.vue'
+import PackedFolder from './PackedFolder.vue'
+import PackActions from './PackActions.vue'
 import UiIcon from './UiIcon.vue'
-import { startBatchPack, startOrganize } from './taskApi'
+import { startBatchPack, startBatchRepack, startOrganize } from './taskApi'
 import { useTasks } from './tasks'
 import { useLibraryViews } from './editor'
 import { states } from './status'
 import { directorySize } from './tree'
 
 const tasks = useTasks()
-const { writable, canWrite, hasTarget } = useLibraryViews()
+const { writable, canWrite, hasTarget, webPEnabled } = useLibraryViews()
 const props = defineProps<{
   node: TreeNode
   filtered: boolean
@@ -66,6 +68,14 @@ const ordered = computed(() => orderedItems([...works.value], order.value, ([gid
 }))
 const { page, pages, visible, list } = useListPage(ordered, order)
 const downloads = computed(() => [...works.value.keys()].filter(gid => !gid.startsWith('local:')))
+const packDisabled = computed(() => props.treeUnavailable || !canWrite.value || !hasTarget() || !grouped.value || !works.value.size)
+
+function pack(forceColor: boolean) {
+  if (packDisabled.value || (forceColor && !webPEnabled())) return
+  const gids = [...works.value.keys()]
+  tasks?.start(() => forceColor ? startBatchRepack(gids, true) : startBatchPack(gids))
+}
+
 function organize() {
   const gids = selected.value.length ? [...selected.value] : [...works.value.keys()]
   tasks?.start(() => startOrganize(gids))
@@ -75,14 +85,15 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
 </script>
 
 <template>
-  <header class="directory-head grid shrink-0 items-center gap-3">
+  <header class="directory-head shrink-0">
     <section aria-label="目录统计" class="min-w-0">
-      <div class="flex items-start justify-between gap-2">
-        <h2 class="flex min-w-0 items-start gap-2 text-base font-semibold">
+      <div class="flex flex-wrap items-center gap-x-2">
+        <h2 class="flex min-w-0 flex-1 items-start gap-2 text-base font-semibold">
           <UiIcon name="folder" class="mt-0.5 size-5 text-teal-700" />
           <span class="line-clamp-2" :title="node.name">{{ node.name === '_unknown' ? '未分组' : node.name }}</span>
+          <span class="shrink-0 text-sm leading-6 font-normal text-slate-500 tabular-nums">共 {{ works.size }} 本</span>
         </h2>
-        <span class="shrink-0 text-sm leading-6 text-slate-600 tabular-nums">共 {{ works.size }} 本</span>
+        <PackedFolder v-if="writable && tasks && works.size && grouped" group :folders="node.packed_dirs" :disabled="treeUnavailable || !canWrite" />
       </div>
       <dl class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-600">
         <div v-for="(state, key) in states" :key="key"
@@ -94,20 +105,6 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
           <dd class="font-semibold text-slate-800 tabular-nums">{{ summary.counts[key] }}</dd>
         </div>
       </dl>
-    </section>
-    <section v-if="writable && tasks && (downloads.length || grouped && works.size)"
-             aria-labelledby="directory-actions" aria-describedby="directory-scope" class="directory-actions">
-      <div class="flex flex-wrap items-center gap-1.5">
-        <h3 id="directory-actions" class="mr-auto text-xs font-semibold text-slate-600">整个目录</h3>
-        <FetchTagsButton v-if="downloads.length" :gids="downloads">刷新目录标签</FetchTagsButton>
-        <button v-if="works.size && grouped" class="secondary" :disabled="tasks.running.value || !hasTarget()"
-                :title="hasTarget() ? '按已保存的信息打包目录内全部漫画' : '请先在设置中选择目标目录'" @click="tasks.start(() => startBatchPack([...works.keys()]))">
-          <UiIcon name="box" class="size-4" />打包整个目录
-        </button>
-      </div>
-      <p id="directory-scope" class="mt-1 text-xs text-slate-600">
-        不受目录树筛选和下方勾选影响。<template v-if="downloads.length">标签仅限 EhViewer。</template>
-      </p>
     </section>
   </header>
   <template v-if="writable">
@@ -141,36 +138,48 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
     <ListPager v-if="pages > 1" :page="page" :pages="pages" label="目录内漫画"
                class="shrink-0 border-t border-slate-200 px-2 py-1" @change="page = $event" />
     <footer ref="batchActions" tabindex="-1" aria-label="批量操作"
-            class="flex max-h-[45%] shrink-0 flex-wrap items-center gap-1.5 overflow-auto border-t border-slate-200 bg-(--rail) py-2.5 focus-visible:-outline-offset-2">
-      <button v-if="tasks" :class="selected.length ? 'primary' : 'secondary'" :disabled="!works.size || tasks.running.value" @click="organize">
-        {{ selected.length ? '整理所选' : '整理目录' }}
-      </button>
-      <button v-if="tasks && selected.length" class="secondary" aria-haspopup="dialog" :disabled="treeUnavailable || !canWrite || !hasTarget()"
-              :title="hasTarget() ? '只重打所选中符合目录树筛选的漫画' : '请先选择目标目录'" @click="emit('repack')">重打所选</button>
-      <BatchTags :count="selected.length" :disabled="!canWrite" :apply="edit => applyTags([...selected], edit)" @open="emit('openTags')" />
-      <div v-if="grouped" class="series-actions flex min-w-0 flex-wrap items-center gap-1.5">
-        <SeriesDetection :gids="selected.length ? selected : [...works.keys()]" :selected="!!selected.length" @done="selected = []" />
-        <DirectorySeries :folder="node.name" :gids="selected" @done="selected = []" />
+            class="max-h-[45%] shrink-0 overflow-auto focus-visible:-outline-offset-2">
+      <div class="selection-actions flex flex-wrap items-center gap-1.5 border-t border-slate-200 bg-(--rail) py-2">
+        <button v-if="tasks" :class="selected.length ? 'primary' : 'secondary'" :disabled="!works.size || tasks.running.value" @click="organize">
+          {{ selected.length ? '整理所选' : '整理目录' }}
+        </button>
+        <button v-if="tasks && selected.length" class="secondary" aria-haspopup="dialog" :disabled="treeUnavailable || !canWrite || !hasTarget()"
+                :title="hasTarget() ? '只重打所选中符合目录树筛选的漫画' : '请先选择目标目录'" @click="emit('repack')">重打所选</button>
+        <BatchTags :count="selected.length" :disabled="!canWrite" :apply="edit => applyTags([...selected], edit)" @open="emit('openTags')" />
+        <div v-if="grouped" class="series-actions flex min-w-0 flex-wrap items-center gap-1.5">
+          <SeriesDetection :gids="selected.length ? selected : [...works.keys()]" :selected="!!selected.length" @done="selected = []" />
+          <DirectorySeries :folder="node.name" :gids="selected" @done="selected = []" />
+        </div>
       </div>
+      <section v-if="tasks && (downloads.length || grouped && works.size)"
+               aria-labelledby="directory-actions" aria-describedby="directory-scope" class="detail-actions">
+        <h3 id="directory-actions" class="sr-only">整个目录</h3>
+        <div class="mr-auto flex flex-wrap items-center gap-[inherit]">
+          <FetchTagsButton v-if="downloads.length" :gids="downloads">刷新目录标签</FetchTagsButton>
+          <PackActions v-if="works.size && grouped" align-start :disabled="packDisabled" :count="works.size" :webp-enabled="webPEnabled()"
+                       :hint="hasTarget() ? '按已保存的信息打包整个目录，点右侧箭头可选「强制转换打包」。' : '请先在设置中选择目标目录'"
+                       @pack="pack">打包整个目录</PackActions>
+        </div>
+        <p id="directory-scope" class="text-xs text-slate-500">
+          不受目录树筛选和勾选影响。<span v-if="downloads.length">标签仅限 EhViewer。</span>
+        </p>
+      </section>
     </footer>
   </template>
 </template>
 
 <style scoped>
-.directory-head, .selection-bar, footer { padding-inline: 1rem; }
+.directory-head, .selection-bar, .selection-actions { padding-inline: 1rem; }
 .directory-head { padding-block: 1rem; }
+.detail-actions { flex-wrap: wrap-reverse; }
 .selection { border-left: 1px solid var(--color-slate-200); padding-left: 0.75rem; }
 .selection button { padding: 0.25rem 0.375rem; font-size: inherit; color: var(--color-teal-800); }
 .selection button:enabled:hover { background: var(--tint); }
 .series-actions { margin-left: auto; }
 .series-actions:has(> fieldset :is(input, select)) { display: contents; }
-.directory-actions :deep(button), footer :deep(button:not(dialog *)) {
+.selection-actions :deep(button:not(dialog *)) {
   font-size: 0.8125rem;
   padding-inline: 0.625rem;
-}
-@container (width >= 660px) {
-  .directory-head { grid-template-columns: minmax(0, 1fr) auto; gap: 1.25rem; }
-  .directory-actions { border-left: 1px solid var(--color-slate-200); padding-left: 1.25rem; }
 }
 @container (width < 620px) {
   .selection:has(#directory-selection-scope) { width: 100%; border: 0; padding: 0; }
@@ -182,18 +191,18 @@ watch(works, current => { selected.value = selected.value.filter(gid => current.
   .series-actions { width: 100%; }
 }
 @container (width < 425px) {
-  .directory-head, .selection-bar, footer { padding-inline: 0.75rem; }
+  .directory-head, .selection-bar, .selection-actions { padding-inline: 0.75rem; }
   .directory-head dl { column-gap: 0.625rem; }
-  .directory-actions :deep(button), footer :deep(button:not(dialog *)) {
+  .selection-actions :deep(button:not(dialog *)) {
     font-size: 0.75rem;
     padding-inline: 0.4375rem;
   }
 }
 @media (max-height: 640px) {
-  .directory-head { padding-block: 0.5rem; row-gap: 0.375rem; }
+  .directory-head { padding-block: 0.5rem; }
   .directory-head dl { margin-top: 0.25rem; }
   .selection-bar { padding-block: 0.25rem; row-gap: 0; }
-  .directory-actions :deep(button), footer :deep(button:not(dialog *)) { min-height: 1.875rem; padding-block: 0.25rem; }
-  footer { padding-block: 0.375rem; }
+  .selection-actions :deep(button:not(dialog *)) { min-height: 1.875rem; padding-block: 0.25rem; }
+  .selection-actions { padding-block: 0.375rem; }
 }
 </style>

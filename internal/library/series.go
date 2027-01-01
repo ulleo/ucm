@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"database/sql"
 	"errors"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -38,7 +37,7 @@ type Series struct {
 	PackedDirs []SeriesPackedDir `json:"packed_dirs,omitempty"`
 }
 
-// Path is a display label only. RevealPacked rechecks the representative
+// Path is a display label only. The dialogs recheck the representative
 // member's registration and the filesystem before opening a directory.
 type SeriesPackedDir struct {
 	GID  string `json:"gid"`
@@ -98,14 +97,7 @@ func readSeries(db sqliteReader, id int, currentRoot string) (*Series, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Older read-only databases may lack the archive root registry.
-	registration := "'',''"
-	var args []any
-	if hasConfigColumns(db) {
-		registration = `coalesce(m.packed_path,''), CASE WHEN m.packed_path<>'' THEN ` +
-			strings.ReplaceAll(rootQuery, "manga.gid", "m.gid") + ` ELSE '' END`
-		args = append(args, initialArchiveRoot)
-	}
+	registration, args := packedColumns(hasConfigColumns(db))
 	rows, err := db.Query(`SELECT m.gid,coalesce(ms.sort_order,0),coalesce(ms.chapter,''),
  coalesce(nullif(m.final_title,''),m.title),coalesce(m.sub_title,''),`+chapterColumns(db)+`,
  coalesce(m.target_folder,''),`+registration+`
@@ -125,7 +117,7 @@ func readSeries(db sqliteReader, id int, currentRoot string) (*Series, error) {
 			&recovered, &member.TargetFolder, &packed, &root); err != nil {
 			return nil, err
 		}
-		if dir := seriesPackedDir(cmp.Or(root, currentRoot), packed); dir != "" && !seen[dir] {
+		if dir := packedDir(cmp.Or(root, currentRoot), packed, packedParent); dir != "" && !seen[dir] {
 			seen[dir] = true
 			result.PackedDirs = append(result.PackedDirs, SeriesPackedDir{GID: member.GID, Path: dir})
 		}
@@ -151,17 +143,6 @@ func readSeries(db sqliteReader, id int, currentRoot string) (*Series, error) {
 		return cmp.Compare(a.ChapterOrder, b.ChapterOrder)
 	})
 	return result, rows.Err()
-}
-
-func seriesPackedDir(root, packed string) string {
-	if root == "" || packed == "" {
-		return ""
-	}
-	rel, err := filepath.Localize(strings.ReplaceAll(packed, "\\", "/"))
-	if err != nil || rel == "." || strings.Contains(rel, ":") {
-		return ""
-	}
-	return filepath.Join(root, filepath.Dir(rel))
 }
 
 func (s *Service) CreateSeries(input NewSeries) (int, error) {

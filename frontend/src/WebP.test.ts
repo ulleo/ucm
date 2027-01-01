@@ -128,7 +128,7 @@ it('异常项按 GID 打开当前列表外的详情，返回盘点保留筛选�
   const detail = app.get('[aria-label="漫画详情"]')
   expect(detail.get('h2').text()).toBe('冬')
   expect(detail.get('[aria-label="打开源目录"]').attributes('title')).toBe('/originals/冬')
-  expect(detail.get('[aria-label="打开上次打包目录"]').attributes('title')).toContain(winter.path)
+  expect(detail.get('[aria-label="打开目标目录"]').attributes('title')).toContain(winter.path)
   expect(invoke).not.toHaveBeenCalledWith(service + '.Pack', winter.gid)
   await click('查看盘点')
   expect(list).toHaveBeenCalledTimes(1)

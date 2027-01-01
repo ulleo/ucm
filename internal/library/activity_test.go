@@ -98,6 +98,7 @@ func TestActivityLifecyclePrivacyAndPack(t *testing.T) {
 	}
 	d.RecordAction("Search", "ok", 7)
 	d.RecordAction("PackForceColor", "ok", 9)
+	d.RecordAction("RevealPackedGroup", "ok", 1)
 	d.RecordAction("Search", "private-cookie", 8)
 	d.RecordAction("private-title", "ok", 10)
 	d.RecordAction("TaskProgress", "ok", 1)
@@ -142,7 +143,7 @@ func TestActivityLifecyclePrivacyAndPack(t *testing.T) {
 			t.Fatalf("日志含未授权内容 %q", private)
 		}
 	}
-	for _, expected := range []string{`"event":"app_start"`, `"event":"app_stop"`, `"name":"Search"`, `"name":"PackForceColor"`, `"elapsed_ms":7`, `"new":2`, `"event":"pack_summary"`, `"failed":1`, `"outcome":"partial"`, `"outcome":"error"`, id, pack} {
+	for _, expected := range []string{`"event":"app_start"`, `"event":"app_stop"`, `"name":"Search"`, `"name":"PackForceColor"`, `"name":"RevealPackedGroup"`, `"elapsed_ms":7`, `"new":2`, `"event":"pack_summary"`, `"failed":1`, `"outcome":"partial"`, `"outcome":"error"`, id, pack} {
 		if !strings.Contains(data, expected) {
 			t.Fatalf("missing %s in %s", expected, data)
 		}

@@ -72,7 +72,7 @@ var actions = strings.Fields(`
 	StartPackAll StartScan StartDeepScan StartDeepScanWithWebP StartTargetScan ConfirmSource TaskProgress TaskSeen CreateSeries ListSeries AddSeriesMembers
 	Series UpdateSeries RemoveSeriesMember DeleteSeries ReorderSeries DetectSeries
 	ApplyDetectedSeries Resume Settings SyncTags Configure.create Configure.import
-	Configure.open Configure.save Preview Select Reveal RevealLogs RevealPacked
+	Configure.open Configure.save Preview Select Reveal RevealLogs RevealPacked RevealPackedGroup
 	PrepareRemoval RemoveArchive TreeFilter TreeView ListView WindowError UnhandledRejection
 `)
 var outcomes = strings.Fields("ok cancelled error busy permission not_found conflict invalid network database disk_full partial")

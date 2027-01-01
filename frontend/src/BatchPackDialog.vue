@@ -124,7 +124,7 @@ onMounted(() => {
     <footer class="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-slate-200 px-5 py-3">
       <ListPager v-if="repack && pages > 1" label="重打候选" class="mr-auto" :page="page" :pages="pages" @change="page = $event" />
       <button autofocus class="secondary" @click="dialog?.close()">取消</button>
-      <PackActions v-if="repack" :disabled="disabled || !selected.size" :webp-enabled="webpEnabled"
+      <PackActions v-if="repack" variant="primary" :disabled="disabled || !selected.size" :webp-enabled="webpEnabled"
                    :count="selected.size" hint="按已保存的资料和当前转换设置重打所选漫画" @pack="submit">
         重打 {{ selected.size }} 本
       </PackActions>

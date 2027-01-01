@@ -1,5 +1,5 @@
 import { Call } from './bridge'
-import { service } from './library'
+import { service, type PackedDir } from './library'
 
 interface NewSeries {
   name: string
@@ -39,7 +39,7 @@ interface SeriesMember {
 
 export interface Series extends SeriesSummary {
   members: SeriesMember[]
-  packed_dirs?: { gid: string; path: string }[]
+  packed_dirs?: PackedDir[]
 }
 
 export function getSeries(id: number): Promise<Series> {

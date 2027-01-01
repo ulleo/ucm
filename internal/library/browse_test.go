@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -360,6 +361,85 @@ func TestDetailWithMissingSourcePreservesPackAndTagOrigins(t *testing.T) {
 	}
 	if _, err := books.Detail("ehv:0"); err == nil {
 		t.Fatal("不存在的漫画应报错")
+	}
+}
+
+func TestTreePackedGroupsFollowRegistrationsAcrossLibraries(t *testing.T) {
+	s, _ := editSample(t, moreMembers)
+	previous, err := filepath.EvalSymlinks(s.Settings().Kavita)
+	if err != nil {
+		t.Fatal(err)
+	}
+	editPack(t, s, "INSERT INTO config VALUES('desktop.archive_root',?,CURRENT_TIMESTAMP)", previous)
+	s = switchArchiveRoot(t, s, t.TempDir())
+	offline := filepath.Join(t.TempDir(), "离线")
+	editPack(t, s, "INSERT INTO config VALUES('desktop.archive_root:ehv:4',?,CURRENT_TIMESTAMP)", offline)
+	editPack(t, s, `
+		UPDATE manga SET packed_path='作者\四季\1.cbz' WHERE gid='ehv:1';
+		UPDATE manga SET packed_path='作者/旧分组.cbz' WHERE gid='ehv:2';
+		UPDATE manga SET packed_path='作者/单本.cbz' WHERE gid='ehv:3';
+		INSERT INTO manga(gid,title,source_path,target_folder,status,packed_path,created_at,updated_at) VALUES
+		 ('ehv:4','异库','','作者','organized','作者/书.cbz',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+		 ('ehv:5','根层','','作者','organized','根层.cbz',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+		 ('ehv:6','越界','','作者','organized','作者/../其他/书.cbz',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+		 ('ehv:7','待整理','','作者','pending','待整理/书.cbz',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+		 ('ehv:8','未分组','','_unknown','organized','原分组/书.cbz',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);`)
+	tree, err := s.Tree()
+	if err != nil || len(tree) != 4 {
+		t.Fatal(tree, err)
+	}
+	author := filepath.Join(previous, "作者")
+	want := []library.SeriesPackedDir{
+		{GID: "ehv:1", Path: author},
+		{GID: "ehv:4", Path: filepath.Join(offline, "作者")},
+		{GID: "ehv:5", Path: previous},
+	}
+	for _, dir := range tree {
+		var expected []library.SeriesPackedDir
+		switch dir.Name {
+		case "作者":
+			expected = want
+		case "社团":
+			expected = []library.SeriesPackedDir{{GID: "ehv:2", Path: author}}
+		}
+		if !slices.Equal(dir.PackedDirs, expected) {
+			t.Errorf("%s 的打包目录 = %+v，预期 %+v", dir.Name, dir.PackedDirs, expected)
+		}
+		for _, child := range dir.Children {
+			if len(child.PackedDirs) != 0 {
+				t.Errorf("系列和单本节点不应接收一级目录：%+v", child)
+			}
+		}
+	}
+	series := filepath.Join(author, "四季")
+	if err := os.Mkdir(series, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var opened string
+	files := library.Dialogs{Library: s, OpenFolder: func(path string) error { opened = path; return nil }}
+	if err := files.RevealPacked("ehv:1"); err != nil || opened != series {
+		t.Fatal("单本仍应打开系列子目录", opened, err)
+	}
+	for _, dir := range want {
+		opened = ""
+		err := files.RevealPackedGroup(dir.GID)
+		if dir.GID == "ehv:4" {
+			if err == nil || opened != "" {
+				t.Fatal("不应打开离线书库", opened, err)
+			}
+		} else if err != nil || opened != dir.Path {
+			t.Fatal(dir, opened, err)
+		}
+	}
+}
+
+func TestTreeReadOnlyWithoutPackedPath(t *testing.T) {
+	s := openBrowsingSample(t, `
+		ALTER TABLE manga DROP COLUMN packed_path;
+		INSERT INTO manga(gid,title,target_folder,status,updated_at) VALUES('ehv:1','春','作者','packed',CURRENT_TIMESTAMP);`)
+	tree, err := s.Tree()
+	if err != nil || len(tree) != 2 || tree[1].Name != "作者" || len(tree[1].PackedDirs) != 0 {
+		t.Fatal(tree, err)
 	}
 }
 

@@ -2,7 +2,7 @@ import { shallowMount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { dialogs, enableActionLogging, service } from './bridge'
 import { openLibrary, packManga, saveManga, searchByTag, searchManga, searchSorted } from './library'
-import { appVersion, configure, selectPath, syncTags, type Setup } from './settings'
+import { appVersion, configure, revealPacked, revealPackedGroup, selectPath, syncTags, type Setup } from './settings'
 import { startDeepScan, startDeepScanWithWebP, startScan, taskProgress } from './taskApi'
 import { updateSeries } from './series'
 import { remoteState, setPassword } from './remote'
@@ -64,6 +64,16 @@ it('排序查询同时传递筛选条件和页码，日志仅记录查询动作'
     [service + '.SearchSorted', 1, '', 'packed', 'disk', tag, order],
   ])
   expect(log.mock.calls).toEqual(Array(2).fill(['SearchSorted', 'ok', expect.any(Number)]))
+})
+
+it('单本和系列打开包所在目录，分类打开一级分组，两者只向桌面传作品编号', async () => {
+  await revealPacked('ehv:1')
+  await revealPackedGroup('ehv:1')
+  expect(invoke.mock.calls).toEqual([
+    [dialogs + '.RevealPacked', 'ehv:1'],
+    [dialogs + '.RevealPackedGroup', 'ehv:1'],
+  ])
+  expect(log).toHaveBeenLastCalledWith('RevealPackedGroup', 'ok', expect.any(Number))
 })
 
 it('通过桌面接口直接获取版本，无需提供工作库信息', async () => {

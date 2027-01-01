@@ -4,7 +4,7 @@ import App from './App.vue'
 import './test/dialog'
 
 const api = vi.hoisted(() => ({
-  repackCandidates: vi.fn(), startBatchRepack: vi.fn(), revealPacked: vi.fn(),
+  repackCandidates: vi.fn(), startBatchRepack: vi.fn(), revealPacked: vi.fn(), revealPackedGroup: vi.fn(),
   resume: vi.fn(), currentPaths: vi.fn(), configure: vi.fn(), getDetail: vi.fn(), getCover: vi.fn(async () => ''), searchManga: vi.fn(),
   openLibrary: vi.fn(), loadTree: vi.fn(), startBatchPack: vi.fn(), startPackAll: vi.fn(), startFetchTags: vi.fn(),
   startScan: vi.fn(), startDeepScan: vi.fn(), startDeepScanWithWebP: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
@@ -636,20 +636,56 @@ it.each([false, true])('从系列详情打包跨目录的已分组成员，强�
   api.startBatchRepack.mockResolvedValue('pack')
   const app = await viewSeries([])
   const panel = app.get('[aria-label="系列详情"]')
-  expect(panel.get('[aria-label="打开目标目录"]').attributes('disabled')).toBeDefined()
+  expect(panel.get('header [aria-label="打开目标目录"]').attributes('disabled')).toBeDefined()
   expect(panel.text()).toContain('2 本未分组')
+  const footer = panel.get('footer')
+  const options = footer.get('button.secondary + button.secondary[aria-label="更多打包选项"]')
+  expect(options.element.previousElementSibling?.textContent).toContain('打包系列')
   if (force) {
-    await panel.get('[aria-label="更多打包选项"]').trigger('click')
+    await options.trigger('click')
     expect(panel.get('[aria-label="强制转换打包"]').text()).toContain('替换原包')
     await click(panel, '强制转换打包')
     expect(api.startBatchRepack).toHaveBeenCalledWith(['ehv:1', 'ehv:2'], true)
     expect(api.startBatchPack).not.toHaveBeenCalled()
   } else {
-    await click(panel, '打包系列')
+    await click(footer, '打包系列')
     expect(api.startBatchPack).toHaveBeenCalledWith(['ehv:1', 'ehv:2'])
     expect(api.startBatchRepack).not.toHaveBeenCalled()
   }
   expect(api.startPackAll).not.toHaveBeenCalled()
+  app.unmount()
+})
+
+it('系列顶部的目标目录在管理时仍能打开，完成后恢复打包组合按钮', async () => {
+  const app = await viewSeries([{ gid: 'ehv:2', path: '/B/四季' }])
+  const panel = app.get('[aria-label="系列详情"]')
+  const open = panel.get('header [aria-label="打开目标目录"]')
+  expect(open.text()).toBe('目标目录')
+  expect(open.attributes('title')).toContain('/B/四季')
+  await click(panel, '管理系列')
+  expect(panel.text()).not.toContain('打包系列')
+  expect(panel.find('[aria-label="更多打包选项"]').exists()).toBe(false)
+  await click(panel.get('header'), '目标目录')
+  expect(api.revealPacked).toHaveBeenCalledExactlyOnceWith('ehv:2')
+  expect(api.startBatchPack).not.toHaveBeenCalled()
+  expect(api.startBatchRepack).not.toHaveBeenCalled()
+  await click(panel, '完成')
+  expect(panel.findAll('[aria-label="打开目标目录"]')).toHaveLength(1)
+  expect(panel.get('footer [aria-label="更多打包选项"]').isVisible()).toBe(true)
+  app.unmount()
+})
+
+it('系列关闭 WebP 时禁用强制转换并保留普通打包', async () => {
+  api.currentPaths.mockResolvedValue({ kavita_library: '/books', disable_webp: true })
+  const app = await viewSeries([])
+  const panel = app.get('[aria-label="系列详情"]')
+  await panel.get('[aria-label="更多打包选项"]').trigger('click')
+  const force = panel.get<HTMLButtonElement>('[aria-label="强制转换打包"]')
+  expect(force.element.disabled).toBe(true)
+  expect(force.text()).toContain('请先在设置中开启「转换图片为 WebP」')
+  await force.trigger('click')
+  expect(api.startBatchRepack).not.toHaveBeenCalled()
+  expect(button(panel, '打包系列').attributes('disabled')).toBeUndefined()
   app.unmount()
 })
 
@@ -688,6 +724,7 @@ it.each([1, 2])('系列有 %i 个已登记目录，按成员打开并显示离�
   await open.trigger('click')
   if (count === 2) {
     expect(api.revealPacked).not.toHaveBeenCalled()
+    expect(panel.get('dialog[open] h2').text()).toBe('选择目标目录')
     await click(panel.get('dialog[open]'), '/B/四季')
   }
   await flushPromises()
@@ -1148,6 +1185,68 @@ it('重打所选取目录勾选与树筛选的交集，跨系列去重并排除�
   await click(dialog, '重打 1 本')
   expect(api.startBatchRepack).toHaveBeenCalledWith(['ehv:1'], false)
   expect(api.repackCandidates).not.toHaveBeenCalled()
+  app.unmount()
+})
+
+it.each([0, 1, 2])('分类目录有 %i 个打包位置，只按对应的成员编号打开分组', async count => {
+  const folders = [{ gid: 'ehv:1', path: '/旧库/乙' }, { gid: 'ehv:2', path: '/新库/甲' }].slice(0, count)
+  api.resume.mockResolvedValue(page)
+  api.taskProgress.mockResolvedValue({ task_id: '' })
+  api.loadTree.mockResolvedValue([{ name: '甲', packed_dirs: folders, children: [
+    { gid: 'ehv:1', name: '春' }, { series_id: 1, name: '四季', children: [{ gid: 'ehv:2', name: '夏' }] },
+  ] }])
+  const app = mount(App)
+  await flushPromises()
+  await click(app, '目录树')
+  await click(app, '甲')
+  expect(app.findAll('[aria-label="打开目标目录"]')).toHaveLength(1)
+  const open = app.get<HTMLButtonElement>('header [aria-label="打开目标目录"]')
+  expect(open.text()).toContain('目标目录')
+  expect(open.element.disabled).toBe(!count)
+  await open.trigger('click')
+  if (count === 2) {
+    expect(api.revealPackedGroup).not.toHaveBeenCalled()
+    expect(app.get('dialog[open] h2').text()).toBe('选择目标目录')
+    await click(app.get('dialog[open]'), '/新库/甲')
+  }
+  await flushPromises()
+  if (count) expect(api.revealPackedGroup).toHaveBeenCalledExactlyOnceWith(folders[count - 1].gid)
+  else expect(api.revealPackedGroup).not.toHaveBeenCalled()
+  expect(api.revealPacked).not.toHaveBeenCalled()
+  expect(api.startBatchPack).not.toHaveBeenCalled()
+  expect(app.find('dialog[open]').exists()).toBe(false)
+  app.unmount()
+})
+
+it.each([true, false])('整目录强制转换覆盖隐藏项和已入库的重复成员，WebP 开启为 %s', async webp => {
+  const repeated = { gid: 'ehv:2', name: '夏', status: 'packed' }
+  api.loadTree.mockResolvedValue([{ name: '作者', children: [
+    { gid: 'ehv:1', name: '春', status: 'organized' },
+    { series_id: 1, name: '系列甲', children: [repeated] },
+    { series_id: 2, name: '系列乙', children: [repeated] },
+  ] }])
+  api.currentPaths.mockResolvedValue({ kavita_library: '/books', disable_webp: !webp })
+  api.resume.mockResolvedValue(page)
+  api.taskProgress.mockResolvedValue({ task_id: '' })
+  api.startBatchRepack.mockResolvedValue('pack')
+  const app = mount(App)
+  await flushPromises()
+  await click(app, '目录树')
+  await app.get('[aria-label="搜索目录树"]').setValue('春')
+  await click(app, '作者')
+  await app.get('input[aria-label="选择春"]').setValue(true)
+  const actions = app.get('footer[aria-label="批量操作"] [aria-describedby="directory-scope"]')
+  const options = actions.get('button.secondary + button.secondary[aria-label="更多打包选项"]')
+  expect(options.element.previousElementSibling?.textContent).toContain('打包整个目录')
+  await options.trigger('click')
+  const force = actions.get<HTMLButtonElement>('[aria-label="强制转换打包"]')
+  expect(force.text()).toContain('2 本')
+  expect(force.element.disabled).toBe(!webp)
+  await force.trigger('click')
+  await flushPromises()
+  if (webp) expect(api.startBatchRepack).toHaveBeenCalledExactlyOnceWith(['ehv:1', 'ehv:2'], true)
+  else expect(api.startBatchRepack).not.toHaveBeenCalled()
+  expect(api.startBatchPack).not.toHaveBeenCalled()
   app.unmount()
 })
 
