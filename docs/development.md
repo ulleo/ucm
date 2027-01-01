@@ -141,7 +141,11 @@ macOS 分开存储系统版本和构建号。Windows 将两者组成四段数字
 | 桌面与 Viewer 联发 | Checks、Desktop、Viewer | 同样的桌面版本标签，使用附注标签，正文首行须单独写 `with-viewer`。从同一提交构建一份新 APK，供桌面内置和独立下载 |
 | 单独更新 Viewer | Checks、Viewer | `android-X.Y.Z-K` 或 `android-X.Y.Z-preview.N-K`。沿用同渠道最近发布且已含 Viewer 的桌面版本。仅发布 Android 文件，保留桌面 Latest |
 
-桌面标签按 `v[0-9]*` 触发 Desktop。仅附注首行精确匹配才联发，轻量标签指向的提交说明即使是 `with-viewer` 也只更新桌面版。以联发 `v0.2.0` 为例，将 `提交号` 换成核验过的提交，执行 `git tag -a v0.2.0 -m with-viewer 提交号`，再执行 `git push origin refs/tags/v0.2.0`。
+桌面标签按 `v[0-9]*` 触发 Desktop。仅附注首行精确匹配 `with-viewer` 才联发，轻量标签指向的提交说明即使是 `with-viewer` 也只更新桌面版。
+
+**桌面发布说明**　对照上个同渠道桌面版本，按「新增功能」「功能优化」「问题修复」概括用户可见的变化，空组省略。用 Markdown 二级标题（如 `## 新增功能`）分组。联发时在正文前单独写一行 `with-viewer` 并空一行。仅发桌面版时直接从标题开始。
+
+将完整附注保存到仓库外的文件。以 `v0.5.0` 为例，执行 `git tag -a v0.5.0 --cleanup=verbatim -F 附注文件 提交号`，用 `git tag -l --format='%(contents)' v0.5.0` 核对，再执行 `git push origin refs/tags/v0.5.0`。发布作业只从已核验的附注对象中读取首个二级标题起的正文。轻量标签和无正文的旧格式标签仅展示同版本操作手册链接。发布后回读 Release，核对分组与条目，确保未附带 PR 或提交记录。
 
 独立 Viewer 标签按 `android-*` 触发 Viewer。末尾的 `K` 取未占用且无前导零的正整数，如 `android-0.1.0-1` 中的 `1`。它只区分标签，不参与设备版本计算。[标签和渠道判定](../viewer-release.mjs)会拒绝引用旧桌面版本或缺少 Viewer 的桌面版本。
 
@@ -151,7 +155,7 @@ macOS 分开存储系统版本和构建号。Windows 将两者组成四段数字
 
 - macOS 用 `lipo -archs` 核对单一架构。`arm64` 对应 Apple 芯片，Go 的 `amd64` 对应 Intel 的 `x86_64` 和文件名中的 `x64`。用 `codesign --verify --strict` 验证签名，`hdiutil verify` 验证各自的镜像。
 - Windows 解压 ZIP，比对可执行文件、许可证和 libwebp 许可文件的摘要。
-- 桌面发布先取得已验证的 Viewer 清单，等两个平台都验收通过后再发布。上传前核对标签对象、提交、`main` 合入状态、上次发布和文件摘要。三份桌面安装包须非空。发布说明按渠道查找上一桌面标签。
+- 桌面发布先取得已验证的 Viewer 清单，等两个平台都验收通过后再发布。上传前核对标签对象、提交、`main` 合入状态、上次发布和文件摘要。三份桌面安装包须非空。发布说明见[选择发布方式](#选择发布方式)。
 
 两种发布工作流都提供 `ucm-viewer-<版本号>.apk`、内容相同的 `ucm-viewer.apk`、`ucm-viewer.json` 和 `SHA256SUMS.txt`。独立发布为两份 APK 和清单生成三条校验记录，使用 `--latest=false`。桌面发布再加三份带版本号的安装包，共六条记录。
 
