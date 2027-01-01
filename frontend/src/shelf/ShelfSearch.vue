@@ -72,7 +72,8 @@ function remove(index: number) {
 }
 
 function keydown(event: KeyboardEvent) {
-  if (event.isComposing) return
+  // WebKit may dispatch the IME confirmation key after compositionend.
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
     event.preventDefault()
     const n = options.value.length
@@ -82,6 +83,7 @@ function keydown(event: KeyboardEvent) {
     nextTick(() => menu.value?.querySelector('.highlighted')?.scrollIntoView?.({ block: 'nearest' }))
   } else if (event.key === 'Enter') {
     event.preventDefault()
+    if (event.repeat) return
     const tag = options.value[highlighted.value]
     if (tag) submit('', [...chosen.value, tag])
     else submit(draft.value.trim(), [...chosen.value])

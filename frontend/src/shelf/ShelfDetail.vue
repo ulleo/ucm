@@ -23,6 +23,7 @@ const emit = defineEmits<{
 }>()
 
 const selected = computed(() => props.card.members.find(m => m.bookId === props.chapter))
+const jacket = computed(() => coverUrl(props.sourceKey, props.epoch, selected.value?.bookId || props.card.cover))
 const series = computed(() => !!props.card.seriesId && !props.chapter)
 const members = computed(() => selected.value ? [selected.value] : props.card.members)
 const info = computed(() => metadata(members.value))
@@ -38,6 +39,7 @@ const current = computed(() => state.value.updated && !state.value.complete
 const showInfo = defineModel<boolean>('showInfo', { default: false })
 const scrollTop = defineModel<number>('scrollTop')
 const infoTop = defineModel<number>('infoTop')
+const backdrop = ref<HTMLCanvasElement>()
 const list = ref<HTMLElement>()
 const start = ref<HTMLButtonElement>()
 const actions = ref<HTMLElement>()
@@ -46,6 +48,16 @@ const infoPanel = ref<HTMLElement>()
 // History can reopen this chapter without another click. Keep its focus
 // behavior until a fresh chapter selection replaces the forward history.
 let keyboardChapter = false
+
+// The cover endpoint uses no-store. Reuse the decoded jacket instead of fetching it again.
+function paintBackdrop(event: Event) {
+  const image = event.target
+  const canvas = backdrop.value
+  if (!canvas || !(image instanceof HTMLImageElement)) return
+  canvas.width = image.naturalWidth
+  canvas.height = image.naturalHeight
+  canvas.getContext('2d')?.drawImage(image, 0, 0)
+}
 
 function openChapter(bookId: string, keyboard = false) {
   keyboardChapter = keyboard
@@ -195,9 +207,11 @@ watch(() => props.chapter, async (chapter, previous) => {
       </nav>
       <p v-if="chapter && !selected">该章节已移出系列，请返回系列详情。</p>
       <template v-else>
+        <canvas :key="jacket" ref="backdrop" class="backdrop" aria-hidden="true"
+                :class="{ sparse: (!series || showInfo) && !info.tags.length && !info.notes }" />
         <aside>
-          <div class="jacket">
-            <Cover :src="coverUrl(sourceKey, epoch, selected?.bookId || card.cover)" />
+          <div class="jacket" @load.capture="paintBackdrop">
+            <Cover :src="jacket" />
           </div>
           <div v-if="progress > 0" class="progress">
             <span v-if="finished"><Icon name="check" :size="15" /> 已读完</span>
@@ -313,6 +327,9 @@ watch(() => props.chapter, async (chapter, previous) => {
 <style scoped>
 .detail {
   container-type: size;
+  position: relative;
+  isolation: isolate;
+  --detail-muted: color-mix(in srgb, var(--muted) 72%, var(--ink));
   flex: 1;
   height: 100%;
   min-height: 0;
@@ -322,7 +339,25 @@ watch(() => props.chapter, async (chapter, previous) => {
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
+.backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 36%;
+  pointer-events: none;
+  opacity: .11;
+}
+.night .backdrop { opacity: .08; }
+.backdrop.sparse {
+  opacity: .22;
+  mask-image: linear-gradient(120deg, #0008, #0007 38%, #000 85%);
+}
+.night .backdrop.sparse { opacity: .17; }
 .spread {
+  --muted: var(--detail-muted);
   display: grid;
   grid-template-columns: min(clamp(176px, 20cqw, 226px), 44cqh) minmax(0, 1fr);
   grid-template-rows: 30px minmax(0, 1fr);
@@ -434,6 +469,7 @@ h2 { color: var(--ink); }
 }
 article {
   display: flex;
+  background: color-mix(in srgb, var(--surface) 78%, transparent);
   align-items: center;
   min-width: 0;
   padding-left: 10px;
