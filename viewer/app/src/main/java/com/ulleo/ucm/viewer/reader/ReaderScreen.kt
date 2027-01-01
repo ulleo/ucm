@@ -20,7 +20,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -33,6 +32,7 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -53,12 +53,12 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
-private val waitingPage = Color(0xFF444444)
 internal val panel = Color(0xB80D1A20)
 internal val mint = Color(0xFF85EDD3)
 internal val muted = Color(0xFFCBDCDF)
 internal val rounded = RoundedCornerShape(16.dp)
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ReaderScreen(
     remote: ViewerRemote,
@@ -106,12 +106,17 @@ internal fun ReaderScreen(
         if (!window.isWindowFocused) state.releaseKey()
     }
     val view = LocalView.current
-    DisposableEffect(tv, view) {
+    val sides = WindowInsets.systemGestures.exclude(WindowInsets.navigationBarsIgnoringVisibility)
+    val backLeft = sides.getLeft(LocalDensity.current, LocalLayoutDirection.current)
+    val backRight = sides.getRight(LocalDensity.current, LocalLayoutDirection.current)
+    val edgeBack = backLeft > 0 || backRight > 0
+    DisposableEffect(tv, view, edgeBack) {
         val bars = (view.context as? Activity)?.window?.let { WindowCompat.getInsetsController(it, view) }
         val oldBehavior = bars?.systemBarsBehavior
         if (!tv) {
+            // Hiding the gesture handle can turn the first Back swipe into a bar reveal.
             bars?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            bars?.hide(WindowInsetsCompat.Type.systemBars())
+            bars?.hide(if (edgeBack) WindowInsetsCompat.Type.statusBars() else WindowInsetsCompat.Type.systemBars())
         }
         onDispose {
             if (!tv && bars != null && oldBehavior != null) {
@@ -134,8 +139,8 @@ internal fun ReaderScreen(
     val background = display.background.color(LocalPhoneNight.current)
     Box(Modifier.fillMaxSize().background(background).onSizeChanged(state::resize)
         .onPreviewKeyEvent { state.handleKey(it, tv, settings) { settings = !settings } }) {
-        val gestures = if (tv || pos == null) Modifier
-            else Modifier.readerGestures(state, ScrollableDefaults.flingBehavior())
+        val gestures = if (tv || settings || pos == null) Modifier
+            else Modifier.readerGestures(state, ScrollableDefaults.flingBehavior(), backLeft, backRight)
         Box(Modifier.fillMaxSize().clipToBounds().focusRequester(focus)
             .focusable(enabled = focusPage)
             .then(gestures)
@@ -146,9 +151,9 @@ internal fun ReaderScreen(
                 val preview = state.preview
                 val active = state.foreground
                 if (active && preview == null) PagePlaceholder(scene, state, loadingInGap && waiting == null)
-                if (waiting != null) {
-                    Box(Modifier.fillMaxSize().graphicsLayer { translationX = state.translation }
-                        .background(waitingPage), contentAlignment = Alignment.Center) {
+                if (waiting != null && !state.keepPage) {
+                    Box(Modifier.fillMaxSize().graphicsLayer { translationX = state.translation },
+                        contentAlignment = Alignment.Center) {
                         val label = Modifier.graphicsLayer {
                             translationY = -state.placeholderOffset + if (loadingInGap) 32.dp.toPx() else 0f
                         }
@@ -165,7 +170,7 @@ internal fun ReaderScreen(
                     }
                 }
                 // Keep playback keyed by the decoded image through pan, zoom and tool changes.
-                if (waiting == null) Box(Modifier.fillMaxSize().graphicsLayer {
+                if (waiting == null || state.keepPage) Box(Modifier.fillMaxSize().graphicsLayer {
                     translationX = state.pan.x + state.translation
                     translationY = state.pan.y
                     scaleX = state.zoom
@@ -201,6 +206,14 @@ internal fun ReaderScreen(
                         translationX = state.translation + (if (state.drag < 0) size.width else -size.width)
                     }) {
                         for (tile in preview.tiles) key(tile.picture) { PageTile(tile, false) }
+                    }
+                }
+                if (waiting != null && state.keepPage && loadingInGap) {
+                    Row(Modifier.align(Alignment.Center).background(panel, rounded).padding(14.dp, 10.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        LoadingRing(Modifier.size(20.dp))
+                        Text("第 ${waiting.page} 页", Modifier.padding(start = 8.dp), color = Color.White,
+                            style = MaterialTheme.typography.titleSmall)
                     }
                 }
             }
@@ -273,17 +286,7 @@ internal fun LoadingRing(modifier: Modifier) {
 private fun BoxScope.PagePlaceholder(
     scene: Scene, state: ReaderState, loading: Boolean,
 ) {
-    // Fill the exposed area from the first pixel, before the gap is
-    // wide enough to fit a number. Do not tint the current page.
-    Canvas(Modifier.fillMaxSize()) {
-        val gap = state.gap
-        if (gap == 0f) return@Canvas
-        if (scene.strip) {
-            drawRect(waitingPage, Offset(0f, if (gap > 0f) size.height - gap else 0f), Size(size.width, abs(gap)))
-        } else {
-            drawRect(waitingPage, Offset(if (gap > 0f) size.width - gap else 0f, 0f), Size(abs(gap), size.height))
-        }
-    }
+    // A gap reveals the selected reading background, with no extra tint.
     val direction by remember(state) {
         derivedStateOf {
             val gap = state.gap
@@ -360,10 +363,13 @@ private fun ReaderState.handleKey(event: KeyEvent, tv: Boolean, settings: Boolea
     return true
 }
 
-private fun Modifier.readerGestures(state: ReaderState, fling: FlingBehavior) = pointerInput(state, fling) {
+private fun Modifier.readerGestures(
+    state: ReaderState, fling: FlingBehavior, backLeft: Int, backRight: Int,
+) = pointerInput(state, fling, backLeft, backRight) {
     awaitEachGesture {
         // A tap on Retry belongs to that button, but a swipe starting there still turns.
         val down = awaitFirstDown(requireUnconsumed = false)
+        val edge = down.position.x < backLeft || down.position.x >= size.width - backRight
         val pressedControl = down.isConsumed
         val braking = state.beginGesture()
         val message = state.onErrorPage || state.scene == null
@@ -383,7 +389,9 @@ private fun Modifier.readerGestures(state: ReaderState, fling: FlingBehavior) = 
             amount += delta
             val travel = if (moving || pinch) delta else amount
             if (amount.getDistance() > viewConfiguration.touchSlop || pinch) moving = true
-            state.initialDrag = if (!moving && finger?.pressed == true && !state.tools &&
+            // Android sends the first moves to the app before it claims a Back swipe.
+            if (edge && !pinch && (moving || event.changes.any { it.isConsumed })) return@awaitEachGesture
+            state.initialDrag = if (!edge && !moving && finger?.pressed == true && !state.tools &&
                 state.scene?.strip == false && state.drag == 0f &&
                 abs(amount.x) > abs(amount.y) && abs(amount.x) > viewConfiguration.touchSlop / 2)
                 amount.x else 0f

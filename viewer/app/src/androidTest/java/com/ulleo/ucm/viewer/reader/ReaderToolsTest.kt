@@ -187,6 +187,46 @@ class ReaderToolsTest {
         assertNull(find("阅读进度"))
     }
 
+    @Test fun phoneToolbarsBlockTapsThroughTheirLabelsAndEmptySpace() {
+        val next = member.copy(bookId = "next", pathId = "next", title = "下一本")
+        inReader(book(3, listOf(member, next))) { activity ->
+            fun bounds(name: String) = Rect().also { await(name).getBoundsInScreen(it) }
+            fun tap(x: Float, y: Float) {
+                val now = SystemClock.uptimeMillis()
+                for (action in listOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+                    val e = MotionEvent.obtain(now, SystemClock.uptimeMillis(), action, x, y, 0)
+                    try { test.sendPointerSync(e) } finally { e.recycle() }
+                }
+                SystemClock.sleep(android.view.ViewConfiguration.getDoubleTapTimeout() + 100L)
+            }
+            activity.remoteKey(KeyEvent.KEYCODE_MENU)
+            val title = bounds(member.title)
+            val page = bounds("1 / 3")
+            val nextButton = bounds("下一章")
+            tap(title.exactCenterX(), title.exactCenterY())
+            assertNotNull(find("阅读进度"))
+            click("阅读设置")
+            await("关闭设置")
+            test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+            await("阅读进度")
+            assertNull(find("关闭设置"))
+            assertNotNull(find("1 / 3"))
+            tap(page.exactCenterX(), page.exactCenterY())
+            assertNotNull(find("阅读进度"))
+            if (page.top > bounds("阅读进度").bottom) {
+                tap((nextButton.right + page.left) / 2f, page.exactCenterY())
+                assertNotNull(find("阅读进度"))
+            }
+            tap(nextButton.exactCenterX(), nextButton.exactCenterY())
+            await(next.title)
+            assertNotNull(find("阅读进度"))
+            val view = activity.window.decorView
+            tap(view.width * .9f, view.height * .5f)
+            assertNull(find("阅读进度"))
+            assertNotNull(find("1 / 3"))
+        }
+    }
+
     @Test fun televisionSliderPreviewsCancelsAndJumpsPastPendingPages() {
         val ready = CompletableDeferred<Unit>()
         val history = CopyOnWriteArrayList<Int>()
@@ -207,6 +247,15 @@ class ReaderToolsTest {
             activity.confirm()
             await("2 / 3")
             await("第 2 页")
+            // After the delayed indicator appears, the verified page is still visible behind it.
+            val view = activity.window.decorView
+            val pixel = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+            val result = CompletableFuture<Int>()
+            val x = view.width / 4
+            val y = view.height / 2
+            PixelCopy.request(activity.window, Rect(x, y, x + 1, y + 1), pixel, { result.complete(it) }, view.handler)
+            assertEquals(PixelCopy.SUCCESS, result.get(3, TimeUnit.SECONDS))
+            assertEquals(Color.RED, pixel.getPixel(0, 0))
             assertEquals(listOf(1), history)
             activity.openTools()
             activity.remoteKey(KeyEvent.KEYCODE_DPAD_RIGHT)

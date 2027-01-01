@@ -62,7 +62,8 @@ class MotionTest {
         val data = image(width, height)
         progress.clear()
         val prefs = test.targetContext.getSharedPreferences("motion", 0)
-        prefs.edit().clear().putBoolean("volume", volume).apply()
+        // A non-black reading background distinguishes a transparent gap from a blank frame.
+        prefs.edit().clear().putBoolean("volume", volume).putString("background", ReaderBackground.Night.name).apply()
         val members = if (previousChapter) listOf(member.copy(bookId = "first", pathId = "first"), member)
             else listOf(member)
         val remote = object : ViewerRemote {
@@ -285,8 +286,8 @@ class MotionTest {
             } else report("rest driftGreen=$drift")
             assertTrue("Strip kept moving after stop: $held", drift <= 1)
         }
-        // The synthetic page has constant blue (145). Distinguish the old
-        // blue fill, the neutral slow-load placeholder and any other tint.
+        // The synthetic page has constant blue (145). Distinguish the
+        // selected background from a blank frame or the old grey fill.
         val blue = edgeColors.map { Color.blue(it.second) }
         val dark = blue.count { it < 24 }
         val tinted = blue.count { it in 24..141 }
@@ -298,7 +299,7 @@ class MotionTest {
         }
         if (blue.isNotEmpty()) {
             val transition = blue.filter { it in 90..139 }.distinct()
-            val waiting = blue.count { it in 78..82 }
+            val waiting = blue.count { it in 43..47 }
             val neutral = blue.count { it in 66..70 }
             report("$label edgeSamples=${blue.size} black=$dark waiting=$waiting neutral=$neutral " +
                 "masked=${tinted - waiting - neutral} " +
@@ -415,25 +416,34 @@ class MotionTest {
         assertEquals("Black gap during rapid turns", 0, burst.darkSamples)
     }
 
-    private fun assertWaitingForSecondPage() {
+    private fun assertWaitingForSecondPage(keepImage: Boolean = false) {
         await("2 / 12")
-        // Sample all four sides, away from the central label and bottom badge.
-        // A half-finished turn would still show the gradient on the left.
+        // Sample both sides of the image away from the label and toolbars.
+        val area = Rect(0, view.height / 4, view.width, view.height * 3 / 4)
         val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
-        val gray = Color.rgb(68, 68, 68)
-        fun filled(edge: Int) = bitmap.getPixel(edge, 2) == gray && bitmap.getPixel(2, edge) == gray
+        fun filled(edge: Int): Boolean {
+            val color = bitmap.getPixel(edge, 2)
+            return if (keepImage) Color.blue(color) == 145 else color == Color.rgb(24, 40, 45)
+        }
         val end = now() + 1000
         do {
             val result = CompletableFuture<Int>()
-            PixelCopy.request(activity.window, bitmap, { result.complete(it) }, view.handler)
+            PixelCopy.request(activity.window, area, bitmap, { result.complete(it) }, view.handler)
             assertEquals(PixelCopy.SUCCESS, result.get(3, TimeUnit.SECONDS))
+            if (keepImage) {
+                assertTrue("Current picture disappeared during the seek", filled(0) && filled(7))
+                assertEquals(listOf(1), progress)
+                if (find("正在读取") != null) return
+                SystemClock.sleep(16)
+                continue
+            }
             if (filled(0) && filled(7)) {
                 assertEquals(listOf(1), progress)
                 return
             }
             SystemClock.sleep(20)
         } while (now() < end)
-        fail("Page 2 did not fill the viewport while waiting")
+        fail("Unexpected pixels while waiting for page 2, keepImage=$keepImage")
     }
 
     private fun awaitDrawn(page: Int) {
@@ -454,6 +464,14 @@ class MotionTest {
         awaitDrawn(4)
     }
 
+    @Test fun tapThenSwipePastPendingPage() = runScene(secondPage = CompletableDeferred()) {
+        gesture(0f, 0f, 1, centerX = .82f)
+        assertWaitingForSecondPage(keepImage = true)
+        assertNotNull(find("第 2 页"))
+        gesture(-.65f, 0f, steps = 6)
+        awaitDrawn(3)
+    }
+
     private fun volumeKey(action: Int, code: Int = KeyEvent.KEYCODE_VOLUME_DOWN) {
         test.runOnMainSync { assertTrue(activity.window.superDispatchKeyEvent(KeyEvent(action, code))) }
     }
@@ -464,7 +482,7 @@ class MotionTest {
             volumeKey(KeyEvent.ACTION_UP, code)
         }
         press()
-        assertWaitingForSecondPage()
+        assertWaitingForSecondPage(keepImage = true)
         press(KeyEvent.KEYCODE_VOLUME_UP)
         awaitDrawn(1)
         repeat(3) { press() }
@@ -491,16 +509,21 @@ class MotionTest {
 
     @Test fun jumpPastPendingPage() = runScene(secondPage = CompletableDeferred()) {
         fun jump(page: Int) {
-            gesture(0f, 0f, 1)
             val slider = Rect().also { await("阅读进度").getBoundsInScreen(it) }
             val radius = 9 * view.resources.displayMetrics.density
             val x = slider.left + radius + (slider.width() - 2 * radius) * (page - 1) / 11
             gesture(0f, 0f, 1, centerX = x / view.width, centerY = slider.exactCenterY() / view.height)
         }
+        gesture(0f, 0f, 1)
         jump(2)
-        assertWaitingForSecondPage()
+        assertWaitingForSecondPage(keepImage = true)
         jump(10)
         awaitDrawn(10)
+        assertNotNull(find("阅读进度"))
+        test.runOnMainSync { activity.onBackPressedDispatcher.onBackPressed() }
+        test.uiAutomation.waitForIdle(200, 3000)
+        assertNull(find("阅读进度"))
+        assertNotNull(find("10 / 12"))
     }
 
     @Test fun browse() = runScene(shelf = true) {
@@ -517,6 +540,9 @@ class MotionTest {
                 test.runOnMainSync { activity.dispatchTouchEvent(e) }
                 e.recycle()
             }
+            val option = if (mode == "三列漫画墙") "2 列 · 大图" else "1 列 · 列表"
+            val row = generateSequence(await(option)) { it.parent }.first { it.isClickable }
+            assertTrue(row.performAction(AccessibilityNodeInfo.ACTION_CLICK))
             SystemClock.sleep(600)
         }
         sample("drawer", .7f, 0f)
