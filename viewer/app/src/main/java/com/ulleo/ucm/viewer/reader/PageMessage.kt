@@ -28,7 +28,7 @@ import androidx.compose.ui.unit.sp
 internal fun PageMessage(state: ReaderState, pos: Position?, tv: Boolean, display: ReaderDisplay, leave: () -> Unit) {
     val issue = state.retryIssue
     if (issue == null) {
-        Column(Modifier.fillMaxSize().background(Color(0xFF444444)), horizontalAlignment = Alignment.CenterHorizontally,
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center) {
             if (state.loading) LoadingRing(Modifier.padding(bottom = 8.dp).size(20.dp))
             if (pos != null) Text("第 ${pos.page} 页", color = muted)

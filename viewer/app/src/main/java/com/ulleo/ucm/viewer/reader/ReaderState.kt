@@ -103,6 +103,10 @@ internal class ReaderState(
     // Keep unverified positions out of Scene, playback and reading history.
     var placeholder by mutableStateOf<Position?>(null)
         private set
+    // Direct seeks change the logical page immediately. Until its pixels
+    // arrive, leave the verified image in place, never a skipped/error page.
+    var keepPage by mutableStateOf(false)
+        private set
     var placeholderOffset by mutableFloatStateOf(0f)
         private set
     // Keep the distance to the last real tiles while they can still be
@@ -345,6 +349,7 @@ internal class ReaderState(
         currentCoroutineContext().ensureActive()
         failure = null
         placeholder = null
+        keepPage = false
         placeholderOffset = 0f
         stripTravel = null
         val before = scene
@@ -364,7 +369,7 @@ internal class ReaderState(
     }
 
     fun tileVisible(layout: Scene, slice: Slice): Boolean {
-        if (placeholder != null) return false
+        if (placeholder != null && !keepPage) return false
         if (!layout.strip) {
             // A narrow picture can leave a landscape viewport before the page does.
             val width = layout.view.width
@@ -632,7 +637,7 @@ internal class ReaderState(
         releaseKey()
         stopFling()
         pendingScroll = 0f
-        tools = false
+        if (tv) tools = false
         submit { display(window.load(window.chapter(member))) }
     }
 
@@ -640,7 +645,7 @@ internal class ReaderState(
         releaseKey()
         stopFling()
         val from = this.page ?: return
-        tools = false
+        if (tv) tools = false
         if (page == from.page || page !in 1..from.book.data.total) return
         forward = page.compareTo(from.page)
         seek(from.copy(page = page))
@@ -660,10 +665,14 @@ internal class ReaderState(
     }
 
     private fun seek(target: Position, offset: Float = 0f, travel: Float? = null, fromBottom: Boolean = false) {
+        keepPage = travel == null && !onErrorPage && scene != null && scene === lastDrawn &&
+            (placeholder == null || keepPage)
         clearTurns()
         resetDrag()
-        zoom = 1f
-        pan = Offset.Zero
+        if (!keepPage) {
+            zoom = 1f
+            pan = Offset.Zero
+        }
         pendingScroll = 0f
         placeholder = target
         placeholderOffset = offset
@@ -816,6 +825,7 @@ internal class ReaderState(
         // prepared pages. Every error placeholder invalidates them.
         if (chapterFailure != null) return
         placeholder = null
+        keepPage = false
         stripTravel = null
         ahead?.cancel()
         reader.clearPrepared()
@@ -961,6 +971,11 @@ internal class ReaderState(
         if (placeholder?.atEdge(direction) == true && dragging == 0) {
             drag = 0f
             return
+        }
+        if (keepPage) {
+            keepPage = false
+            zoom = 1f
+            pan = Offset.Zero
         }
         dragging = direction
         previewFailed = false
@@ -1110,6 +1125,7 @@ internal class ReaderState(
     // Only missing images count as one screen. The visible parts of a
     // long image keep their real size, including the part above the viewport.
     private fun scrollPlaceholders(frame: Scene, delta: Float): Boolean {
+        keepPage = false
         val height = frame.view.height.toFloat()
         val waiting = placeholder
         fun resumeScroll(): Boolean {
@@ -1371,6 +1387,7 @@ internal class ReaderState(
         clearTurns()
         resetDrag()
         placeholder = null
+        keepPage = false
         stripTravel = null
         loading = false
         if (problem == null) pendingScroll = 0f

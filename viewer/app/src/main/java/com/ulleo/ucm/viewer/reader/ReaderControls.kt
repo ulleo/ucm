@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.semantics.contentDescription
@@ -117,12 +118,7 @@ internal fun ReaderControls(
             if (!open) {
                 if (display.clockVisible) Clock(Modifier.align(Alignment.TopStart).background(badge, rounded).padding(11.dp, 4.dp))
                 if (chapterError != null) {
-                    Row(Modifier.align(Alignment.TopCenter).padding(top = 36.dp).background(glass, rounded)
-                        .padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(chapterError, Modifier.weight(1f, fill = false), color = Color.White, maxLines = 3,
-                            overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
-                        RetryButton(tv, "重试", false, state::retryChapter)
-                    }
+                    ChapterRetry(chapterError, tv, Modifier.align(Alignment.TopCenter).padding(top = 36.dp), state::retryChapter)
                 } else if (state.notice.isNotEmpty() || fallback != null && !announced && state.foreground) {
                     // Time the hint only while the page and the hint are both
                     // visible. A volume-key turn under settings can change both.
@@ -147,7 +143,9 @@ internal fun ReaderControls(
             }
             if (open) {
                 val plate = Modifier.widthIn(max = if (tv) 780.dp else 610.dp).fillMaxWidth()
-                    .background(panel, rounded).border(1.dp, edge, rounded).padding(6.dp, 3.dp)
+                    .background(panel, rounded).border(1.dp, edge, rounded)
+                    // Hit-test the whole plate, including padding, without consuming child gestures.
+                    .pointerInput(Unit) {}.padding(6.dp, 3.dp)
                 val seek: @Composable () -> Unit = {
                     val chapters: @Composable () -> Unit = {
                         ChapterButton(false, tv, previous != null, tv && target == Target.Previous, Modifier.target(Target.Previous)) {
@@ -232,6 +230,9 @@ internal fun ReaderControls(
                         }
                     }
                     if (display.trackAbove) chapterLabel()
+                    if (!tv && chapterError != null) {
+                        ChapterRetry(chapterError, false, Modifier.align(Alignment.CenterHorizontally), state::retryChapter)
+                    }
                 }
                 if (!display.trackAbove) Column(Modifier.align(Alignment.BottomCenter).widthIn(max = if (tv) 780.dp else 610.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -240,6 +241,16 @@ internal fun ReaderControls(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ChapterRetry(message: String, tv: Boolean, modifier: Modifier, retry: () -> Unit) {
+    Row(modifier.background(glass, rounded).padding(start = 12.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Text(message, Modifier.weight(1f, fill = false), color = Color.White, maxLines = 3,
+            overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+        RetryButton(tv, "重试", false, retry)
     }
 }
 
