@@ -8,8 +8,9 @@ import { catalog } from './shelf/api'
 import { recordPage } from './shelf/history'
 
 const call = vi.hoisted(() => vi.fn())
+const openURL = vi.hoisted(() => vi.fn())
 const on = vi.hoisted(() => vi.fn((_name: string, _callback: (event: { data: string }) => void) => () => {}))
-vi.mock('@wailsio/runtime', () => ({ Call: { ByName: call }, Events: { On: on } }))
+vi.mock('@wailsio/runtime', () => ({ Call: { ByName: call }, Events: { On: on }, Browser: { OpenURL: openURL } }))
 const host = { id: 'server', name: '模拟电脑', address: '192.0.2.2:7788', code: '校验码' }
 let existing = false
 let paired = false
@@ -33,10 +34,12 @@ beforeEach(() => {
   shelfStorage()
   existing = paired = false
   resumes = 0
+  openURL.mockReset()
   HTMLDialogElement.prototype.showModal = function() { this.open = true }
   HTMLDialogElement.prototype.close = function() { this.open = false }
   call.mockReset().mockImplementation(async (name: string, ...args: unknown[]) => {
     switch (name) {
+      case 'github.com/ulleo/ucm/internal/library.Dialogs.AppVersion': return 'dev-abcdef1-dirty'
       case 'main.DesktopShelf.Startup': return { existing, host: paired ? host : {} }
       case 'main.DesktopShelf.Local': return 'local:session'
       case 'main.DesktopShelf.Discover': return [host.address]
@@ -50,6 +53,69 @@ beforeEach(() => {
 })
 afterEach(() => { shell?.unmount(); vi.unstubAllGlobals() })
 
+it('欢迎页可直接查看本机版本，只打开选中的项目链接，启动浏览器失败时显示网址', async () => {
+  shell = mountShell()
+  await flushPromises()
+  await click('关于 UCM')
+  const dialog = shell.get('dialog[open]')
+  expect(dialog.text()).toContain('dev-abcdef1-dirty')
+  expect(dialog.text()).toContain('GNU GPL v3')
+  expect(openURL).not.toHaveBeenCalled()
+  const project = 'https://github.com/ulleo/ucm'
+  for (const [label, suffix] of [['项目主页', ''], ['操作手册', '/blob/main/docs/operations.md'],
+    ['反馈问题', '/issues'], ['开源许可', '/blob/main/LICENSE']]) {
+    openURL.mockRejectedValueOnce(new Error('没有浏览器'))
+    await dialog.findAll('button').find(b => b.text().startsWith(label))!.trigger('click')
+    await flushPromises()
+    expect(openURL).toHaveBeenLastCalledWith(project + suffix)
+    expect(dialog.get('[role=alert]').text()).toContain(project + suffix)
+  }
+  await dialog.trigger('cancel')
+  expect(shell.find('dialog').exists()).toBe(false)
+  expect(resumes).toBe(0)
+})
+it('关于页的方向键在关闭按钮和各条链接之间移动，不打开链接', async () => {
+  shell = mountShell()
+  await flushPromises()
+  await click('关于 UCM')
+  const dialog = shell.get('dialog[open]')
+  const close = dialog.get<HTMLButtonElement>('[aria-label="关闭关于"]')
+  const links = dialog.findAll('nav button')
+  const press = (key: string) => document.activeElement!.dispatchEvent(
+    new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+  )
+  // jsdom's showModal stub does not move focus to the autofocus target.
+  dialog.get<HTMLElement>('#about-title[autofocus]').element.focus()
+  press('ArrowDown')
+  expect(document.activeElement).toBe(links[0].element)
+  press('ArrowDown')
+  expect(document.activeElement).toBe(links[1].element)
+  press('ArrowUp')
+  expect(document.activeElement).toBe(links[0].element)
+  press('ArrowUp')
+  expect(document.activeElement).toBe(close.element)
+  press('ArrowDown')
+  expect(document.activeElement).toBe(links[0].element)
+  expect(openURL).not.toHaveBeenCalled()
+})
+it('从夜间书架打开关于时暂停书架快捷键，退格只关闭关于', async () => {
+  paired = true
+  shell = mountShell()
+  await flushPromises()
+  await shell.get('button[title="切换夜间模式"]').trigger('click')
+  await shell.get('.nav-main button:nth-child(2)').trigger('click')
+  const opener = shell.get('.desktop-shelf [aria-label="关于 UCM"]')
+  await opener.get('img').trigger('click')
+  const dialog = shell.get('.night dialog[open]')
+  dialog.get<HTMLButtonElement>('[aria-label="关闭关于"]').element.focus()
+  await dialog.trigger('keydown', { key: 'h' })
+  expect(shell.findAll('dialog')).toHaveLength(1)
+  await dialog.trigger('keydown', { key: 'Backspace' })
+  expect(shell.find('dialog').exists()).toBe(false)
+  expect(document.activeElement).toBe(opener.element)
+  expect(shell.get('.heading-row h1').text()).toBe('最近阅读')
+  expect(resumes).toBe(0)
+})
 it('首次远程配对先核对身份，不初始化工作库，启动后自动重连', async () => {
   shell = mountShell()
   await flushPromises()

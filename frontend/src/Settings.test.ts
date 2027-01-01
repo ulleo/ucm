@@ -333,6 +333,21 @@ it('当前设置可打开书库目录，打开已有工作库时可在高级设�
   })
 })
 
+it('设置中的关于沿用已读版本，返回时保留设置草稿', async () => {
+  const panel = mount(Settings, { props: { writable: true } })
+  await flushPromises()
+  await panel.get('[aria-label="书库"]').setValue('/sample/draft')
+  await click(panel, '关于 UCM')
+  const about = panel.get('dialog[aria-labelledby="about-title"]')
+  expect(about.text()).toContain('dev-abcdef1-dirty')
+  await about.trigger('cancel')
+  expect(panel.findAll('dialog[open]')).toHaveLength(1)
+  expect(panel.get<HTMLInputElement>('[aria-label="书库"]').element.value).toBe('/sample/draft')
+  expect(appVersion).toHaveBeenCalledTimes(1)
+  expect(panel.emitted('cancel')).toBeUndefined()
+  expect(saved).not.toHaveBeenCalled()
+})
+
 it('各设置页都显示同一版本，可独立打开日志目录，不提交或清空草稿', async () => {
   const panel = mount(Settings, { props: { writable: true } })
   await flushPromises()
