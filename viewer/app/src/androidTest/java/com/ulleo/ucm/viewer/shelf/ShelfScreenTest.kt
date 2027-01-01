@@ -170,6 +170,14 @@ class ShelfScreenTest {
         assertTrue(node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
     }
 
+    private fun chooseLayout(current: String, choice: String) {
+        tap(current)
+        await("每行漫画")
+        click(choice)
+        awaitHidden("每行漫画")
+        ui.waitForIdle(300, 3000)
+    }
+
     private fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, held: () -> Unit = {}) {
         val screen = Rect().also { ui.rootInActiveWindow.getBoundsInScreen(it) }
         val down = SystemClock.uptimeMillis()
@@ -862,10 +870,9 @@ class ShelfScreenTest {
                 update(available)
                 assertNull(find(available))
                 assertEquals(layout, before, Rect().also(await("细雨")::getBoundsInScreen))
-                if (layout != "列表") {
-                    update(null)
-                    tap(layout)
-                }
+                if (layout == "列表") break
+                update(null)
+                chooseLayout(layout, if (layout == "三列漫画墙") "2 列 · 大图" else "1 列 · 列表")
             }
             tap("打开分类")
             ui.waitForIdle(450, 3000)
@@ -888,9 +895,59 @@ class ShelfScreenTest {
         }
     }
 
+    @Test fun columnChoicePersistsSeparatelyAndTvReturnsFocusWhenChoosingOrCancelling() {
+        onShelf(false) {
+            chooseLayout("三列漫画墙", "2 列 · 大图")
+            await("双列大图")
+        }
+        onShelf(true, extraBooks = 9) {
+            click("书架排版")
+            await("每行漫画")
+            assertTrue(focused(if (find("自动（6 列）") == null) "自动（3 列）" else "自动（6 列）"))
+            input("keyevent KEYCODE_DPAD_DOWN")
+            assertTrue(focused("3 列"))
+            input("keyevent KEYCODE_DPAD_CENTER")
+            awaitHidden("每行漫画")
+            assertTrue(focused("书架排版"))
+            fun bounds(title: String): Rect {
+                val card = generateSequence(await(title)) { it.parent }.first { it.isClickable }
+                return Rect().also(card::getBoundsInScreen)
+            }
+            val row = listOf("细雨", "春夏秋冬", "新雪").map(::bounds)
+            assertTrue(row.zipWithNext().all { (left, right) -> left.right < right.left && left.top == right.top })
+            // The second row can be below the fold on a short TV.
+            if (find("卷0") != null) assertTrue(bounds("卷0").top >= row.first().bottom)
+        }
+        onShelf(false) { await("双列大图") }
+        onShelf(true) {
+            click("书架排版")
+            await("每行漫画")
+            assertTrue(focused("3 列"))
+            input("keyevent KEYCODE_DPAD_UP")
+            input("keyevent KEYCODE_BACK")
+            awaitHidden("每行漫画")
+            assertTrue(focused("书架排版"))
+            assertEquals(3, prefs.getInt("tv-layout", 0))
+        }
+    }
+
+    @Test fun televisionShelfMovesVerticallyWithinTheChosenColumn() {
+        prefs.edit().putInt("tv-layout", 3).apply()
+        onShelf(true, extraBooks = 9) {
+            assertTrue(focused("细雨"))
+            input("keyevent KEYCODE_DPAD_RIGHT")
+            assertTrue(focused("春夏秋冬"))
+            input("keyevent KEYCODE_DPAD_DOWN")
+            assertTrue(focused("卷1"))
+            input("keyevent KEYCODE_DPAD_RIGHT")
+            assertTrue(focused("卷2"))
+            input("keyevent KEYCODE_DPAD_UP")
+            assertTrue(focused("新雪"))
+        }
+    }
+
     @Test fun phoneDetailsRetryWithoutChangingShelfLayout() = onShelf(false) { desktop ->
-        tap("三列漫画墙")
-        tap("双列大图")
+        chooseLayout("三列漫画墙", "1 列 · 列表")
         await("25 页")
         desktop.unavailable = true
         tap("春夏秋冬")
@@ -911,8 +968,7 @@ class ShelfScreenTest {
 
     @Test fun onlyVisibleListRowsNeedDetailsAndAnOfflineRefreshUsesTheCache() {
         onShelf(false, extraBooks = 50) { desktop ->
-            tap("三列漫画墙")
-            tap("双列大图")
+            chooseLayout("三列漫画墙", "1 列 · 列表")
             await("25 页")
             ui.waitForIdle(350, 5000)
             val start = desktop.requests.toList()
@@ -928,9 +984,8 @@ class ShelfScreenTest {
             desktop.offline = true
             swipe(.5f, .3f, .5f, .9f)
             await("电脑离线 · 请在顶部下拉刷新")
-            tap("列表")
-            tap("三列漫画墙")
-            tap("双列大图")
+            chooseLayout("列表", "3 列")
+            chooseLayout("三列漫画墙", "1 列 · 列表")
             await("25 页")
             assertEquals(1, desktop.requests.count { it == "series:2" })
         }
@@ -938,8 +993,7 @@ class ShelfScreenTest {
 
     @Test fun listShowsPagesAndCountsSeriesMembersIncludingCombinedAndSpecialChapters() {
         onShelf(false) { desktop ->
-            tap("三列漫画墙")
-            tap("双列大图")
+            chooseLayout("三列漫画墙", "1 列 · 列表")
             await("列表")
             await("2 章")
             await("25 页")
@@ -960,7 +1014,11 @@ class ShelfScreenTest {
                 desktop.title = title
                 swipe(.16f, .3f, .2f, .9f)
                 await(title)
-                tap(layout)
+                chooseLayout(layout, when (layout) {
+                    "三列漫画墙" -> "2 列 · 大图"
+                    "双列大图" -> "1 列 · 列表"
+                    else -> "3 列"
+                })
             }
             desktop.title = "empty"
             swipe(.5f, .3f, .5f, .9f)

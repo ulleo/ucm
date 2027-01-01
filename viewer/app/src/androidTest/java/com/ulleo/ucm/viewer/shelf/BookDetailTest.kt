@@ -2,7 +2,9 @@ package com.ulleo.ucm.viewer.shelf
 
 import android.content.ContextWrapper
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Rect
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -14,6 +16,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ulleo.ucm.viewer.*
+import com.ulleo.ucm.viewer.reader.PageSize
+import com.ulleo.ucm.viewer.reader.Session
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.roundToInt
@@ -39,10 +44,15 @@ class BookDetailTest {
         override val library = ViewerLibrary("work", "target", "epoch", false)
         val details = CopyOnWriteArrayList<String>()
         val opens = CopyOnWriteArrayList<JSONObject>()
+        var pageImage: ByteArray? = null
         override suspend fun post(path: String, body: String): String {
+            if (path == "close") return "{}"
+            if (path == "check") return body
             val request = JSONObject(body)
             if (path == "open") {
                 opens.add(request)
+                if (pageImage != null) return Json.encodeToString(Session("s", "v", 1, card.members, 2, false,
+                    List(2) { PageSize(80, 120, 1) }))
                 // An explicit chapter must never silently advance past an unavailable book.
                 throw ViewerFailure("unavailable", "已收到开册请求")
             }
@@ -50,7 +60,11 @@ class BookDetailTest {
             details.add(request.getString("cardId"))
             return """{"version":"1","unchanged":false,"card":${Json.encodeToString(card)}}"""
         }
-        override suspend fun fetch(path: String, body: String): ViewerBytes = error("仅用封面占位")
+        override suspend fun fetch(path: String, body: String): ViewerBytes {
+            check(path == "page")
+            val request = JSONObject(body)
+            return ViewerBytes(checkNotNull(pageImage), "v", request.getString("page"), request.getString("operation"), "image/png")
+        }
     }
 
     private fun show(
@@ -273,7 +287,7 @@ class BookDetailTest {
         val many = List(40) { book.copy(bookId = "chapter-$it", chapter = "${it + 1}") }
         val position = DetailPosition().apply {
             choosingChapter = true
-            main.origin = DetailTarget.Cover(many[24].bookId)
+            main.origin = DetailTarget.Chapter(many[24].bookId)
         }
         show(series.copy(members = many), position = position) {
             await("查看第 25 章详情")
@@ -347,7 +361,141 @@ class BookDetailTest {
             }
         }
 
-    @Test fun televisionCanInspectUnreadableChaptersAndReturnsToTheSameThumbnail() =
+    @Test fun finishedBookOffersOneRestartRatherThanTwoIdenticalActions() {
+        val last = ReadingProgress("path-a", "a", 8, 8, 1, true)
+        for (tv in listOf(false, true)) {
+            show(Card("book:a", "山谷", listOf(book)), tv, progress = last) { desktop ->
+                await("已读完")
+                assertNull(find("继续阅读", merged = true))
+                click("从头阅读")
+                await("已收到开册请求")
+                assertEquals(1, desktop.opens.single().getInt("page"))
+            }
+        }
+    }
+
+    @Test fun phoneLocatesTheNextReadableChapterInALongSeries() {
+        val members = List(35) { book.copy(bookId = "member$it", pathId = "p$it", chapter = "${it + 1}", readable = it != 24) }
+        val last = ReadingProgress("p23", "member23", 8, 8, 1, true)
+        show(series.copy(members = members), progress = last) {
+            click("选章")
+            await("定位续读章")
+            ui.waitForIdle(350, 3000)
+            click("定位续读章")
+            await("查看第 26 章详情")
+            click("回到开头")
+            await("查看第 1 章详情")
+        }
+    }
+
+    @Test fun phoneResumeLabelKeepsThePageWhileTheTitleStillStartsAtPageOne() {
+        val last = ReadingProgress("path-a", "a", 3, 8, 1, false)
+        show(series, progress = last) { desktop ->
+            click("选章")
+            await("续读 · 第 3 页")
+            ui.waitForIdle(350, 3000)
+            click("续读 · 第 3 页")
+            await("已收到开册请求")
+            assertEquals(3, desktop.opens.single().getInt("page"))
+            click("返回详情")
+            click("春雨")
+            await("已收到开册请求")
+            assertEquals(listOf(3, 1), desktop.opens.map { it.getInt("page") })
+            click("返回详情")
+            click("冬雪")
+            await("尚未打包")
+            assertEquals(2, desktop.opens.size)
+        }
+    }
+
+    @Test fun televisionReturnsToContinueAfterStartingAnUnreadBook() {
+        show(Card("book:a", "山谷", listOf(book.copy(pageCount = 2))), tv = true) { desktop ->
+            desktop.pageImage = ByteArrayOutputStream().apply {
+                Bitmap.createBitmap(80, 120, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, this)
+            }.toByteArray()
+            fun expectFocus(label: String) {
+                ui.waitForIdle(250, 3000)
+                val node = requireNotNull(find(label, merged = true))
+                assertTrue("焦点应在 $label", generateSequence(node) { it.parent }.any { it.isFocused })
+            }
+            expectFocus("开始阅读")
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("1 / 2")
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("从头阅读")
+            expectFocus("继续阅读")
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_RIGHT)
+            expectFocus("从头阅读")
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("1 / 2")
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("从头阅读")
+            expectFocus("从头阅读")
+        }
+    }
+
+    @Test fun televisionTabsAndEachChapterTakeOneDpadStep() {
+        val second = book.copy(bookId = "b", pathId = "p2", chapter = "2", notes = "合成备注")
+        show(series.copy(members = listOf(book.copy(chapter = "1"), second)), tv = true) { desktop ->
+            fun press(code: Int) {
+                test.sendKeyDownUpSync(code)
+                ui.waitForIdle(300, 3000)
+            }
+            ui.waitForIdle(300, 3000)
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            await("合成备注")
+            press(KeyEvent.KEYCODE_DPAD_LEFT)
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            ParcelFileDescriptor.AutoCloseInputStream(
+                ui.executeShellCommand("input keyevent --longpress KEYCODE_DPAD_CENTER")
+            ).use { it.readBytes() }
+            await("章节详情")
+            assertTrue(desktop.opens.isEmpty())
+            press(KeyEvent.KEYCODE_BACK)
+            await("系列详情")
+            press(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("已收到开册请求")
+            val request = desktop.opens.single()
+            assertEquals("b", request.getString("bookId"))
+            assertEquals("season", request.getString("seriesId"))
+            assertEquals(1, request.getInt("page"))
+        }
+    }
+
+    @Test fun televisionStaysInTheSameChapterColumnAcrossViewports() {
+        val members = List(60) { book.copy(bookId = "member$it", pathId = "p$it", chapter = "${it + 1}") }
+        val position = DetailPosition()
+        show(series.copy(members = members), tv = true, position = position) { desktop ->
+            fun press(code: Int) {
+                test.sendKeyDownUpSync(code)
+                ui.waitForIdle(200, 3000)
+            }
+            ui.waitForIdle(300, 3000)
+            val page = position.main
+            val columns = page.grid.layoutInfo.maxSpan
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            press(KeyEvent.KEYCODE_DPAD_DOWN)
+            repeat(columns - 1) { press(KeyEvent.KEYCODE_DPAD_RIGHT) }
+            var index = columns - 1
+            val steps = minOf(8, members.size / columns - 1)
+            assertEquals(members[index].bookId, page.selectedChapter)
+            repeat(steps) {
+                press(KeyEvent.KEYCODE_DPAD_DOWN)
+                index += columns
+                assertEquals(members[index].bookId, page.selectedChapter)
+            }
+            repeat(steps) {
+                press(KeyEvent.KEYCODE_DPAD_UP)
+                index -= columns
+                assertEquals(members[index].bookId, page.selectedChapter)
+            }
+            assertTrue(desktop.opens.isEmpty())
+        }
+    }
+
+    @Test fun televisionCanInspectUnreadableChaptersAndReturnsToTheSameCard() =
         show(series, tv = true) { desktop ->
             click("查看特典详情")
             await("尚未打包")

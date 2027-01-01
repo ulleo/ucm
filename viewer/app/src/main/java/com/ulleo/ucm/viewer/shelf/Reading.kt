@@ -1,5 +1,6 @@
 package com.ulleo.ucm.viewer.shelf
 
+import androidx.compose.runtime.toMutableStateMap
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -38,6 +39,7 @@ internal data class ReadingPlan(
     val start: ReadingStart?,
     val lastRead: ReadingProgress?,
     val resume: ReadingStart?,
+    val progress: Float,
 )
 
 @Serializable
@@ -54,6 +56,9 @@ private fun registration(pathId: String, bookId: String) =
 internal val Member.registration get() = registration(pathId, bookId)
 internal val ReadingProgress.registration get() = registration(pathId, bookId)
 
+private val ReadingProgress.valid get() =
+    page in 1..total && offset in 0f..1f && (!finished || page == total)
+
 // Per-registration preference entries keep the UI update and persistence tied to the
 // same display event. Order comes from this device, never the wall clock.
 internal class History(
@@ -62,13 +67,15 @@ internal class History(
 ) {
     var scan = (stored["scan"] as? String)?.toLongOrNull() ?: 0L
         private set
+    // A scan may remove progress even when the visible catalog is unchanged.
     private val records = stored.filterKeys { it != "scan" }.values.mapNotNull { raw ->
         (raw as? String)?.let { runCatching { Json.decodeFromString<Visit>(it) }.getOrNull() }
-    }.associateByTo(mutableMapOf()) { it.position.registration }
+            ?.takeIf { it.position.valid }?.let { it.position.registration to it }
+    }.toMutableStateMap()
     private var sequence = records.values.maxOfOrNull(Visit::order) ?: 0
 
     fun displayed(progress: ReadingProgress) {
-        if (progress.pathId.isBlank() || progress.bookId.isBlank()) return
+        if (progress.pathId.isBlank() || progress.bookId.isBlank() || !progress.valid) return
         val entry = Visit(++sequence, progress)
         records[progress.registration] = entry
         save(mapOf(progress.registration to Json.encodeToString(entry)))
@@ -90,6 +97,35 @@ internal class History(
 
     fun isRead(member: Member) = member.registration in records
 
+    fun finished(member: Member) = records[member.registration]?.position?.finished == true
+
+    // Weight chapters equally, including unread ones. A strip can still be
+    // scrolling on the last page. Reserve exactly 1 for fully finished books.
+    fun progress(card: Card): Float {
+        if (card.members.isEmpty()) return 0f
+        var completed = 0
+        var partial = 0.0
+        for (member in card.members) {
+            val visit = records[member.registration]?.position ?: continue
+            when {
+                visit.finished -> completed++
+                visit.page < visit.total -> partial += visit.page.toDouble() / visit.total
+                else -> partial += (visit.total - 1 + minOf(.999, visit.offset.toDouble())) / visit.total
+            }
+        }
+        if (completed == card.members.size) return 1f
+        return ((completed + partial) / card.members.size).toFloat().coerceAtMost(Math.nextDown(1f))
+    }
+
+    fun positionLabel(card: Card): String {
+        val last = latest(card)?.position ?: return ""
+        val page = "第 ${last.page} 页"
+        if (card.seriesId.isEmpty()) return page
+        val member = card.members.first { it.registration == last.registration }
+        val chapter = member.number().ifBlank { member.title }
+        return if (chapter.isBlank()) page else "$chapter · $page"
+    }
+
     private fun latest(card: Card) =
         card.members.mapNotNull { records[it.registration] }.maxByOrNull(Visit::order)
 
@@ -101,7 +137,7 @@ internal class History(
         val members = card.members
         val start = members.firstOrNull(Member::readable)?.let { ReadingStart(card.seriesId, it) }
         val last = latest(card)?.position
-            ?: return ReadingPlan(start, null, null)
+            ?: return ReadingPlan(start, null, null, 0f)
         val index = members.indexOfFirst { it.registration == last.registration }
         val current = members[index]
         val resume = when {
@@ -110,6 +146,6 @@ internal class History(
             current.readable && index == members.lastIndex -> start
             else -> members.drop(index + 1).firstOrNull(Member::readable)?.let { ReadingStart(card.seriesId, it) }
         }
-        return ReadingPlan(start, last, resume)
+        return ReadingPlan(start, last, resume, progress(card))
     }
 }

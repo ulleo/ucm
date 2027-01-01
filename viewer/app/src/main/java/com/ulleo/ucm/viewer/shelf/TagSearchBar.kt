@@ -46,7 +46,7 @@ import kotlinx.coroutines.delay
 internal fun TagSearchBar(
     shelf: Shelf, state: Browse, favorites: TagFavorites, tv: Boolean,
     submit: (ShelfSearch) -> Unit, back: () -> Unit, openMenu: () -> Unit,
-    showCategory: Boolean,
+    showCategory: Boolean, amount: String?,
 ) {
     val search = state.search
     val filtered = search != null || state.category != Updates
@@ -54,7 +54,7 @@ internal fun TagSearchBar(
     val selected = search?.singleTag
     val tag = selected?.let { favorites.tags.firstOrNull { it.key == selected.key } ?: selected }
     Surface(Modifier.fillMaxWidth().padding(vertical = 6.dp),
-        shape = RoundedCornerShape(24.dp), color = colors.surface, shadowElevation = 2.dp) {
+        shape = if (tv) corners else RoundedCornerShape(24.dp), color = colors.surface, shadowElevation = 2.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (!tv) Tool(Symbol.Menu, false, action = openMenu)
             else if (search != null) Tool(Symbol.Back, true, action = back)
@@ -76,8 +76,9 @@ internal fun TagSearchBar(
                         showCategory -> state.category.label
                         else -> "搜索作品名或标签"
                     }
-                    Text(label, color = if (filtered) colors.onSurface else colors.onSurfaceVariant,
+                    Text(label, Modifier.weight(1f, fill = false), color = if (filtered) colors.onSurface else colors.onSurfaceVariant,
                         maxLines = if (!tv && search != null) 2 else 1, overflow = TextOverflow.Ellipsis)
+                    if (amount != null) Hint(amount, Modifier.padding(start = 8.dp))
                 }
             }
             if (!tv && filtered) {
@@ -198,6 +199,8 @@ private fun SearchInput(
                     }
                     TextField(text, { text = it }, Modifier.fillMaxWidth().then(navigation).focusRequester(focus),
                         placeholder = { Text("搜索作品名或标签") }, singleLine = true,
+                        colors = if (tv) TextFieldDefaults.colors(focusedIndicatorColor = tvFocusColor)
+                            else TextFieldDefaults.colors(),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = {
                             if (tv && query.isEmpty() && selected.isEmpty()) leaveField() else applySearch()
@@ -213,7 +216,7 @@ private fun SearchInput(
                             }
                         },
                         trailingIcon = {
-                            if (text.isNotEmpty()) IconButton(modifier = button, onClick = { text = ""; focus.requestFocus() }) {
+                            if (text.isNotEmpty()) IconButton(modifier = button.tvFocusFrame(tv), onClick = { text = ""; focus.requestFocus() }) {
                                 Icon(Icons.Filled.Clear, "清空搜索")
                             }
                         })
