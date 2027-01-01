@@ -50,7 +50,7 @@ type scanScope struct {
 	mode          scanMode
 	localSource   string
 	syncDownloads bool
-	conflicts     map[string]bool
+	conflicts     map[string]string
 	beforeSync    *sql.DB
 }
 
@@ -96,6 +96,9 @@ func (r scanRecord) lostBoth(lib *cbz.Library, review archiveReview, checked boo
 }
 
 func (r scanRecord) remove(tx *sql.Tx) error {
+	if err := clearBookIssues(tx, r.gid); err != nil {
+		return err
+	}
 	if err := registerArchive(tx, r.gid, ""); err != nil {
 		return err
 	}
@@ -153,10 +156,14 @@ func checkScanChanges(tx *sql.Tx, expected []scanRecord) error {
 				OR EXISTS(SELECT 1 FROM config WHERE key IN (?,?,?))`,
 				r.gid, initialArchiveRoot+":"+r.gid, payloadKey+r.gid, cbz.RecoveredSubtitleKey(r.gid)).Scan(&remaining)
 			if err != nil {
-				return err
+				return bookScanFailure(r.gid, issueScan, err)
 			}
-			if remaining {
-				return fmt.Errorf("%s 的入库登记未清理完整，已撤销本次扫描", r.gid)
+			issues, err := bookIssues(tx, r.gid)
+			if err != nil {
+				return bookScanFailure(r.gid, issueScan, err)
+			}
+			if remaining || len(issues) > 0 {
+				return bookScanFailure(r.gid, issueScan, fmt.Errorf("%s 的入库登记未清理完整，已撤销本次扫描", r.gid))
 			}
 			continue
 		}
@@ -165,17 +172,17 @@ func checkScanChanges(tx *sql.Tx, expected []scanRecord) error {
 			AND coalesce(packed_path,'')=?4 AND `+rootQuery+`=?5)`,
 			initialArchiveRoot, r.gid, r.status, r.archive, r.root).Scan(&matches)
 		if err != nil {
-			return err
+			return bookScanFailure(r.gid, issueArchive, err)
 		}
 		if matches && r.restoredOutput != nil {
 			changed, err := packedOutputChanged(tx, *r.restoredOutput)
 			if err != nil {
-				return err
+				return bookScanFailure(r.gid, issueArchive, err)
 			}
 			matches = !changed
 		}
 		if !matches {
-			return fmt.Errorf("%s 的入库状态、路径或资料未按预期更新，已撤销本次扫描", r.gid)
+			return bookScanFailure(r.gid, issueArchive, fmt.Errorf("%s 的入库状态、路径或资料未按预期更新，已撤销本次扫描", r.gid))
 		}
 	}
 	return nil
@@ -201,11 +208,15 @@ func reconcile(tx *sql.Tx, p Paths, root os.FileInfo, scope scanScope, report ta
 			return err
 		}
 		// A skipped source must not be pruned or have its archive status changed.
-		if !scope.conflicts[r.gid] {
+		if scope.conflicts[r.gid] == "" {
 			records = append(records, r)
 		}
 	}
 	if err := rows.Err(); err != nil || len(records) == 0 {
+		return err
+	}
+	archiveIssues, err := issueGIDs(tx, issueArchive)
+	if err != nil {
 		return err
 	}
 
@@ -213,10 +224,6 @@ func reconcile(tx *sql.Tx, p Paths, root os.FileInfo, scope scanScope, report ta
 	var catalogChanges int64
 	if hasTriggers {
 		query, args = scope.query(false)
-	}
-	use := quickReconcile
-	if scope.mode == deepScan {
-		use = deepReconcile
 	}
 	var expected []scanRecord
 	warned := false
@@ -228,7 +235,7 @@ func reconcile(tx *sql.Tx, p Paths, root os.FileInfo, scope scanScope, report ta
 				continue
 			}
 			if err != nil {
-				return err
+				return bookScanFailure(r.gid, issueArchive, err)
 			}
 		}
 		// The initial rows share one snapshot. For legacy triggers, refresh
@@ -256,14 +263,20 @@ func reconcile(tx *sql.Tx, p Paths, root os.FileInfo, scope scanScope, report ta
 		check := r.status == "packed" || r.status == "organized" || (scope.mode == deepScan && r.archive != "")
 		var review archiveReview
 		if check {
+			// A rolled-back scan may have left a failed check on a packed
+			// book. Retry that book in full before resolving the issue.
+			use := quickReconcile
+			if scope.mode == deepScan || archiveIssues[r.gid] {
+				use = deepReconcile
+			}
 			review, err = r.review(tx, lib, use)
 			if err != nil {
-				return err
+				return bookScanFailure(r.gid, issueArchive, err)
 			}
 		}
 		if scope.syncDownloads && !isLocal && r.lostBoth(lib, review, check) {
 			if err := r.remove(tx); err != nil {
-				return err
+				return bookScanFailure(r.gid, issueScan, err)
 			}
 			if hasTriggers {
 				expected = append(expected, scanRecord{gid: r.gid})
@@ -278,7 +291,7 @@ func reconcile(tx *sql.Tx, p Paths, root os.FileInfo, scope scanScope, report ta
 			result.Unverified++
 			review.stale, err = scope.syncChangedOutput(tx, r)
 			if err != nil {
-				return err
+				return bookScanFailure(r.gid, issueArchive, err)
 			}
 			if review.problem != nil {
 				result.Warnings = append(result.Warnings, fmt.Sprintf("%s 未核验：%v", r.gid, review.problem))
@@ -288,7 +301,21 @@ func reconcile(tx *sql.Tx, p Paths, root os.FileInfo, scope scanScope, report ta
 			}
 		}
 		if err := review.apply(tx, r.gid); err != nil {
-			return err
+			return bookScanFailure(r.gid, issueArchive, err)
+		}
+		// An edited book can legitimately differ from its old package.
+		// A metadata-only pass cannot resolve a previous content failure.
+		if !review.unverified && r.archive != "" && review.problem != nil {
+			result.Warnings = append(result.Warnings, fmt.Sprintf("%s：%v", r.gid, review.problem))
+			if r.status != "organized" || !review.needsRepack {
+				if err := setBookIssue(tx, r.gid, issueArchive, review.problem.Error()); err != nil {
+					return err
+				}
+			}
+		} else if review.verified && archiveIssues[r.gid] {
+			if err := setBookIssue(tx, r.gid, issueArchive, ""); err != nil {
+				return err
+			}
 		}
 		if review.missing {
 			result.Missing++
@@ -319,9 +346,6 @@ func reconcile(tx *sql.Tx, p Paths, root os.FileInfo, scope scanScope, report ta
 				catalogChanges++
 				expected = append(expected, r)
 			}
-		}
-		if !review.unverified && review.problem != nil && r.archive != "" {
-			result.Warnings = append(result.Warnings, fmt.Sprintf("%s：%v", r.gid, review.problem))
 		}
 	}
 	if err := checkScanChanges(tx, expected); err != nil {

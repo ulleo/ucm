@@ -51,7 +51,8 @@ func readTargetDescription(z *zip.Reader) (targetDescription, []byte, error) {
 	}
 	if strings.HasPrefix(doc.IDs[0], "local:") {
 		if err := local.CheckArchive(z); err != nil {
-			return doc, nil, err
+			// The sole description is valid even though the pages are not.
+			return doc, raw.Bytes(), err
 		}
 	}
 	return doc, raw.Bytes(), nil

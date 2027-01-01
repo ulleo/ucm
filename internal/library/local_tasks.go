@@ -72,6 +72,10 @@ func (s *Service) StartLocalPreview(id string) (string, error) {
 		result := tasks.Result{SourceID: id, SourceName: src.Name}
 		var preview LocalPreview
 		err = inTransaction(db, func(tx *sql.Tx) error {
+			var before, after int64
+			if err := tx.QueryRow("SELECT total_changes()").Scan(&before); err != nil {
+				return err
+			}
 			scope := scanScope{mode: quickScan, localSource: id}
 			if err := reconcile(tx, paths, readableScanRoot(paths.Kavita), scope, report, &result); err != nil {
 				return err
@@ -83,8 +87,15 @@ func (s *Service) StartLocalPreview(id string) (string, error) {
 			if !reflect.DeepEqual(src, input.src) {
 				return errLocalExpired
 			}
-			preview, err = input.preview(inv, root)
-			return err
+			preview, err = input.preview(tx, inv, root)
+			if err != nil {
+				return err
+			}
+			if err := tx.QueryRow("SELECT total_changes()").Scan(&after); err != nil {
+				return err
+			}
+			result.LibraryChanged = before != after
+			return nil
 		})
 		if err != nil {
 			return tasks.Result{}, err

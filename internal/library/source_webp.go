@@ -75,7 +75,7 @@ type sourceCheck struct {
 	errors, warnings []string
 }
 
-func inspectSourceWebP(books []sourceWebPBook, report tasks.Report, result *tasks.Result) {
+func inspectSourceWebP(db *sql.DB, books []sourceWebPBook, report tasks.Report, result *tasks.Result) error {
 	summary := &tasks.SourceWebPResult{}
 	result.SourceWebP = summary
 	report(0, len(books), "正在检查原件 WebP")
@@ -101,13 +101,33 @@ func inspectSourceWebP(books []sourceWebPBook, report tasks.Report, result *task
 	close(jobs)
 	wg.Wait()
 	// Merge in book and reading order regardless of worker completion order.
-	for _, c := range checks {
+	for i, c := range checks {
 		summary.Checked += c.checked
 		summary.Damaged += c.damaged
 		summary.Unverified += len(c.warnings)
-		result.Errors = append(result.Errors, c.errors...)
+		for _, reason := range c.errors {
+			result.Errors = append(result.Errors, books[i].gid+"："+reason)
+		}
 		result.Warnings = append(result.Warnings, c.warnings...)
 	}
+	return inTransaction(db, func(tx *sql.Tx) error {
+		previous, err := issueGIDs(tx, issueWebP)
+		if err != nil {
+			return err
+		}
+		for i, c := range checks {
+			gid := books[i].gid
+			// An unreadable source or even one unchecked page cannot
+			// establish that all previously damaged pages are repaired.
+			if len(c.errors) == 0 && (!previous[gid] || len(c.warnings) > 0) {
+				continue
+			}
+			if err := setBookIssue(tx, gid, issueWebP, strings.Join(c.errors, "\n")); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func (b sourceWebPBook) inspect() (c sourceCheck) {
@@ -148,7 +168,7 @@ func (b sourceWebPBook) inspect() (c sourceCheck) {
 		}
 		if err != nil {
 			c.damaged++
-			c.errors = append(c.errors, fmt.Sprintf("%s：原件第 %d 页 %s：%v", b.gid, i+1, name, err))
+			c.errors = append(c.errors, fmt.Sprintf("原件第 %d 页 %s：%v", i+1, name, err))
 		} else if warning != "" {
 			c.warnings = append(c.warnings, fmt.Sprintf("%s：原件第 %d 页 %s 未核验：%s", b.gid, i+1, name, warning))
 			continue

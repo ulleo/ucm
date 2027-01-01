@@ -138,6 +138,151 @@ func TestLocalApplyTaskRechecksOriginalsAndRollsBackAllChoices(t *testing.T) {
 	run("重新预览")
 }
 
+func checkLocalIssue(t *testing.T, s *library.Service, gid, reason string) {
+	t.Helper()
+	d, err := s.Detail(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reason == "" {
+		if len(d.Issues) != 0 {
+			t.Fatalf("%s 意外记录了错误 %+v", gid, d.Issues)
+		}
+	} else if len(d.Issues) != 1 || d.Issues[0].Kind != "local" || !strings.Contains(d.Issues[0].Reason, reason) {
+		t.Fatalf("%s 缺少原件读取错误 %q，实际为 %+v", gid, reason, d.Issues)
+	}
+}
+
+func TestLocalPreviewTracksOnlyFailedRegisteredOriginals(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: "合本", Merge: true})
+	localPage(t, src.Root, "合本/一", "春")
+	const rel = "合本/附录.zip"
+	archive := filepath.Join(src.Root, rel)
+	writeLegacy(t, archive, oldEntry{"1.jpg", "夏", 0})
+	applyLocal(t, s, src, localPreview(t, s, src),
+		library.LocalChoice{Action: "import", Path: "合本"}, library.LocalChoice{Action: "import", Path: rel})
+	books := localPreview(t, s, src).Items
+	if len(books) != 2 || books[0].Item.Path != "合本" || books[1].Item.Path != rel {
+		t.Fatal(books)
+	}
+	merged, gid := books[0].GID, books[1].GID
+	for _, name := range []string{rel, "合本/ComicInfo.xml", "新书.zip"} {
+		if err := os.WriteFile(filepath.Join(src.Root, name), []byte("invalid"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := localPreview(t, s, src)
+	checkLocalIssue(t, s, gid, "")
+	task := previewTask(t, s, src)
+	preview, err := s.LocalPreviewResult(task.ID)
+	if err != nil || task.Result == nil || !task.Result.LibraryChanged || task.Result.PreviewWarnings != 3 || preview.Token != before.Token {
+		t.Fatal(task, task.Result, err)
+	}
+	checkLocalIssue(t, s, gid, rel+" 未能完整读取")
+	checkLocalIssue(t, s, merged, "")
+	if p := previewTask(t, s, src); p.Result == nil || p.Result.LibraryChanged {
+		t.Fatal("重复发现同一错误不应触发工作库刷新", p, p.Result)
+	}
+	// Skipping the ZIP is not a successful retry.
+	src.Rules[0].Mode = "images"
+	if _, err := s.SaveLocalSource(src); err != nil {
+		t.Fatal(err)
+	}
+	if p := previewTask(t, s, src); p.Status != "completed" {
+		t.Fatal(p)
+	}
+	checkLocalIssue(t, s, gid, rel)
+	src.Rules[0].Mode = ""
+	if _, err := s.SaveLocalSource(src); err != nil {
+		t.Fatal(err)
+	}
+	writeLegacy(t, archive, oldEntry{"1.jpg", "夏", 0})
+	localPreview(t, s, src)
+	checkLocalIssue(t, s, gid, rel)
+	if p := previewTask(t, s, src); p.Result == nil || !p.Result.LibraryChanged {
+		t.Fatal("清除上次扫描错误应刷新工作库", p, p.Result)
+	}
+	checkLocalIssue(t, s, gid, "")
+	if page, err := s.List(1); err != nil || page.Total != 2 {
+		t.Fatal("未登记的损坏原件不能创建记录", page, err)
+	}
+}
+
+func TestLocalPreviewAttributesUnreadableChapterOnlyToItsMergedBook(t *testing.T) {
+	s, src := newLocalSource(t, local.Rule{Path: "合本", Merge: true})
+	localPage(t, src.Root, "合本/一", "春")
+	localPage(t, src.Root, "分册/二", "夏")
+	applyLocal(t, s, src, localPreview(t, s, src),
+		library.LocalChoice{Action: "import", Path: "合本"}, library.LocalChoice{Action: "import", Path: "分册/二"})
+	books := localPreview(t, s, src).Items
+	if len(books) != 2 || books[0].Item.Path != "分册/二" || books[1].Item.Path != "合本" {
+		t.Fatal(books)
+	}
+	volume, merged := books[0].GID, books[1].GID
+	for _, dir := range []string{filepath.Join(src.Root, "合本", "一"), filepath.Join(src.Root, "分册")} {
+		// Preserve traversal so the library can verify the registered paths.
+		if err := os.Chmod(dir, 0100); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(dir, 0700)
+		if _, err := os.ReadDir(dir); !os.IsPermission(err) {
+			t.Skip("当前系统无法用目录权限模拟读取失败")
+		}
+	}
+	if p := previewTask(t, s, src); p.Result == nil || p.Result.PreviewWarnings != 2 {
+		t.Fatal(p, p.Result)
+	}
+	checkLocalIssue(t, s, merged, "合本/一 未能完整读取")
+	checkLocalIssue(t, s, volume, "")
+	if err := os.Chmod(filepath.Join(src.Root, "合本", "一"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if p := previewTask(t, s, src); p.Result == nil || p.Result.PreviewWarnings != 1 {
+		t.Fatal(p, p.Result)
+	}
+	checkLocalIssue(t, s, merged, "")
+}
+
+func TestLocalApplyRecordsUnreadableOriginalDespiteExpiredPreview(t *testing.T) {
+	s, src := newLocalSource(t)
+	archive := filepath.Join(src.Root, "旧书.zip")
+	writeLegacy(t, archive, oldEntry{"1.jpg", "春", 0})
+	gid := groupedLocalBook(t, s, src, "旧书.zip")
+	before, err := s.Detail(gid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localPage(t, src.Root, "新书", "夏")
+	p := previewTask(t, s, src)
+	preview, err := s.LocalPreviewResult(p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply := func() tasks.Progress {
+		return runScan(t, s, "local_apply", func() (string, error) {
+			return s.StartLocalApply(src.ID, preview.Token, []library.LocalChoice{{Path: "新书", Action: "import"}})
+		})
+	}
+	if err := os.WriteFile(archive, []byte("invalid"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := apply(); got.Status != "failed" || !strings.Contains(got.Message, "重新预览") {
+		t.Fatal(got)
+	}
+	if page, err := s.List(1); err != nil || page.Total != 1 || page.Items[0].Status != "error" {
+		t.Fatal("复核失败应标记旧书并拒绝整批导入", page, err)
+	}
+	if d, err := s.Detail(gid); err != nil || d.Status != before.Status || d.TargetFolder != before.TargetFolder {
+		t.Fatal("应保留原有整理结果", d, err)
+	}
+	checkLocalIssue(t, s, gid, "旧书.zip 未能完整读取")
+	writeLegacy(t, archive, oldEntry{"1.jpg", "春", 0})
+	if got := apply(); got.Status != "completed" || got.Result == nil || got.Result.New != 1 {
+		t.Fatal(got)
+	}
+	checkLocalIssue(t, s, gid, "")
+}
+
 func TestLocalPreviewTaskIsBoundToTheCurrentLibraryAndSession(t *testing.T) {
 	s, src := newLocalSource(t)
 	localPage(t, src.Root, "一", "1")

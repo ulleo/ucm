@@ -72,8 +72,9 @@ type Inventory struct {
 // An unreadable ZIP is independent of its parent directory's images.
 // A directory named *.zip can still contain chapters.
 type Gap struct {
-	Path string `json:"path"`
-	ZIP  bool   `json:"zip"`
+	Path   string `json:"path"`
+	ZIP    bool   `json:"zip"`
+	Reason string `json:"-"` // Empty for deliberate exclusions. Already part of Warnings.
 }
 
 // Record keeps the last accepted original and its metadata separate from

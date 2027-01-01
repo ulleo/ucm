@@ -26,6 +26,9 @@ func packedRemoval(t *testing.T) (*library.Service, library.Paths, string, strin
 
 func TestRemoveRegisteredArchive(t *testing.T) {
 	s, p, path, bin := packedRemoval(t)
+	if d, err := s.Detail("ehv:42"); err != nil || !d.HasWarning {
+		t.Fatal("应记录打包时跳过子目录的警告", d, err)
+	}
 	old := readBytes(t, path)
 	root, err := filepath.EvalSymlinks(p.Kavita)
 	if err != nil {
@@ -54,7 +57,7 @@ func TestRemoveRegisteredArchive(t *testing.T) {
 		t.Fatal(err)
 	}
 	d, err := s.Detail(r.GID)
-	if err != nil || d.PackedPath != "" || d.Status != "organized" || d.Notes != "手工备注" || d.TargetFolder != "Artist" {
+	if err != nil || d.PackedPath != "" || d.HasWarning || d.Status != "organized" || d.Notes != "手工备注" || d.TargetFolder != "Artist" {
 		t.Fatal(d, err)
 	}
 }

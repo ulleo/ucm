@@ -70,6 +70,40 @@ func TestPackPipelineOverlapsOneGroup(t *testing.T) {
 	}
 }
 
+func TestPackPipelineClearsOnlyResolvedIssuesWithoutLosingPrefetch(t *testing.T) {
+	// Skip the first book, then commit a full group and prefetch the last book.
+	const count = syncGroupSize + 2
+	s := benchmarkLibrary(t, sampleBooks(t, count), count)
+	gids := pipelineBookOrder(count)
+	if _, err := s.Pack(gids[0]); err != nil {
+		t.Fatal(err)
+	}
+	err := WithWritable(s, func(pool *sql.DB, p Paths) error {
+		for _, gid := range gids[:2] {
+			for _, kind := range []string{issuePack, issueArchive, issueTarget} {
+				if err := setBookIssue(pool, gid, kind, "待核对"); err != nil {
+					return err
+				}
+			}
+		}
+		var metrics packMetrics
+		r, err := (packStorage{}).runBatch(pool, p, func(int, int, string) {}, gids, false, func(m packMetrics) { metrics = m })
+		if err != nil || r.Skipped != 1 || r.Success != count-1 || metrics.Prefetched != count-2 {
+			return fmt.Errorf("清除错误后未沿用打包计划：%+v %+v %v", r, metrics, err)
+		}
+		for _, gid := range gids[:2] {
+			issues, err := bookIssues(pool, gid)
+			if err != nil || len(issues) != 1 || issues[0].Kind != issueTarget {
+				return fmt.Errorf("%s 应保留独立的目标盘点错误：%+v %v", gid, issues, err)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func checkWritingGroup(t *testing.T, folder string, want int) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)

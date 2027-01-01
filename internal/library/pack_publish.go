@@ -14,6 +14,7 @@ type publication struct {
 	packStorage
 	originalRoot, targetRoot string
 	originalPayload          string
+	originalWarnings         *string
 	dir                      *os.Root
 	old, target              archivePath
 	tmp, backup              string
@@ -205,6 +206,11 @@ func (pub *publication) recordRecovery(db *packSession, p Paths, gid, expected s
 	if committed {
 		if err := savePayload(tx, gid, pub.originalPayload); err != nil {
 			return err
+		}
+		if pub.originalWarnings != nil {
+			if _, err := writePackWarningValue(tx, gid, *pub.originalWarnings); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

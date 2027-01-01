@@ -68,7 +68,7 @@ func (o ListOrder) orderBy(hasCreatedAt bool) (string, error) {
 	case "title":
 		field = "coalesce(nullif(final_title,''),nullif(title,''),gid) COLLATE ucm_list"
 	case "status":
-		field = "CASE status WHEN 'pending' THEN 1 WHEN 'organized' THEN 2 WHEN 'packed' THEN 3 WHEN 'error' THEN 4 END"
+		field = "CASE list_status WHEN 'pending' THEN 1 WHEN 'organized' THEN 2 WHEN 'packed' THEN 3 WHEN 'error' THEN 4 END"
 	case "category":
 		field = "nullif(category,'') COLLATE ucm_list"
 	case "language":
@@ -100,6 +100,46 @@ func (s *Service) SearchSource(number int, keyword, status, source string, tag *
 
 func (s *Service) SearchSorted(number int, keyword, status, source string, tag *TagKey, order ListOrder) (*Page, error) {
 	return s.search(number, listFilter{keyword: keyword, status: status, source: source, tag: tag, order: order})
+}
+
+type RepackCandidate struct {
+	GID          string `json:"gid"`
+	Title        string `json:"title"`
+	Folder       string `json:"folder"`
+	Status       string `json:"status"`
+	HasWarning   bool   `json:"has_warning,omitempty"`
+	KeptOriginal bool   `json:"kept_original,omitempty"`
+}
+
+// Return the whole filtered list in one snapshot. Keep ungrouped rows so
+// the picker can explain why they cannot be selected for packing.
+func (s *Service) RepackCandidates(keyword, status, source string, tag *TagKey, order ListOrder) ([]RepackCandidate, error) {
+	filter := listFilter{keyword: keyword, status: status, source: source, tag: tag, order: order}
+	return readSnapshot(s, func(db sqliteReader) ([]RepackCandidate, error) {
+		q, err := filter.query(db)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := db.Query(`SELECT gid, coalesce(nullif(final_title,''),nullif(title,''),gid),
+			coalesce(target_folder,''), list_status, has_warning, kept_original
+			FROM `+q.books+" "+q.where+" ORDER BY "+q.order, q.args...)
+		if err != nil {
+			return nil, unsupported
+		}
+		defer rows.Close()
+		books := []RepackCandidate{}
+		for rows.Next() {
+			var book RepackCandidate
+			if err := rows.Scan(&book.GID, &book.Title, &book.Folder, &book.Status, &book.HasWarning, &book.KeptOriginal); err != nil {
+				return nil, unsupported
+			}
+			books = append(books, book)
+		}
+		if rows.Err() != nil {
+			return nil, unreadable
+		}
+		return books, nil
+	})
 }
 
 func (s *Service) search(number int, filter listFilter) (*Page, error) {
@@ -163,19 +203,19 @@ func (f listFilter) where(db sqliteReader, japanese, tags bool) (string, []any, 
 		if !tags {
 			return "WHERE 0", nil, nil
 		}
-		const where = `WHERE (?1 = '' OR status = ?1) AND gid IN (
+		const where = `WHERE gid IN (
             SELECT manga_gid FROM tags WHERE tag_def_id IN (
-                SELECT id FROM tag_definitions WHERE namespace = ?2 AND name = ?3))`
-		return where, []any{f.status, f.tag.Namespace, f.tag.Name}, nil
+                SELECT id FROM tag_definitions WHERE namespace = ?1 AND name = ?2))`
+		return where, []any{f.tag.Namespace, f.tag.Name}, nil
 	}
 	// Accept a copied GID or its number without changing the literal substring query.
 	gid := strings.ToLower(strings.TrimSpace(f.keyword))
 	if !strings.HasPrefix(gid, "local:") && !strings.HasPrefix(gid, "ehv:") {
 		gid = "ehv:" + gid
 	}
-	args := []any{f.keyword, f.status, gid}
+	args := []any{f.keyword, gid}
 	// instr treats %, _, and backslashes literally.
-	match := `?1 = '' OR gid = ?3 OR instr(lower(title),lower(?1)) OR instr(lower(final_title),lower(?1))`
+	match := `?1 = '' OR gid = ?2 OR instr(lower(title),lower(?1)) OR instr(lower(final_title),lower(?1))`
 	if japanese {
 		match += ` OR instr(lower(title_japanese),lower(?1))`
 	}
@@ -190,11 +230,11 @@ func (f listFilter) where(db sqliteReader, japanese, tags bool) (string, []any, 
 				return "", nil, err
 			}
 			// A set of GIDs keeps counts and pagination independent of tag multiplicity.
-			match += ` OR gid IN (SELECT manga_gid FROM tags WHERE tag_def_id IN (SELECT value FROM json_each(?4)))`
+			match += ` OR gid IN (SELECT manga_gid FROM tags WHERE tag_def_id IN (SELECT value FROM json_each(?3)))`
 			args = append(args, string(data))
 		}
 	}
-	return `WHERE (` + match + `) AND (?2 = '' OR status = ?2)`, args, nil
+	return `WHERE (` + match + `)`, args, nil
 }
 
 // Both the desktop and Python libraries write UTC timestamps without an offset.
@@ -211,12 +251,25 @@ func listCreatedAt(value string) string {
 	return ""
 }
 
-func queryPage(db sqliteReader, path string, number int, filter listFilter) (*Page, error) {
-	if number < 1 {
-		return nil, errors.New("页码必须大于零。")
+type listQuery struct {
+	books, where, order, createdAt string
+	args                           []any
+}
+
+// Pack warnings overlap the organizer's mutually exclusive statuses. Build
+// the two sparse sets from the indexed key prefix, without loading messages
+// or looking up config once for every book.
+func organizerRows(db sqliteReader) string {
+	flags := "0 AS has_warning, 0 AS kept_original"
+	if hasConfigColumns(db) {
+		const warnings = `SELECT substr(key, instr(key, ':') + 1) FROM config WHERE key GLOB '` + packWarningKey + `*'`
+		flags = `gid IN (` + warnings + `) AS has_warning,
+			gid IN (` + warnings + ` AND CASE WHEN json_valid(value) THEN json_extract(value,'$.original')=1 END) AS kept_original`
 	}
-	page := Page{Name: filepath.Base(path), Page: number, PageSize: 20, Items: []Manga{}}
-	stats := &page.Stats
+	return "(SELECT rowid, *, " + organizerStatus(db) + " AS list_status, " + flags + " FROM manga)"
+}
+
+func (filter listFilter) query(db sqliteReader) (listQuery, error) {
 	// Some read-only libraries have just the basic manga columns.
 	var hasCreatedAt, japanese, tags bool
 	err := db.QueryRow(`SELECT
@@ -225,15 +278,25 @@ func queryPage(db sqliteReader, path string, number int, filter listFilter) (*Pa
         (SELECT count(*) FROM sqlite_schema WHERE type='table' AND lower(name) IN ('tags','tag_definitions'))=2`).
 		Scan(&hasCreatedAt, &japanese, &tags)
 	if err != nil {
-		return nil, unsupported
+		return listQuery{}, unsupported
 	}
 	order, err := filter.order.orderBy(hasCreatedAt)
 	if err != nil {
-		return nil, err
+		return listQuery{}, err
 	}
 	where, args, err := filter.where(db, japanese, tags)
 	if err != nil {
-		return nil, err
+		return listQuery{}, err
+	}
+	switch filter.status {
+	case "":
+	case "warning":
+		where += " AND has_warning"
+	case "original":
+		where += " AND kept_original"
+	default:
+		where += " AND list_status=?"
+		args = append(args, filter.status)
 	}
 	switch filter.source {
 	case "":
@@ -245,33 +308,51 @@ func queryPage(db sqliteReader, path string, number int, filter listFilter) (*Pa
             SELECT 1 FROM config WHERE key=?||manga.gid AND json_extract(value,'$.source_id')=?)`
 		args = append(args, localBookKey, filter.source)
 	}
-	err = db.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER(WHERE status='pending'),
-        COUNT(*) FILTER(WHERE status='organized'), COUNT(*) FILTER(WHERE status='packed'),
-        COUNT(*) FILTER(WHERE status='error'), COUNT(*) FILTER(`+where+`) FROM manga`, args...).
-		Scan(&stats.Total, &stats.Pending, &stats.Organized, &stats.Packed, &stats.Error, &page.Total)
-	if err != nil {
-		return nil, unsupported
-	}
-	page.Page = min(number, max(1, (page.Total+page.PageSize-1)/page.PageSize))
+	books := organizerRows(db) + " AS manga"
 	createdAt := "''"
 	if hasCreatedAt {
 		createdAt = "coalesce(created_at,'')"
 	}
 	if filter.tag == nil {
 		// Put the exact GID first only for a text query.
-		order = "gid = ?3 DESC, " + order
+		order = "gid = ?2 DESC, " + order
 	}
+	return listQuery{books: books, where: where, order: order, createdAt: createdAt, args: args}, nil
+}
+
+func queryPage(db sqliteReader, path string, number int, filter listFilter) (*Page, error) {
+	if number < 1 {
+		return nil, errors.New("页码必须大于零。")
+	}
+	q, err := filter.query(db)
+	if err != nil {
+		return nil, err
+	}
+	page := Page{Name: filepath.Base(path), Page: number, PageSize: 20, Items: []Manga{}}
+	stats := &page.Stats
+	err = db.QueryRow(`SELECT COUNT(*), COUNT(*) FILTER(WHERE list_status='pending'),
+        COUNT(*) FILTER(WHERE list_status='organized'), COUNT(*) FILTER(WHERE list_status='packed'),
+        COUNT(*) FILTER(WHERE list_status='error'), COUNT(*) FILTER(WHERE has_warning),
+        COUNT(*) FILTER(WHERE kept_original), COUNT(*) FILTER(`+q.where+`) FROM `+q.books, q.args...).
+		Scan(&stats.Total, &stats.Pending, &stats.Organized, &stats.Packed, &stats.Error,
+			&page.WarningCount, &page.OriginalCount, &page.Total)
+	if err != nil {
+		return nil, unsupported
+	}
+	page.Page = min(number, max(1, (page.Total+page.PageSize-1)/page.PageSize))
 	rows, err := db.Query(`SELECT gid, coalesce(token, '') <> '', title, coalesce(final_title, ''),
-        coalesce(category, ''), coalesce(language, ''), status, `+createdAt+`, replace(updated_at, ' ', 'T')
-        FROM manga `+where+` ORDER BY `+order+` LIMIT ? OFFSET ?`,
-		append(args, page.PageSize, (page.Page-1)*page.PageSize)...)
+        coalesce(category, ''), coalesce(language, ''), list_status, has_warning, kept_original,
+        `+q.createdAt+`, replace(updated_at, ' ', 'T')
+        FROM `+q.books+` `+q.where+` ORDER BY `+q.order+` LIMIT ? OFFSET ?`,
+		append(q.args, page.PageSize, (page.Page-1)*page.PageSize)...)
 	if err != nil {
 		return nil, unsupported
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var m Manga
-		err := rows.Scan(&m.GID, &m.HasToken, &m.Title, &m.FinalTitle, &m.Category, &m.Language, &m.Status, &m.CreatedAt, &m.UpdatedAt)
+		err := rows.Scan(&m.GID, &m.HasToken, &m.Title, &m.FinalTitle, &m.Category, &m.Language, &m.Status,
+			&m.HasWarning, &m.KeptOriginal, &m.CreatedAt, &m.UpdatedAt)
 		if err != nil {
 			return nil, unsupported
 		}

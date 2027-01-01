@@ -74,6 +74,9 @@ func (l *Library) verify(b Book, checkPages bool, payload *string) error {
 	return err
 }
 
+// ErrMetadataChanged also occurs when an edit is waiting to be repacked.
+var ErrMetadataChanged = errors.New("ComicInfo 与当前数据库不一致")
+
 // CheckMetadata verifies the ZIP directory and description without opening
 // image entries. A full scan can continue on the same open archive.
 func (b Book) CheckMetadata(z *zip.Reader) error {
@@ -99,14 +102,14 @@ func (b Book) CheckMetadata(z *zip.Reader) error {
 		return errors.New("CBZ 缺少元数据以外的内容")
 	}
 	if metadata.UncompressedSize64 != uint64(len(b.ComicInfo)) {
-		return errors.New("ComicInfo 与当前数据库不一致")
+		return ErrMetadataChanged
 	}
 	var data bytes.Buffer
 	if err := CopyVerifiedEntry(&data, metadata); err != nil {
 		return fmt.Errorf("CBZ 元数据无法读取：%w", err)
 	}
 	if !bytes.Equal(data.Bytes(), b.ComicInfo) {
-		return errors.New("ComicInfo 与当前数据库不一致")
+		return ErrMetadataChanged
 	}
 	return nil
 }

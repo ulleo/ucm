@@ -159,7 +159,7 @@ func TestPackNameTakenPreservesRetry(t *testing.T) {
 				t.Fatal("外来文件被覆盖")
 			}
 			d, readErr := s.Detail("ehv:42")
-			if readErr != nil || d.Status != "organized" || d.PackedPath == ordinary || d.PackedPath == "" || !strings.Contains(err.Error(), d.PackedPath) || !bytes.Equal(readBytes(t, filepath.Join(p.Kavita, d.PackedPath)), old) {
+			if readErr != nil || d.HasWarning || d.Status != "organized" || d.PackedPath == ordinary || d.PackedPath == "" || !strings.Contains(err.Error(), d.PackedPath) || !bytes.Equal(readBytes(t, filepath.Join(p.Kavita, d.PackedPath)), old) {
 				t.Fatalf("恢复路径 %v %v %v", d, readErr, err)
 			}
 			result, err := s.Pack("ehv:42")

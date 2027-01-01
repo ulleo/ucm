@@ -38,13 +38,16 @@ func scanTarget(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) 
 		return result, nil
 	}
 	err = inTransaction(db, func(tx *sql.Tx) error {
+		// A broken ZIP may not expose a GID. Match its exact registered
+		// path in this library after processing moves, never by filename.
+		rejected := make(map[string]string)
 		for i, file := range inv.files {
 			report(i+1, len(inv.files), "正在核验 "+file.rel)
-			if err := file.process(tx, lib, &result); err != nil {
-				return err
+			if err := file.process(tx, lib, &result, rejected); err != nil {
+				return bookScanFailure(file.gid, issueTarget, err)
 			}
 		}
-		if err := inv.checkRegistrations(tx, lib, &result, report); err != nil {
+		if err := inv.checkRegistrations(tx, lib, &result, report, rejected); err != nil {
 			return err
 		}
 		if current, err := os.Stat(lib.Root()); err != nil || !os.SameFile(rootInfo, current) {
@@ -68,7 +71,7 @@ type targetUpdate struct {
 	warning                     string
 }
 
-func (file targetCandidate) process(tx *sql.Tx, lib *cbz.Library, result *tasks.Result) error {
+func (file targetCandidate) process(tx *sql.Tx, lib *cbz.Library, result *tasks.Result, rejected map[string]string) error {
 	if _, err := tx.Exec("SAVEPOINT candidate"); err != nil {
 		return err
 	}
@@ -93,8 +96,25 @@ func (file targetCandidate) process(tx *sql.Tx, lib *cbz.Library, result *tasks.
 			return err
 		}
 		update = targetUpdate{warning: err.Error()}
+		reason := file.rel + "：" + update.warning
+		rejected[targetKey(file.rel)] = reason
+		if file.gid != "" {
+			if err := setBookIssue(tx, file.gid, issueTarget, reason); err != nil {
+				return err
+			}
+		}
 	} else {
 		if _, err := clearReview(tx, file.dest); err != nil {
+			return err
+		}
+		// An ordinary pending repack is not a new failure. Only a fully
+		// verified candidate also resolves a failed archive integrity check.
+		if update.warning == "" {
+			_, err = clearBookIssue(tx, file.gid, issueTarget, issueArchive)
+		} else {
+			_, err = clearBookIssue(tx, file.gid, issueTarget)
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -283,9 +303,12 @@ func (file targetCandidate) followMove(tx *sql.Tx, lib *cbz.Library, book cbz.Bo
 
 // Check after following moves so that the old, now vacant paths are not
 // reported as missing. An incomplete inventory cannot rule out another copy.
-func (inv targetInventory) checkRegistrations(tx *sql.Tx, lib *cbz.Library, result *tasks.Result, report tasks.Report) error {
+func (inv targetInventory) checkRegistrations(tx *sql.Tx, lib *cbz.Library, result *tasks.Result, report tasks.Report, rejected map[string]string) error {
 	report(0, 0, "正在读取入库登记")
-	rows, err := tx.Query(`SELECT gid,packed_path,status,`+rootQuery+` FROM manga WHERE coalesce(packed_path,'')<>'' ORDER BY gid`, initialArchiveRoot)
+	rows, err := tx.Query(`SELECT gid,coalesce(packed_path,''),status,`+rootQuery+` FROM manga
+		WHERE coalesce(packed_path,'')<>'' OR gid IN (
+			SELECT substr(key,instr(key,':')+1) FROM config WHERE key GLOB ?
+		) ORDER BY gid`, initialArchiveRoot, issuePrefix+issueTarget+":*")
 	if err != nil {
 		return err
 	}
@@ -303,12 +326,27 @@ func (inv targetInventory) checkRegistrations(tx *sql.Tx, lib *cbz.Library, resu
 	}
 	for i, r := range records {
 		report(i+1, len(records), "核对入库登记 · "+r.gid)
+		if r.archive == "" {
+			// An unregistered candidate may have been removed after review.
+			// Only a complete inventory can rule out a remaining conflict.
+			if len(inv.gaps) == 0 && inv.ids[r.gid] == 0 {
+				if _, err := clearBookIssue(tx, r.gid, issueTarget); err != nil {
+					return err
+				}
+			}
+			continue
+		}
 		if r.root != lib.Root() {
 			result.Unverified++
 			result.Warnings = append(result.Warnings, fmt.Sprintf("%s · %s 未核验：原登记书库与当前书库不同", r.gid, r.archive))
 			continue
 		}
 		if inv.paths[targetKey(r.archive)] > 0 {
+			if reason := rejected[targetKey(r.archive)]; reason != "" {
+				if err := setBookIssue(tx, r.gid, issueTarget, reason); err != nil {
+					return err
+				}
+			}
 			if r.status != "packed" {
 				continue
 			}
@@ -340,11 +378,17 @@ func (inv targetInventory) checkRegistrations(tx *sql.Tx, lib *cbz.Library, resu
 			if inv.ids[r.gid] == 0 {
 				result.Missing++
 				result.Warnings = append(result.Warnings, fmt.Sprintf("%s 缺包，保留原路径：%s", r.gid, r.archive))
+				if err := setBookIssue(tx, r.gid, issueArchive, "登记的 CBZ 缺失："+r.archive); err != nil {
+					return err
+				}
+				if _, err := clearBookIssue(tx, r.gid, issueTarget); err != nil {
+					return err
+				}
 			}
 		}
 		if r.status == "packed" {
 			if err := MarkStale(tx, r.gid); err != nil {
-				return err
+				return bookScanFailure(r.gid, issueTarget, err)
 			}
 			result.StalePacked++
 		}

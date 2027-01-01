@@ -55,7 +55,11 @@ func (s *Service) scanFolders(p Paths, result *tasks.Result) ([]scanFolder, erro
 		path := filepath.Join(p.Download, entry.Name())
 		info, err := os.Stat(path)
 		if err != nil {
-			return nil, fmt.Errorf("无法检查下载目录：%w", err)
+			err = fmt.Errorf("无法检查下载目录：%w", err)
+			if match := galleryPrefix.FindStringSubmatch(entry.Name()); match != nil && entry.IsDir() {
+				err = bookScanFailure("ehv:"+match[1], issueScan, err)
+			}
+			return nil, err
 		}
 		if !info.IsDir() {
 			continue
@@ -79,9 +83,9 @@ func (s *Service) scanFolders(p Paths, result *tasks.Result) ([]scanFolder, erro
 
 // os.ReadDir sorts by name, so all candidates for one "<gid>-" prefix
 // are adjacent. Exclude the entire group before importing even its first row.
-func skipConflicts(folders []scanFolder, result *tasks.Result) ([]scanFolder, map[string]bool) {
+func skipConflicts(folders []scanFolder, result *tasks.Result) ([]scanFolder, map[string]string) {
 	unique := folders[:0]
-	conflicts := make(map[string]bool)
+	conflicts := make(map[string]string)
 	var warnings []string
 	for len(folders) > 0 {
 		gid := folders[0].gid
@@ -92,12 +96,12 @@ func skipConflicts(folders []scanFolder, result *tasks.Result) ([]scanFolder, ma
 		if n == 1 {
 			unique = append(unique, folders[0])
 		} else {
-			conflicts[gid] = true
 			paths := make([]string, n)
 			for i, f := range folders[:n] {
 				paths[i] = f.path
 			}
-			warnings = append(warnings, fmt.Sprintf("%s 对应多个下载目录，已跳过。请核对后重新扫描。\n%s", gid, strings.Join(paths, "\n")))
+			conflicts[gid] = "对应多个下载目录，已跳过。请核对后重新扫描。\n" + strings.Join(paths, "\n")
+			warnings = append(warnings, gid+" "+conflicts[gid])
 		}
 		folders = folders[n:]
 	}
@@ -142,8 +146,18 @@ func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report, mode scanMode, 
 		return result, err
 	}
 	defer tx.Rollback()
+	for gid, reason := range conflicts {
+		if err := setBookIssue(tx, gid, issueScan, reason); err != nil {
+			return result, err
+		}
+	}
 	var unlinked map[string]string
+	var scanIssues map[string]bool
 	if len(folders) > 0 {
+		scanIssues, err = issueGIDs(tx, issueScan)
+		if err != nil {
+			return result, err
+		}
 		unlinked, err = unlinkedBooks(tx)
 		if err != nil {
 			return result, err
@@ -160,14 +174,19 @@ func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report, mode scanMode, 
 		report(i+1, len(folders), "正在扫描 "+filepath.Base(folder.path))
 		if path, ok := unlinked[folder.gid]; ok {
 			if err := reconnectSource(tx, library, folder, path, &result); err != nil {
-				return result, err
+				return result, bookScanFailure(folder.gid, issueScan, err)
 			}
 			continue
 		}
 		g := data[folder.gid]
 		added, err := importGallery(tx, folder.gid, folder.path, folder.title, g)
 		if err != nil {
-			return result, err
+			return result, bookScanFailure(folder.gid, issueScan, err)
+		}
+		if scanIssues[folder.gid] {
+			if err := setBookIssue(tx, folder.gid, issueScan, ""); err != nil {
+				return result, err
+			}
 		}
 		if data != nil && g == nil {
 			missing[folder.gid] = added
@@ -217,7 +236,9 @@ func (s *Service) scan(db *sql.DB, p Paths, report tasks.Report, mode scanMode, 
 	}
 	// Never hold the write transaction for a long, read-only pixel check.
 	if checkSources {
-		inspectSourceWebP(originals, report, &result)
+		if err := inspectSourceWebP(db, originals, report, &result); err != nil {
+			return result, fmt.Errorf("原件 WebP 检查结果保存失败：%w", err)
+		}
 	}
 	return result, nil
 }

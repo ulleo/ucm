@@ -55,10 +55,11 @@ func (s *scanner) scan(src Source, report func(int, int, string)) (Inventory, er
 }
 
 func (s *scanner) gap(g Gap, err error) {
-	s.Gaps = append(s.Gaps, g)
 	if err != nil {
-		s.Warnings = append(s.Warnings, fmt.Sprintf("%s 未能完整读取：%v", g.Path, err))
+		g.Reason = fmt.Sprintf("%s 未能完整读取：%v", g.Path, err)
+		s.Warnings = append(s.Warnings, g.Reason)
 	}
+	s.Gaps = append(s.Gaps, g)
 }
 
 type group struct {
