@@ -18,6 +18,9 @@ type TreeNode struct {
 	SearchTitles []string    `json:"search_titles,omitempty"`
 	SearchTags   []string    `json:"search_tags,omitempty"`
 	Status       string      `json:"status"`
+	HasWarning   bool        `json:"has_warning,omitempty"`
+	KeptOriginal bool        `json:"kept_original,omitempty"`
+	TargetFolder string      `json:"target_folder,omitempty"`
 	GID          string      `json:"gid,omitempty"`
 	Ambiguous    bool        `json:"ambiguous,omitempty"`
 	Children     []*TreeNode `json:"children,omitempty"`
@@ -125,7 +128,8 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 		return nil, err
 	}
 	rows, err := db.Query(`SELECT gid,title,coalesce(title_japanese,''),coalesce(final_title,''),coalesce(sub_title,''),
-        status,coalesce(target_folder,''), ` + chapterColumns(db) + ` FROM manga m ORDER BY rowid`)
+        status='pending',list_status,has_warning,kept_original,coalesce(target_folder,''), ` + chapterColumns(db) + `
+        FROM ` + organizerRows(db) + ` m ORDER BY rowid`)
 	if err != nil {
 		return nil, unsupported
 	}
@@ -148,11 +152,15 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 	for rows.Next() {
 		var node TreeNode
 		var title, japanese, final, subtitle, folder, recovered string
-		var special bool
-		if err := rows.Scan(&node.GID, &title, &japanese, &final, &subtitle, &node.Status, &folder, &special, &recovered); err != nil {
+		var special, isPending bool
+		if err := rows.Scan(&node.GID, &title, &japanese, &final, &subtitle, &isPending, &node.Status,
+			&node.HasWarning, &node.KeptOriginal, &folder, &special, &recovered); err != nil {
 			return nil, unsupported
 		}
 		node.Name = cmp.Or(final, title)
+		// The displayed directory may be inferred from tags, or be 待整理.
+		// Repacking needs the actual saved destination.
+		node.TargetFolder = folder
 		node.SearchTags = tags[node.GID].names
 		// Series labels can replace the display name, so collect other titles after formatting each leaf.
 		addLeaf := func(parent, leaf *TreeNode) {
@@ -171,7 +179,8 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 			}
 			parent.add(leaf)
 		}
-		if node.Status == "pending" {
+		// An automatic error changes the badge, not directory membership.
+		if isPending {
 			addLeaf(pending, &node)
 			continue
 		}

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"database/sql"
 	"errors"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -33,7 +34,15 @@ type SeriesSummary struct {
 
 type Series struct {
 	SeriesSummary
-	Members []SeriesMember `json:"members"`
+	Members    []SeriesMember    `json:"members"`
+	PackedDirs []SeriesPackedDir `json:"packed_dirs,omitempty"`
+}
+
+// Path is a display label only. RevealPacked rechecks the representative
+// member's registration and the filesystem before opening a directory.
+type SeriesPackedDir struct {
+	GID  string `json:"gid"`
+	Path string `json:"path"`
 }
 
 type SeriesMember struct {
@@ -44,6 +53,7 @@ type SeriesMember struct {
 	SortOrder    int    `json:"sort_order"`
 	ChapterOrder int    `json:"chapter_order"`
 	GID          string `json:"gid"`
+	TargetFolder string `json:"target_folder"`
 }
 
 var missingSeries = errors.New("系列不存在，请刷新目录。")
@@ -75,11 +85,11 @@ func (item *SeriesSummary) scan(row interface{ Scan(...any) error }) error {
 
 func (s *Service) Series(id int) (*Series, error) {
 	return readSnapshot(s, func(db sqliteReader) (*Series, error) {
-		return readSeries(db, id)
+		return readSeries(db, id, s.current.Kavita)
 	})
 }
 
-func readSeries(db sqliteReader, id int) (*Series, error) {
+func readSeries(db sqliteReader, id int, currentRoot string) (*Series, error) {
 	result := &Series{Members: []SeriesMember{}}
 	err := result.scan(db.QueryRow(seriesSummaries+" HAVING id=?", id))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -88,21 +98,36 @@ func readSeries(db sqliteReader, id int) (*Series, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Older read-only databases may lack the archive root registry.
+	registration := "'',''"
+	var args []any
+	if hasConfigColumns(db) {
+		registration = `coalesce(m.packed_path,''), CASE WHEN m.packed_path<>'' THEN ` +
+			strings.ReplaceAll(rootQuery, "manga.gid", "m.gid") + ` ELSE '' END`
+		args = append(args, initialArchiveRoot)
+	}
 	rows, err := db.Query(`SELECT m.gid,coalesce(ms.sort_order,0),coalesce(ms.chapter,''),
- coalesce(nullif(m.final_title,''),m.title),coalesce(m.sub_title,''),`+chapterColumns(db)+`
+ coalesce(nullif(m.final_title,''),m.title),coalesce(m.sub_title,''),`+chapterColumns(db)+`,
+ coalesce(m.target_folder,''),`+registration+`
  FROM manga_series ms JOIN manga m ON m.gid=ms.manga_gid
- WHERE series_id=? ORDER BY ms.sort_order,ms.rowid`, id)
+ WHERE series_id=? ORDER BY ms.sort_order,ms.rowid`, append(args, id)...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
 	var keys []chapterKey
+	seen := make(map[string]bool)
 	for rows.Next() {
-		var subtitle, recovered string
+		var subtitle, recovered, packed, root string
 		var member SeriesMember
-		if err := rows.Scan(&member.GID, &member.SortOrder, &member.Chapter, &member.Title, &subtitle, &member.IsSpecial, &recovered); err != nil {
+		if err := rows.Scan(&member.GID, &member.SortOrder, &member.Chapter, &member.Title, &subtitle, &member.IsSpecial,
+			&recovered, &member.TargetFolder, &packed, &root); err != nil {
 			return nil, err
+		}
+		if dir := seriesPackedDir(cmp.Or(root, currentRoot), packed); dir != "" && !seen[dir] {
+			seen[dir] = true
+			result.PackedDirs = append(result.PackedDirs, SeriesPackedDir{GID: member.GID, Path: dir})
 		}
 		if member.IsSpecial {
 			member.SP = cbz.ChapterLabel(member.Chapter, true)
@@ -126,6 +151,17 @@ func readSeries(db sqliteReader, id int) (*Series, error) {
 		return cmp.Compare(a.ChapterOrder, b.ChapterOrder)
 	})
 	return result, rows.Err()
+}
+
+func seriesPackedDir(root, packed string) string {
+	if root == "" || packed == "" {
+		return ""
+	}
+	rel, err := filepath.Localize(strings.ReplaceAll(packed, "\\", "/"))
+	if err != nil || rel == "." || strings.Contains(rel, ":") {
+		return ""
+	}
+	return filepath.Join(root, filepath.Dir(rel))
 }
 
 func (s *Service) CreateSeries(input NewSeries) (int, error) {

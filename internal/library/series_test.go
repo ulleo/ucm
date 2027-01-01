@@ -2,6 +2,8 @@ package library_test
 
 import (
 	"database/sql"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/ulleo/ucm/internal/library"
@@ -30,6 +32,63 @@ const moreMembers = `
  INSERT INTO manga(gid,title,source_path,target_folder,status,created_at,updated_at)
  VALUES('ehv:2','春','/gone/2','社团','organized','2026-01-01','2026-01-01'),
  ('ehv:3','夏','/gone/3','作者','organized','2026-01-01','2026-01-01');`
+
+func TestSeriesPackedDirsUseReservationsAndMemberFolders(t *testing.T) {
+	s, _ := editSample(t, moreMembers+`
+		INSERT INTO manga(gid,title,source_path,target_folder,status,created_at,updated_at)
+		VALUES ('ehv:4','秋','',NULL,'pending',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+			('ehv:5','冬','','_unknown','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP);
+		INSERT INTO manga_series VALUES ('ehv:2',42,'4',8),('ehv:3',42,'5',9),('ehv:4',42,'6',10),('ehv:5',42,'7',11);`)
+	previous, err := filepath.EvalSymlinks(s.Settings().Kavita)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// editSample imports a bare legacy database. Record its original root
+	// before changing the current workspace setting.
+	editPack(t, s, "INSERT INTO config VALUES('desktop.archive_root',?,CURRENT_TIMESTAMP)", previous)
+	s = switchArchiveRoot(t, s, t.TempDir())
+	// The same relative directory in another (currently offline) library
+	// is a separate destination. Both historical separators are accepted.
+	offline := filepath.Join(t.TempDir(), "离线")
+	editPack(t, s, `UPDATE manga SET packed_path='作者\第二.cbz' WHERE gid='ehv:2'`)
+	editPack(t, s, `UPDATE manga SET packed_path='作者/第三.cbz' WHERE gid='ehv:3'`)
+	editPack(t, s, `INSERT INTO config VALUES('desktop.archive_root:ehv:3',?,CURRENT_TIMESTAMP)`, offline)
+	series, err := s.Series(42)
+	if err != nil || len(series.Members) != 5 {
+		t.Fatal(series, err)
+	}
+	for i, folder := range []string{"作者", "社团", "作者", "", "_unknown"} {
+		if series.Members[i].TargetFolder != folder {
+			t.Fatalf("成员 %s 分组应为 %q，实际为 %q", series.Members[i].GID, folder, series.Members[i].TargetFolder)
+		}
+	}
+	want := []library.SeriesPackedDir{
+		{GID: "ehv:1", Path: filepath.Join(previous, "作者")},
+		{GID: "ehv:3", Path: filepath.Join(offline, "作者")},
+	}
+	if !slices.Equal(series.PackedDirs, want) {
+		t.Fatalf("系列目录 = %+v，预期 %+v", series.PackedDirs, want)
+	}
+	var opened string
+	dialogs := library.Dialogs{Library: s, OpenFolder: func(path string) error { opened = path; return nil }}
+	if err := dialogs.RevealPacked(series.PackedDirs[0].GID); err != nil || opened != want[0].Path {
+		t.Fatal(opened, err)
+	}
+	opened = ""
+	if err := dialogs.RevealPacked(series.PackedDirs[1].GID); err == nil || opened != "" {
+		t.Fatal("应在打开前重新检查目录", opened, err)
+	}
+}
+
+func TestSeriesSkipsMissingAndUnsafePackedDirs(t *testing.T) {
+	s, _ := editSample(t, moreMembers+`
+		UPDATE manga SET packed_path='../其他/原件.cbz' WHERE gid='ehv:1';
+		INSERT INTO manga_series VALUES ('ehv:2',42,'4',8),('ehv:3',42,'5',9);`)
+	series, err := s.Series(42)
+	if err != nil || len(series.Members) != 3 || len(series.PackedDirs) != 0 {
+		t.Fatal(series, err)
+	}
+}
 
 func TestSeriesCreateAndRenameUseAllMemberFolders(t *testing.T) {
 	s, _ := editSample(t, moreMembers)

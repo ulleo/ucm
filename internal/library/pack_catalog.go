@@ -30,11 +30,21 @@ func (db *packSession) Begin() (*sql.Tx, error) {
 	return db.BeginTx(context.Background(), nil)
 }
 
+// An unusable library root or catalog affects the whole batch. It cannot
+// identify a faulty book even if first detected while planning one.
+type packSetupError struct{ error }
+
+func (e packSetupError) Unwrap() error { return e.error }
+
 func (db *packSession) checkPaths(reader cbz.Reader, p Paths) (*cbz.Library, error) {
 	if err := db.refresh(reader, p); err != nil {
-		return nil, err
+		return nil, packSetupError{err}
 	}
-	return db.catalog.Check(p.Kavita, p.protectedSources().other...)
+	lib, err := db.catalog.Check(p.Kavita, p.protectedSources().other...)
+	if err != nil {
+		return nil, packSetupError{err}
+	}
+	return lib, nil
 }
 
 // Record expected SQLite changes next to the writes. Unexpected rows (for
@@ -86,6 +96,24 @@ func (db *packSession) commitArchive(tx *sql.Tx, job *packJob, root string) erro
 			return err
 		}
 		expected += writes
+	} else {
+		before, err := packWarningValue(tx, book.GID)
+		if err != nil {
+			return err
+		}
+		writes, err := job.saveWarnings(tx)
+		if err != nil {
+			return err
+		}
+		if writes > 0 {
+			job.originalWarnings = &before
+			expected += writes
+		}
+		cleared, err := clearBookIssue(tx, book.GID, issuePack, issueArchive)
+		if err != nil {
+			return err
+		}
+		expected += cleared
 	}
 	if err := job.Commit(tx); err != nil {
 		job.stage = "commit"
@@ -135,7 +163,7 @@ func (db *packSession) preloadTags(p Paths) {
 func (db *packSession) loadBook(reader cbz.Reader, p Paths, gid string) (cbz.Book, error) {
 	if db.tags != nil || db.verified != nil {
 		if err := db.refresh(reader, p); err != nil {
-			return cbz.Book{}, err
+			return cbz.Book{}, packSetupError{err}
 		}
 	}
 	return db.tags.Load(reader, gid)
@@ -143,13 +171,13 @@ func (db *packSession) loadBook(reader cbz.Reader, p Paths, gid string) (cbz.Boo
 
 // Reuse a resolved library only across consecutive read-only verifications.
 // Even a failed attempt to repair a book can change the next reservation.
-func (db *packSession) batchBook(p Paths, gid string, staged *packJob) (book cbz.Book, skip bool, err error) {
+func (db *packSession) batchBook(p Paths, gid string, staged *packJob, forceRepack bool) (book cbz.Book, skip bool, err error) {
 	if staged != nil {
 		book = staged.book
 	} else {
 		book, err = db.loadBook(db, p, gid)
 	}
-	if staged == nil && err == nil && book.Status == "packed" {
+	if !forceRepack && staged == nil && err == nil && book.Status == "packed" {
 		if db.verified == nil {
 			db.verified, err = db.checkPaths(db, p)
 		}

@@ -56,13 +56,17 @@ func readTreeSeries(db sqliteReader) (map[string][]seriesEntry, map[int]seriesEn
 	return members, fallback, nil
 }
 
-// Minimal read-only libraries can lack config. Fetch recovery hints only
-// for specials whose subtitle was cleared, in the same query as the books.
-func chapterColumns(db sqliteReader) string {
-	special := specialColumn(db)
+// Minimal read-only libraries can lack config.
+func hasConfigColumns(db sqliteReader) bool {
 	const hasConfig = "SELECT count(*)=2 FROM pragma_table_info('config') WHERE lower(name) IN ('key','value')"
 	var config bool
-	if special == "0" || db.QueryRow(hasConfig).Scan(&config) != nil || !config {
+	return db.QueryRow(hasConfig).Scan(&config) == nil && config
+}
+
+// Fetch recovery hints only for specials whose subtitle was cleared.
+func chapterColumns(db sqliteReader) string {
+	special := specialColumn(db)
+	if special == "0" || !hasConfigColumns(db) {
 		return special + ",''"
 	}
 	return special + `,CASE WHEN is_special AND coalesce(m.sub_title,'')='' THEN

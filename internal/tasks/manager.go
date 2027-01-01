@@ -23,6 +23,9 @@ type SourceWebPResult struct {
 }
 
 type Result struct {
+	ForceColor       bool              `json:"force_color,omitempty"`
+	ForcedColorPages int               `json:"forced_color_pages,omitempty"`
+	LibraryChanged   bool              `json:"library_changed,omitempty"`
 	SourceWebP       *SourceWebPResult `json:"source_webp,omitempty"`
 	WebP             *WebPResult       `json:"webp,omitempty"`
 	SourceID         string            `json:"source_id,omitempty"`

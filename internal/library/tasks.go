@@ -57,7 +57,8 @@ func (s *Service) startTask(phase string, work func(*sql.DB, Paths, tasks.Report
 				return tasks.Result{}, err
 			}
 			defer s.closeLiveWriter(db)
-			return work(db, p, report)
+			result, err := work(db, p, report)
+			return result, recordScanFailure(db, err)
 		})
 	})
 	if err != nil {

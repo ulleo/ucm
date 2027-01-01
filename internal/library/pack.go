@@ -52,11 +52,12 @@ func PackOne(db *sql.DB, p Paths, gid string) (*PackResult, error) {
 }
 
 type packStorage struct {
-	Progress   func(tasks.PackProgress)
-	Sync       func(*os.File) error
-	Link       func(*os.Root, string, string) error
-	Commit     func(*sql.Tx) error
-	forceColor bool
+	Progress    func(tasks.PackProgress)
+	Sync        func(*os.File) error
+	Link        func(*os.Root, string, string) error
+	Commit      func(*sql.Tx) error
+	forceColor  bool
+	forceRepack bool
 }
 
 func (disk packStorage) PackOne(db *sql.DB, p Paths, gid string) (*PackResult, error) {
@@ -68,12 +69,19 @@ func (disk packStorage) PackOne(db *sql.DB, p Paths, gid string) (*PackResult, e
 	return disk.packOne(&packSession{Conn: conn}, p, gid)
 }
 
-func (disk packStorage) packOne(db *packSession, p Paths, gid string) (*PackResult, error) {
+func (disk packStorage) checkSettings(p Paths) error {
 	if p.Kavita == "" {
-		return nil, errors.New("请先在设置中选择目标书库。")
+		return errors.New("请先在设置中选择目标书库。")
 	}
 	if disk.forceColor && p.DisableWebP {
-		return nil, errors.New("请先在设置中开启「转换图片为 WebP」，再强制转换。")
+		return errors.New("请先在设置中开启「转换图片为 WebP」，再强制转换。")
+	}
+	return nil
+}
+
+func (disk packStorage) packOne(db *packSession, p Paths, gid string) (*PackResult, error) {
+	if err := disk.checkSettings(p); err != nil {
+		return nil, err
 	}
 	book, err := db.loadBook(db, p, gid)
 	var job *packJob
@@ -82,6 +90,9 @@ func (disk packStorage) packOne(db *packSession, p Paths, gid string) (*PackResu
 	}
 	var result *PackResult
 	if err == nil {
+		if book.SeriesCount > 1 {
+			job.result.Skipped = append(job.result.Skipped, seriesPackWarning(book.SeriesCount))
+		}
 		job.writeTemp(nil)
 		job.syncTemp()
 		result, err = job.finish(db, p)
@@ -111,7 +122,15 @@ func (db *packSession) packFailed(p Paths, gid string, err error) error {
 	}
 	db.catalog = nil
 	if staleErr := recheckPack(db, p, gid); staleErr != nil {
-		return fmt.Errorf("%w；更新待重打状态失败：%v", err, staleErr)
+		err = fmt.Errorf("%w；更新待重打状态失败：%v", err, staleErr)
+	}
+	// The publication and any recovery have finished. Record only the
+	// final failure for this book, outside the transaction that rolled back.
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.As(err, new(packSetupError)) {
+		return err
+	}
+	if issueErr := setBookIssue(db, gid, issuePack, err.Error()); issueErr != nil {
+		return fmt.Errorf("%w；记录打包错误失败：%v", err, issueErr)
 	}
 	return err
 }
@@ -146,6 +165,7 @@ type packJob struct {
 	publication
 	payload      cbz.Payload
 	webp         bool
+	keptOriginal bool
 	local        *localInput
 	digest       string
 	source       string
@@ -421,6 +441,7 @@ func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err erro
 	}
 	// Clean both links in the directory just checked, before doing any
 	// other work. Failed or discarded jobs revalidate separately in close.
+	beforeCleanup := len(result.Skipped)
 	if err := j.removeTemp(); err != nil {
 		result.Skipped = append(result.Skipped, err.Error())
 	}
@@ -432,6 +453,15 @@ func (j *packJob) finish(db *packSession, p Paths) (result *PackResult, err erro
 	if old.info != nil && target.info == nil {
 		if err := cleanupOld(db, p, gid, old); err != nil {
 			result.Skipped = append(result.Skipped, fmt.Sprintf("旧件清理失败：%s（%v）", old.rel, err))
+		}
+	}
+	// Cleanup runs after commit. Its warnings cannot turn a published book
+	// back into a failed pack, even if persisting the extra messages fails.
+	if j.replacementCheck == nil && len(result.Skipped) != beforeCleanup {
+		writes, saveErr := j.saveWarnings(db)
+		db.changes += writes
+		if saveErr != nil {
+			result.Skipped = append(result.Skipped, "无法保存清理警告："+saveErr.Error())
 		}
 	}
 	return result, nil

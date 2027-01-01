@@ -57,6 +57,8 @@ func TestDeepScanSeparatesOriginalWebPFromCBZ(t *testing.T) {
 		t.Fatal("任务快照相互影响", next, err)
 	}
 	checkArchiveStatus(t, s, gid, packed.Path, "packed")
+	checkScanIssue(t, s, "ehv:1", "webp", "原件第 2 页 02.webp", "原件第 3 页 03.WEBP")
+	checkScanIssue(t, s, gid, "webp", "原件第 1 页")
 	if !bytes.Equal(readBytes(t, filepath.Join(src.Root, "本地", "01.jpg")), broken) {
 		t.Fatal("原件被修改")
 	}
@@ -93,6 +95,12 @@ func TestDeepScanOriginalWebPZIPAndOffline(t *testing.T) {
 	if r == nil || r.SourceWebP == nil || *r.SourceWebP != (tasks.SourceWebPResult{Unverified: 1}) || len(r.Errors) > 0 || !strings.Contains(strings.Join(r.Warnings, " "), gid) {
 		t.Fatal(r)
 	}
+	checkScanIssue(t, s, gid, "webp", "CRC")
+	writeLegacy(t, z, oldEntry{"1.jpg", string(webp), zip.Deflate}, oldEntry{"2.webp", string(webp), zip.Store})
+	if p := runScan(t, s, "deep_scanning", s.StartDeepScanWithWebP); p.Status != "completed" || p.Result.SourceWebP.Damaged != 0 {
+		t.Fatal(p)
+	}
+	checkScanIssue(t, s, gid, "")
 }
 
 func TestDeepScanOriginalWebPLimitsAndConflicts(t *testing.T) {
@@ -109,6 +117,8 @@ func TestDeepScanOriginalWebPLimitsAndConflicts(t *testing.T) {
 	if r == nil || r.SourceWebP == nil || *r.SourceWebP != (tasks.SourceWebPResult{Unverified: 2}) || len(r.Errors) > 0 || !strings.Contains(strings.Join(r.Warnings, " "), "24 MiB") {
 		t.Fatal(r)
 	}
+	checkScanIssue(t, s, "ehv:1", "")
+	checkScanIssue(t, s, "ehv:2", "scan", "多个下载目录")
 }
 
 func TestDeepScanOriginalWebPWithoutTarget(t *testing.T) {

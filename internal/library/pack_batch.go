@@ -5,7 +5,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"os"
 	"reflect"
 	"slices"
@@ -49,6 +48,26 @@ func (s *Service) StartBatchPack(gids []string) (string, error) {
 	})
 }
 
+// Capture the confirmed selection before handing it to the background task.
+// A work can appear in multiple branches. Only its first occurrence counts.
+func (s *Service) StartBatchRepack(gids []string, forceColor bool) (string, error) {
+	selected := make([]string, 0, len(gids))
+	seen := make(map[string]bool, len(gids))
+	for _, gid := range gids {
+		if !seen[gid] && strings.TrimSpace(gid) != "" {
+			selected = append(selected, gid)
+			seen[gid] = true
+		}
+	}
+	if len(selected) == 0 {
+		return "", errors.New("请选择要重打的漫画。")
+	}
+	return s.startTask("packing", func(db *sql.DB, p Paths, report tasks.Report) (tasks.Result, error) {
+		disk := packStorage{Progress: s.tasks.UpdatePack, forceRepack: true, forceColor: forceColor}
+		return disk.runBatch(db, p, report, selected, false, s.logPackMetrics)
+	})
+}
+
 // Avoid scanning all tags for short selections.
 const preloadTagsAt = 64
 
@@ -75,8 +94,9 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 		}
 	}
 	r.Total = len(gids)
-	if p.Kavita == "" {
-		return r, errors.New("请先在设置中选择目标书库。")
+	r.ForceColor = disk.forceColor
+	if err := disk.checkSettings(p); err != nil {
+		return r, err
 	}
 	conn, err := pool.Conn(context.Background())
 	if err != nil {
@@ -97,22 +117,34 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 		if disk.Progress != nil {
 			tracker.processed(r)
 		}
+		var planningWarnings []string
 		job, reusable := pipeline.take(db, p, i)
 		if job != nil && !reusable {
 			stats.Replanned++
 			stats.addWork(i+1, job)
 			if issue := errors.Join(job.tempErr, job.close(p)); issue != nil {
-				r.Warnings = append(r.Warnings, gid+"："+issue.Error())
+				planningWarnings = append(planningWarnings, issue.Error())
 			}
 			job = nil
 		}
-		book, skip, err := db.batchBook(p, gid, job)
+		book, skip, err := db.batchBook(p, gid, job, disk.forceRepack)
+		if !skip && book.SeriesCount > 1 {
+			planningWarnings = append(planningWarnings, seriesPackWarning(book.SeriesCount))
+		}
+		// Report planning warnings even on failure or skip. Only a successful
+		// pack should also associate them with the book's current CBZ.
+		for _, warning := range planningWarnings {
+			r.Warnings = append(r.Warnings, gid+"："+warning)
+		}
 		if skip {
+			// Only a fully verified archive can skip packing.
+			cleared, issueErr := clearBookIssue(db, gid, issuePack, issueArchive)
+			if issueErr != nil {
+				r.Warnings = append(r.Warnings, gid+"：清除打包错误失败："+issueErr.Error())
+			}
+			db.changes += cleared
 			r.Skipped++
 			continue
-		}
-		if book.SeriesCount > 1 {
-			r.Warnings = append(r.Warnings, fmt.Sprintf("%s：属于 %d 个系列，打包仅采用第一个", gid, book.SeriesCount))
 		}
 		if job == nil && err == nil {
 			job, err = disk.startPack(db, p, book)
@@ -122,6 +154,9 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 		}
 		var result *PackResult
 		if err == nil {
+			if len(planningWarnings) > 0 {
+				job.result.Skipped = append(planningWarnings, job.result.Skipped...)
+			}
 			if disk.Progress != nil && tracker.state.Stage != "publishing" {
 				tracker.publish(i, len(pipeline.pending.jobs)+1)
 			}
@@ -140,11 +175,12 @@ func (disk packStorage) runBatch(pool *sql.DB, p Paths, report tasks.Report, gid
 			continue
 		}
 		r.Success++
+		r.ForcedColorPages += result.ForcedColorPages
 		pipeline.prefetch(db, p, job, gids[i+1:])
 		stats.Pages += result.Pages
 		stats.Bytes += job.prepared.Size()
-		if len(result.Skipped) > 0 {
-			r.Warnings = append(r.Warnings, gid+"："+strings.Join(result.Skipped, "，"))
+		if extra := result.Skipped[len(planningWarnings):]; len(extra) > 0 {
+			r.Warnings = append(r.Warnings, gid+"："+strings.Join(extra, "，"))
 		}
 	}
 	return r, nil

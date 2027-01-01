@@ -1,6 +1,7 @@
 package library
 
 import (
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ func (s *Service) PreviewLocal(id string) (LocalPreview, error) {
 	if err != nil {
 		return LocalPreview{}, err
 	}
-	preview, err := scanLocal(input, "扫描", report, local.ScanWithProgress)
+	preview, err := input.scan(nil, "扫描", report, local.ScanWithProgress)
 	if err == nil {
 		preview.rankChapters()
 	}
@@ -98,12 +99,12 @@ func readLocalScanInput(db sqliteReader, database, id string, report tasks.Repor
 	return localScanInput{database: database, src: src, books: books}, err
 }
 
-func scanLocal(input localScanInput, stage string, report tasks.Report, read localInventoryReader) (LocalPreview, error) {
+func (input localScanInput) scan(tx *sql.Tx, stage string, report tasks.Report, read localInventoryReader) (LocalPreview, error) {
 	inv, root, err := readLocalInventory(input.src, stage, report, read)
 	if err != nil {
 		return LocalPreview{}, err
 	}
-	return input.preview(inv, root)
+	return input.preview(tx, inv, root)
 }
 
 func readLocalInventory(src local.Source, stage string, report tasks.Report, read localInventoryReader) (local.Inventory, os.FileInfo, error) {
@@ -121,7 +122,7 @@ func readLocalInventory(src local.Source, stage string, report tasks.Report, rea
 	return inv, root, err
 }
 
-func (input localScanInput) preview(inv local.Inventory, root os.FileInfo) (LocalPreview, error) {
+func (input localScanInput) preview(tx *sql.Tx, inv local.Inventory, root os.FileInfo) (LocalPreview, error) {
 	var scan LocalPreview
 	src, books := input.src, input.books
 	// An offline drive may have hidden aliases when its rules were saved.
@@ -130,9 +131,23 @@ func (input localScanInput) preview(inv local.Inventory, root os.FileInfo) (Loca
 	}
 	scan.Source = src
 	scan.Warnings = inv.Warnings
-	scan.match(inv, books)
+	observed := scan.match(inv, books)
 	if after, err := os.Stat(src.Root); err != nil || !os.SameFile(root, after) {
 		return scan, errLocalExpired
+	}
+	if tx != nil && len(observed) != 0 {
+		marked, err := issueGIDs(tx, issueLocal)
+		if err != nil {
+			return scan, err
+		}
+		for gid, reason := range observed {
+			if reason == "" && !marked[gid] {
+				continue
+			}
+			if err := setBookIssue(tx, gid, issueLocal, reason); err != nil {
+				return scan, err
+			}
+		}
 	}
 	current := make(map[string]*local.Metadata, len(books))
 	for i := range books {
@@ -149,7 +164,10 @@ func (input localScanInput) preview(inv local.Inventory, root os.FileInfo) (Loca
 	return scan, err
 }
 
-func (scan *LocalPreview) match(inv local.Inventory, books []localBook) {
+// Only reads of the registered original establish success or failure. An
+// inferred move or reconnection still needs the user's confirmation.
+func (scan *LocalPreview) match(inv local.Inventory, books []localBook) map[string]string {
+	observed := make(map[string]string)
 	present := make(map[string][]string)
 	for _, item := range inv.Items {
 		key := safepath.Key(item.Path)
@@ -168,12 +186,17 @@ func (scan *LocalPreview) match(inv local.Inventory, books []localBook) {
 			originals[r.Path] = b
 			// Gaps prevent inferring absence, not recognizing an observed book.
 			if rel := scannedLocalPath(scan.Source, r.Path, present); rel != "" {
+				observed[b.GID] = ""
 				if originals[rel].GID == "" {
 					originals[rel] = b
 				}
-			} else if local.Covers(scan.Source, r.Path, r.Kind) && !slices.ContainsFunc(inv.Gaps, func(gap local.Gap) bool {
-				return underLocalPath(scan.Source, gap.Path, r.Path) || r.Kind == "merge" && !gap.ZIP && underLocalPath(scan.Source, r.Path, gap.Path)
-			}) {
+			} else if local.Covers(scan.Source, r.Path, r.Kind) {
+				if blocked, reason := localScanGap(scan.Source, r, inv.Gaps); blocked {
+					if reason != "" {
+						observed[b.GID] = reason
+					}
+					continue
+				}
 				// An empty or unreadable original cannot move or be cleaned up.
 				if _, err := os.Lstat(filepath.Join(scan.Source.Root, filepath.FromSlash(r.Path))); os.IsNotExist(err) {
 					missing[b.GID] = true
@@ -254,6 +277,23 @@ func (scan *LocalPreview) match(inv local.Inventory, books []localBook) {
 		}
 		scan.Items = append(scan.Items, LocalCandidate{State: "missing", GID: b.GID, Item: local.Item{Path: r.Path, Kind: r.Kind, Metadata: r.Metadata}})
 	}
+	return observed
+}
+
+// An unreadable ancestor prevents cleanup, but does not mean each book below
+// it failed. A merged book owns its subdirectories, never the ZIPs inside.
+func localScanGap(src local.Source, r local.Record, gaps []local.Gap) (blocked bool, reason string) {
+	for _, gap := range gaps {
+		merged := r.Kind == "merge" && !gap.ZIP && underLocalPath(src, r.Path, gap.Path)
+		if !merged && !underLocalPath(src, gap.Path, r.Path) {
+			continue
+		}
+		blocked = true
+		if gap.Reason != "" && (merged || gap.ZIP == (r.Kind == "zip") && src.SamePath(gap.Path, r.Path)) {
+			return true, gap.Reason
+		}
+	}
+	return blocked, ""
 }
 
 // A case or Unicode spelling change can leave the old path accessible. Only use the

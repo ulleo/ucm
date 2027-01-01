@@ -122,11 +122,14 @@ func reconnectSource(tx *sql.Tx, lib *cbz.Library, folder scanFolder, path strin
 		}
 	}
 	if err != nil {
+		result.Warnings = append(result.Warnings, fmt.Sprintf("%s · %s：%v，未接回来源。", folder.gid, folder.path, err))
 		if digest != "" {
 			result.SourceCandidates = append(result.SourceCandidates, tasks.SourceCandidate{GID: folder.gid, SourcePath: folder.path, Fingerprint: digest, Reason: err.Error()})
+			// The source is readable again. A difference to confirm is
+			// independent of a failed read or a duplicate directory.
+			return setBookIssue(tx, folder.gid, issueScan, "")
 		}
-		result.Warnings = append(result.Warnings, fmt.Sprintf("%s · %s：%v，未接回来源。", folder.gid, folder.path, err))
-		return nil
+		return setBookIssue(tx, folder.gid, issueScan, fmt.Sprintf("%s：%v，未接回来源。", folder.path, err))
 	}
 	result.Updated++
 	result.Total++
@@ -141,7 +144,7 @@ func attachSource(tx *sql.Tx, folder scanFolder) error {
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return errors.New("来源已变化，请重新扫描。")
 	}
-	return nil
+	return setBookIssue(tx, folder.gid, issueScan, "")
 }
 
 // Never take a path supplied by the desktop as authority. Repeat discovery

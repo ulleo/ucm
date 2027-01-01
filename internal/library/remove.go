@@ -239,5 +239,8 @@ func (plan *removalPlan) release(tx *sql.Tx) error {
 	if !released {
 		return errRemovalChanged
 	}
-	return nil
+	if _, err := clearBookIssue(tx, plan.GID, issueArchive); err != nil {
+		return err
+	}
+	return clearPackWarnings(tx, plan.GID)
 }

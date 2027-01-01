@@ -23,6 +23,8 @@ type Detail struct {
 	IsSpecial       bool         `json:"is_special"`
 	Tags            []Tag        `json:"tags"`
 	Series          []Membership `json:"series"`
+	Issues          []BookIssue  `json:"issues,omitempty"`
+	PackWarnings    []string     `json:"pack_warnings,omitempty"`
 }
 
 type Tag struct {
@@ -131,5 +133,14 @@ func readDetail(db sqliteReader, gid string) (*Detail, error) {
 	if series.Err() != nil {
 		return nil, unreadable
 	}
+	d.Issues, err = bookIssues(db, gid)
+	if err != nil {
+		return nil, unreadable
+	}
+	d.PackWarnings, d.KeptOriginal, err = packWarnings(db, gid)
+	if err != nil {
+		return nil, unreadable
+	}
+	d.HasWarning = len(d.PackWarnings) > 0
 	return &d, nil
 }

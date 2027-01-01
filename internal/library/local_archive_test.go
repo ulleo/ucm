@@ -84,6 +84,8 @@ func TestDeepScanChecksLocalPagesAlongsideEhViewer(t *testing.T) {
 	}
 	checkArchiveStatus(t, s, gid, rel, "organized")
 	checkArchiveStatus(t, s, "ehv:42", ehv.Path, "packed")
+	checkScanIssue(t, s, gid, "archive", "CRC")
+	checkScanIssue(t, s, "ehv:42", "")
 }
 
 func TestDeepScanChecksLocalArchiveWithoutDownloadOrSource(t *testing.T) {
@@ -108,6 +110,7 @@ func TestDeepScanCannotRestoreLocalArchiveAfterReplacement(t *testing.T) {
 		t.Fatal(p, p.Result)
 	}
 	checkArchiveStatus(t, s, gid, rel, "organized")
+	checkScanIssue(t, s, gid, "")
 	if next, err := s.Pack(gid); err != nil || next.Path != rel {
 		t.Fatal("已确认换图应可正常重打", next, err)
 	}
@@ -123,12 +126,14 @@ func TestLocalQuickScanOnlyRestoresAfterReadingPages(t *testing.T) {
 	if p := previewTask(t, s, src); p.Result == nil || p.Result.StalePacked != 1 {
 		t.Fatal(p, p.Result)
 	}
+	checkScanIssue(t, s, gid, "archive", "CBZ 不存在")
 	if err := os.WriteFile(path, bytes.Replace(good, []byte("原版"), []byte("损坏"), 1), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if p := previewTask(t, s, src); p.Result == nil || p.Result.RestoredPacked != 0 || p.Result.Verified != 0 {
 		t.Fatal(p, p.Result)
 	}
+	checkScanIssue(t, s, gid, "archive", "CRC")
 	checkArchiveStatus(t, s, gid, rel, "organized")
 	if err := os.WriteFile(path, good, 0600); err != nil {
 		t.Fatal(err)
@@ -136,6 +141,7 @@ func TestLocalQuickScanOnlyRestoresAfterReadingPages(t *testing.T) {
 	if p := previewTask(t, s, src); p.Result == nil || p.Result.RestoredPacked != 1 || p.Result.Verified != 1 {
 		t.Fatal(p, p.Result)
 	}
+	checkScanIssue(t, s, gid, "")
 	checkArchiveStatus(t, s, gid, rel, "packed")
 }
 
@@ -204,11 +210,16 @@ func TestScanRollsBackIgnoredStatusUpdate(t *testing.T) {
 	if got := previewTask(t, s, src); got.Status != "failed" || got.Result != nil {
 		t.Fatal("快扫未成功回退，不能报告成功", got, got.Result)
 	}
+	checkScanIssue(t, s, gid, "archive", "未按预期更新")
 	checkArchiveStatus(t, s, gid, rel, "packed")
 	if err := os.WriteFile(path, good, 0600); err != nil {
 		t.Fatal(err)
 	}
 	editPack(t, s, "DROP TRIGGER ignore_change")
+	if got := previewTask(t, s, src); got.Status != "completed" || got.Result.Verified != 1 {
+		t.Fatal("重试时应完整核验失败的登记包", got, got.Result)
+	}
+	checkScanIssue(t, s, gid, "")
 	editPack(t, s, "UPDATE manga SET status='organized' WHERE gid=?", gid)
 	editPack(t, s, `CREATE TRIGGER ignore_restore BEFORE UPDATE OF status ON manga
 		WHEN NEW.status='packed' BEGIN SELECT RAISE(IGNORE); END`)

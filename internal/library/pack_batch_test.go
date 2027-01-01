@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/ulleo/ucm/internal/library"
+	"github.com/ulleo/ucm/internal/pagecodec"
 	"github.com/ulleo/ucm/internal/tasks"
 )
 
@@ -96,6 +97,193 @@ func TestPackAllRechecksStatusPathAndMetadata(t *testing.T) {
 	if r := run(); r.Skipped != 1 {
 		t.Fatal(r)
 	}
+}
+
+func TestBatchRepackOnlySelectedWithCurrentSettings(t *testing.T) {
+	s, p := packSetup(t)
+	for _, empty := range [][]string{nil, {}, {"", " "}} {
+		if id, err := s.StartBatchRepack(empty, false); err == nil || id != "" {
+			t.Fatal("未选择作品也启动了重打", id, err)
+		}
+	}
+	const gid = "ehv:42"
+	src := t.TempDir()
+	page := gray16Page(t)
+	if err := os.WriteFile(filepath.Join(src, "2.png"), []byte(page), 0600); err != nil {
+		t.Fatal(err)
+	}
+	editPack(t, s, "UPDATE manga SET source_path=?", src)
+	editPack(t, s, `INSERT INTO manga(gid,title,source_path,target_folder,status,created_at,updated_at)
+ SELECT 'ehv:43','Other',source_path,target_folder,status,created_at,updated_at FROM manga WHERE gid='ehv:42'`)
+	legacyPacking(t, s)
+	id, err := s.StartPackAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := awaitPack(t, s, id); got.Success != 2 {
+		t.Fatal(got)
+	}
+	path, outside := filepath.Join(p.Kavita, ordinary), filepath.Join(p.Kavita, "Artist/Other.cbz")
+	before := readBytes(t, outside)
+	checkLocalCBZ(t, path, gid, oldEntry{"2.png", page, 0})
+
+	// Enabling WebP alone must not cause ordinary batch packing to rewrite a valid CBZ.
+	if _, err := s.Configure(library.Setup{Mode: "save", Paths: p}); err != nil {
+		t.Fatal(err)
+	}
+	id, err = s.StartBatchPack([]string{gid})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := awaitPack(t, s, id); got.Skipped != 1 {
+		t.Fatal(got)
+	}
+	selected := []string{gid, "ehv:404", gid}
+	id, err = s.StartBatchRepack(selected, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected[0] = "ehv:43"
+	got := awaitPack(t, s, id)
+	if got.Total != 2 || got.Success != 1 || got.Skipped != 0 || got.Failed != 1 || len(got.Errors) != 1 || !strings.Contains(got.Errors[0], "ehv:404") {
+		t.Fatalf("重打范围错误：%+v", got)
+	}
+	// The new settings renumber images, but never force lossy color conversion.
+	checkLocalCBZ(t, path, gid, oldEntry{"0001.png", page, 0})
+	if d, err := s.Detail(gid); err != nil || !d.HasWarning || !d.KeptOriginal || len(d.PackWarnings) != 1 || !strings.Contains(d.PackWarnings[0], "第 1 页 2.png") {
+		t.Fatal("重打后缺少保留原图警告", d, err)
+	}
+	if !bytes.Equal(before, readBytes(t, outside)) {
+		t.Fatal("重打了未选择的作品")
+	}
+}
+
+func TestBatchRepackRejectsUnconfirmedLocalPagesAndRecovers(t *testing.T) {
+	s, src, gid, rel := packedLocalArchive(t)
+	path := filepath.Join(s.Settings().Kavita, rel)
+	before := readBytes(t, path)
+	moved := src
+	moved.Root = t.TempDir()
+	localPage(t, moved.Root, "四季", "未确认的新版")
+	repack := func() tasks.Result {
+		t.Helper()
+		id, err := s.StartBatchRepack([]string{gid}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return awaitPack(t, s, id)
+	}
+	if _, err := s.SaveLocalSource(moved); err != nil {
+		t.Fatal(err)
+	}
+	got := repack()
+	if got.Failed != 1 || len(got.Errors) != 1 || !bytes.Equal(before, readBytes(t, path)) {
+		t.Fatal("强制重打应保护旧件并拒绝未确认的新图", got)
+	}
+	checkArchiveStatus(t, s, gid, rel, "packed")
+	checkPackIssue(t, s, gid, strings.TrimPrefix(got.Errors[0], gid+"："))
+	if _, err := s.SaveLocalSource(src); err != nil {
+		t.Fatal(err)
+	}
+	if got := repack(); got.Success != 1 || got.Skipped != 0 {
+		t.Fatal(got)
+	}
+	checkPackIssue(t, s, gid, "")
+	checkRepackedCBZ(t, before, path)
+}
+
+func TestBatchRepackForceColorCountsOnlyPublishedPages(t *testing.T) {
+	s, src := newLocalSource(t)
+	deep, wide := gray16Page(t), coverPNG(t, 16384, 1)
+	writeLegacy(t, filepath.Join(src.Root, "高位深.zip"), oldEntry{"1.png", deep, zip.Deflate}, oldEntry{"2.png", deep, zip.Store})
+	local := groupedLocalBook(t, s, src, "高位深.zip")
+	mixed, single := t.TempDir(), t.TempDir()
+	localPage(t, mixed, ".", deep)
+	localPage(t, single, ".", deep)
+	if err := os.WriteFile(filepath.Join(mixed, "02.png"), []byte(wide), 0600); err != nil {
+		t.Fatal(err)
+	}
+	editPack(t, s, `INSERT INTO manga(gid,title,source_path,target_folder,status,created_at,updated_at) VALUES
+		('ehv:1','混合',?1,'精选','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+		('ehv:2','缺源',?2,'精选','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP),
+		('ehv:3','提交失败',?2,'精选','organized',CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)`, mixed, single)
+	id, err := s.StartPackAll()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first := awaitPack(t, s, id); first.Success != 4 || first.ForceColor || first.ForcedColorPages != 0 {
+		t.Fatal(first)
+	}
+	checkCounts := func(original, failed int) {
+		t.Helper()
+		page, err := s.Search(1, "", "original")
+		if err != nil || page.Total != original || page.OriginalCount != original || page.Stats.Error != failed {
+			t.Fatal(page, err)
+		}
+	}
+	checkCounts(4, 0)
+	repack := func(force bool, gids ...string) tasks.Result {
+		t.Helper()
+		id, err := s.StartBatchRepack(gids, force)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return awaitPack(t, s, id)
+	}
+	path := func(gid string) string {
+		t.Helper()
+		d, err := s.Detail(gid)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(s.Settings().Kavita, d.PackedPath)
+	}
+	missing, rejected := readBytes(t, path("ehv:2")), readBytes(t, path("ehv:3"))
+	editPack(t, s, `UPDATE manga SET source_path='' WHERE gid='ehv:2';
+		CREATE TRIGGER reject BEFORE UPDATE OF packed_path ON manga WHEN NEW.gid='ehv:3'
+		BEGIN SELECT RAISE(ABORT,'模拟提交失败'); END`)
+	r := repack(true, "ehv:2", local, "ehv:3", "ehv:1")
+	if !r.ForceColor || r.ForcedColorPages != 3 || r.Success != 2 || r.Failed != 2 || len(r.Errors) != 2 ||
+		!strings.Contains(r.Errors[0], "未找到原件图片") || !strings.Contains(r.Errors[1], "模拟提交失败") {
+		t.Fatal(r)
+	}
+	if !bytes.Equal(missing, readBytes(t, path("ehv:2"))) || !bytes.Equal(rejected, readBytes(t, path("ehv:3"))) {
+		t.Fatal("失败的作品丢失旧包")
+	}
+	forced, err := pagecodec.ConvertForceColor([]byte(deep))
+	if err != nil || !forced.ForcedColor {
+		t.Fatal(err, forced.Warning)
+	}
+	first := oldEntry{"0001.webp", string(forced.Data), 0}
+	checkLocalCBZ(t, path(local), local, first, oldEntry{"0002.webp", string(forced.Data), 0})
+	checkLocalCBZ(t, path("ehv:1"), "ehv:1", first, oldEntry{"0002.png", wide, 0})
+	checkCounts(3, 2)
+	if d, err := s.Detail("ehv:1"); err != nil || !d.KeptOriginal || len(d.PackWarnings) != 1 || !strings.Contains(d.PackWarnings[0], "第 2 页") {
+		t.Fatal("仍无法转换的超宽页应保留警告", d, err)
+	}
+	editPack(t, s, "DROP TRIGGER reject")
+	editPack(t, s, "UPDATE manga SET source_path=? WHERE gid='ehv:2'", single)
+	if retry := repack(true, "ehv:2", "ehv:3"); retry.Success != 2 || retry.ForcedColorPages != 2 {
+		t.Fatal(retry)
+	}
+	checkCounts(1, 0)
+	if next := repack(false, local); next.ForceColor || next.ForcedColorPages != 0 || next.Success != 1 {
+		t.Fatal("强制转换只对本次重打有效", next)
+	}
+	checkLocalCBZ(t, path(local), local, oldEntry{"0001.png", deep, 0}, oldEntry{"0002.png", deep, 0})
+	checkCounts(2, 0)
+}
+
+func TestBatchRepackForceColorRequiresWebP(t *testing.T) {
+	s, _, gid, rel := packedLocalArchive(t)
+	path := filepath.Join(s.Settings().Kavita, rel)
+	before := readBytes(t, path)
+	got := runScan(t, s, "packing", func() (string, error) { return s.StartBatchRepack([]string{gid}, true) })
+	if got.Status != "failed" || got.Result != nil || !strings.Contains(got.Message, "开启「转换图片为 WebP」") ||
+		!bytes.Equal(before, readBytes(t, path)) {
+		t.Fatal("关闭 WebP 时不得强制转换", got)
+	}
+	checkPackIssue(t, s, gid, "")
 }
 
 func TestBatchPackMixedDirectory(t *testing.T) {
@@ -236,7 +424,8 @@ func TestPackAllWarnsWhenOldCopyClaimedAtCommit(t *testing.T) {
 		t.Fatalf("清理失败应报告警告并计入成功 %+v", r)
 	}
 	d, err := s.Detail("ehv:42")
-	if err != nil || d.Status != "packed" || d.PackedPath != ordinary {
+	if err != nil || d.Status != "packed" || d.PackedPath != ordinary || !d.HasWarning || d.KeptOriginal ||
+		len(d.PackWarnings) != 1 || !strings.Contains(d.PackWarnings[0], "旧件清理失败：Old/Copy.cbz") {
 		t.Fatal(d, err)
 	}
 	if !bytes.Equal(readBytes(t, filepath.Join(p.Kavita, "Old/Copy.cbz")), old) {
@@ -259,7 +448,7 @@ func TestBatchPackReportsMultipleSeries(t *testing.T) {
 		t.Fatal(r)
 	}
 	d, err := s.Detail("ehv:42")
-	if err != nil || d.PackedPath != "Artist/B/1.cbz" {
+	if err != nil || d.PackedPath != "Artist/B/1.cbz" || !d.HasWarning || !strings.Contains(strings.Join(d.PackWarnings, " "), "属于 2 个系列") {
 		t.Fatal(d, err)
 	}
 }

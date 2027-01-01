@@ -184,6 +184,9 @@ func detachLocalBook(tx *sql.Tx, gid string, r local.Record) error {
 		return err
 	}
 	r.SourceID, r.Path = "", ""
+	if _, err := clearBookIssue(tx, gid, issueLocal, issueWebP); err != nil {
+		return err
+	}
 	return saveLocalRecord(tx, gid, r)
 }
 
@@ -206,5 +209,5 @@ func removeLocalBook(tx *sql.Tx, gid string) error {
 	if n, err := result.RowsAffected(); err != nil || n != 1 {
 		return errLocalExpired
 	}
-	return nil
+	return clearBookIssues(tx, gid)
 }

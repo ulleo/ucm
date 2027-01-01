@@ -29,6 +29,7 @@ type archiveReview struct {
 	images               string // local page order, before any WebP conversion
 	problem              error
 	missing, unverified  bool
+	needsRepack          bool // differs from the current edits or accepted source
 	verified             bool // every page passed CRC
 	stale, restored      bool
 	savedPayload         bool
@@ -121,6 +122,7 @@ func (r *archiveReview) inspect(lib *cbz.Library, book cbz.Book, registeredRoot 
 	}
 	if !book.MatchesPath(book.PackedPath) {
 		r.problem = errors.New("CBZ 路径与当前整理结果不一致")
+		r.needsRepack = true
 		return
 	}
 	r.destination = path.dest
@@ -133,6 +135,7 @@ func (r *archiveReview) inspect(lib *cbz.Library, book cbz.Book, registeredRoot 
 	defer f.Close()
 	isLocal := strings.HasPrefix(book.GID, "local:")
 	r.problem = book.CheckMetadata(z)
+	r.needsRepack = errors.Is(r.problem, cbz.ErrMetadataChanged)
 	if r.problem == nil && isLocal {
 		r.problem = local.CheckArchive(z)
 	}
@@ -188,6 +191,7 @@ func (r *archiveReview) apply(tx *sql.Tx, gid string) error {
 			}
 			if localImagesChanged(record, r.images) {
 				r.problem = errors.New("旧包与已确认的新版图片不同，等待重打")
+				r.needsRepack = true
 			} else if record.Hash == "" && previous == "" {
 				r.problem = errors.New("缺少本地原件和登记包的内容指纹，请先扫描目标书库")
 			}

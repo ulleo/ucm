@@ -16,6 +16,8 @@ import (
 
 type Page struct {
 	LibraryChanged bool `json:"library_changed,omitempty"`
+	WarningCount   int  `json:"warning_count"`
+	OriginalCount  int  `json:"original_count"`
 
 	Stats    Stats   `json:"stats"`
 	Writable bool    `json:"writable"`
@@ -27,17 +29,19 @@ type Page struct {
 }
 
 type Manga struct {
-	GID        string `json:"gid"`
-	SourceName string `json:"source_name,omitempty"`
-	SourceKind string `json:"source_kind,omitempty"`
-	HasToken   bool   `json:"has_token"`
-	Title      string `json:"title"`
-	FinalTitle string `json:"final_title"`
-	Category   string `json:"category"`
-	Language   string `json:"language"`
-	Status     string `json:"status"`
-	CreatedAt  string `json:"created_at,omitempty"`
-	UpdatedAt  string `json:"updated_at"`
+	GID          string `json:"gid"`
+	SourceName   string `json:"source_name,omitempty"`
+	SourceKind   string `json:"source_kind,omitempty"`
+	HasToken     bool   `json:"has_token"`
+	Title        string `json:"title"`
+	FinalTitle   string `json:"final_title"`
+	Category     string `json:"category"`
+	Language     string `json:"language"`
+	Status       string `json:"status"`
+	HasWarning   bool   `json:"has_warning,omitempty"`
+	KeptOriginal bool   `json:"kept_original,omitempty"`
+	CreatedAt    string `json:"created_at,omitempty"`
+	UpdatedAt    string `json:"updated_at"`
 }
 
 type Service struct {

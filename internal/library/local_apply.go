@@ -30,18 +30,22 @@ func (s *Service) ApplyLocal(id, token string, choices []LocalChoice) error {
 
 func (s *Service) applyLocal(db *sql.DB, p Paths, id, token string, choices []LocalChoice, saved *localPreviewTask, report tasks.Report) (tasks.Result, error) {
 	var result tasks.Result
+	var expired bool
 	err := inTransaction(db, func(tx *sql.Tx) error {
 		input, err := readLocalScanInput(tx, p.Database, id, report)
 		if err != nil {
 			return err
 		}
 		cache := saved.cacheFor(input, token, choices)
-		scan, err := scanLocal(input, "复核", report, cache.Recheck)
+		scan, err := input.scan(tx, "复核", report, cache.Recheck)
 		if err != nil {
 			return err
 		}
 		if scan.Token != token {
-			return errLocalExpired
+			// A newly unreadable original invalidates the whole selection.
+			// Commit only the scan findings, before applying any choices.
+			expired = true
+			return nil
 		}
 		result = tasks.Result{SourceID: id, SourceName: scan.Source.Name, Total: len(choices)}
 		writing := scan.Source.Name + " · 正在写入工作库"
@@ -131,6 +135,9 @@ func (s *Service) applyLocal(db *sql.DB, p Paths, id, token string, choices []Lo
 	if err != nil {
 		return tasks.Result{}, err
 	}
+	if expired {
+		return tasks.Result{}, errLocalExpired
+	}
 	s.preview.Store(nil)
 	result.Success = result.Total
 	return result, nil
@@ -166,6 +173,9 @@ func linkLocalBook(tx *sql.Tx, src local.Source, c LocalCandidate) error {
 		if err != nil {
 			return err
 		}
+	}
+	if err := setBookIssue(tx, c.GID, issueLocal, ""); err != nil {
+		return err
 	}
 	return saveLocalRecord(tx, c.GID, r)
 }

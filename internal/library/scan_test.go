@@ -320,7 +320,7 @@ func TestScanOnlyRemovesConfirmedMissingWorksAndRechecksOldArchives(t *testing.T
 	if got.Status != "completed" || got.Result.Removed != 1 || got.Result.StalePacked != 1 || got.Result.RestoredPacked != 1 {
 		t.Fatal(got, got.Result)
 	}
-	if page, err := s.List(1); err != nil || page.Total != 3 || page.Stats.Packed != 1 || page.Stats.Organized != 1 || page.Stats.Pending != 1 {
+	if page, err := s.List(1); err != nil || page.Total != 3 || page.Stats.Packed != 1 || page.Stats.Error != 1 || page.Stats.Organized != 0 || page.Stats.Pending != 1 {
 		t.Fatal(page, err)
 	}
 	if d, err := s.Detail("ehv:1"); err != nil || d.Status != "packed" || d.SourceExists || d.PackedPath != `作者\可恢复.cbz` {
@@ -329,6 +329,7 @@ func TestScanOnlyRemovesConfirmedMissingWorksAndRechecksOldArchives(t *testing.T
 	if d, err := s.Detail("ehv:2"); err != nil || d.Status != "organized" || !d.SourceExists || d.PackedPath != "作者/仍在.cbz" {
 		t.Fatal(d, err)
 	}
+	checkScanIssue(t, s, "ehv:2", "archive", "CBZ 不存在")
 	seedScanRows(t, s, `UPDATE manga SET notes='历史编辑' WHERE gid='ehv:1'`)
 	got = scan(t, s)
 	if got.Status != "completed" || got.Result.Removed != 0 || got.Result.StalePacked != 1 || !bytes.Equal(before, readBytes(t, archive)) {

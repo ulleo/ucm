@@ -149,7 +149,12 @@ func (c *targetCandidate) inspect(save targetDescriptionCache, before int64) ([]
 	if err != nil {
 		return nil, err
 	}
-	doc, _, err := readTargetDescription(z)
+	doc, raw, err := readTargetDescription(z)
+	if err != nil && raw != nil {
+		// Attribute the failure even after a move. The error still blocks
+		// verification, reuse and changes to the registered path.
+		c.gid = doc.IDs[0]
+	}
 	if err == nil && stable && version.Matches(f) {
 		save[c.dest] = cachedDescription{version, doc.IDs[0]}
 	}

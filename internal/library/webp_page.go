@@ -206,6 +206,7 @@ func (w *pageWriter) write(p *pendingPage, size uint64, src io.Reader, copyData 
 		w.job.result.ForcedColorPages++
 	}
 	if p.out.Warning != "" {
+		w.job.keptOriginal = true
 		r := &w.job.result
 		r.Skipped = append(r.Skipped, fmt.Sprintf("第 %d 页 %s 已保留原图：%s", p.number, p.name, p.out.Warning))
 	}

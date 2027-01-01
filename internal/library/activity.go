@@ -66,9 +66,9 @@ func (*Dialogs) AppVersion() string {
 // contents of WebView events to the file writer.
 var actions = strings.Fields(`
 	Open Search SearchByTag Detail VisitGallery Tree TagNamespaces SearchTags SetTagManual SaveManga BatchSetTags
-	SearchSource SearchSorted LocalSources SaveLocalSource PreviewLocal ApplyLocal PreviewLocalRemoval RemoveLocalSource
+	SearchSource SearchSorted RepackCandidates LocalSources SaveLocalSource PreviewLocal ApplyLocal PreviewLocalRemoval RemoveLocalSource
 	StartLocalPreview PendingLocalPreview LocalPreviewResult StartLocalApply
-	Pack PackForceColor Organize MoveToTag MoveManga StartOrganize StartFetchTags StartBatchPack
+	Pack PackForceColor Organize MoveToTag MoveManga StartOrganize StartFetchTags StartBatchPack StartBatchRepack
 	StartPackAll StartScan StartDeepScan StartDeepScanWithWebP StartTargetScan ConfirmSource TaskProgress TaskSeen CreateSeries ListSeries AddSeriesMembers
 	Series UpdateSeries RemoveSeriesMember DeleteSeries ReorderSeries DetectSeries
 	ApplyDetectedSeries Resume Settings SyncTags Configure.create Configure.import
