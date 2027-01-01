@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { Events } from '@wailsio/runtime'
 import App from './App.vue'
+import AboutDialog from './AboutDialog.vue'
 import { startupMode } from './desktopMode'
 import DesktopToolbar from './DesktopToolbar.vue'
 import { useShelfPreferences } from './shelf/preferences'
@@ -21,6 +22,7 @@ let awaitingLocal = false
 const hasWorkspace = ref(false)
 const host = shallowRef<Host>()
 const connect = ref(false)
+const about = shallowRef<HTMLButtonElement>()
 const busy = ref(false)
 const problem = ref('')
 const source = ref('')
@@ -156,15 +158,15 @@ function forgotten() {
 <template>
   <div v-if="organizerMounted" v-show="mode === 'organize'" class="desktop">
     <App @workspace="workspace" @restored="ready" @published="published">
-      <template #navigation><Navigation organizer @shelf="select(previous === 'remote')"/></template>
+      <template #navigation><Navigation organizer @shelf="select(previous === 'remote')" @about="about = $event"/></template>
     </App>
   </div>
-  <div class="desktop" :class="{ night: prefs.dark }">
+  <div class="desktop" :class="{ night: prefs.dark && mode !== 'organize' }">
     <div v-if="source" v-show="onShelf" class="shelf-container">
-      <ShelfView :key="source + revision" ref="shelf" :prefs="prefs" :source-key="source" :active="onShelf && !connect"
+      <ShelfView :key="source + revision" ref="shelf" :prefs="prefs" :source-key="source" :active="onShelf && !connect && !about"
                  @connect="connect = true" @organize="organize" @retry="select(remote, true)" @changed="revision++">
         <template #navigation>
-          <Navigation :host="host" :remote="remote" :busy="busy" @organize="organize" @source="select" @connect="connect = true"/>
+          <Navigation :host="host" :remote="remote" :busy="busy" @organize="organize" @source="select" @connect="connect = true" @about="about = $event"/>
         </template>
       </ShelfView>
       <div v-if="busy || problem" class="connection-notice" role="status">
@@ -177,7 +179,7 @@ function forgotten() {
     </div>
     <main v-else-if="mode !== 'organize'" class="start">
       <DesktopToolbar v-if="onShelf">
-        <Navigation :host="host" :remote="remote" :offline="true" :busy="busy" @organize="organize" @source="select" @connect="connect = true"/>
+        <Navigation :host="host" :remote="remote" :offline="true" :busy="busy" @organize="organize" @source="select" @connect="connect = true" @about="about = $event"/>
       </DesktopToolbar>
       <section v-if="problem" class="welcome" role="alert">
         <h1>{{ remote ? '无法连接远程书库' : '无法打开书库' }}</h1>
@@ -186,6 +188,7 @@ function forgotten() {
           <button v-if="remote || !started" class="primary" @click="started ? select(true, true) : start()">重试</button>
           <button class="secondary" @click="connect = true">{{ host?.id ? '管理远程连接' : '连接远程书库' }}</button>
           <button @click="organize">前往整理</button>
+          <button v-if="!onShelf" class="about" aria-haspopup="dialog" @click="about = $event.currentTarget as HTMLButtonElement">关于 UCM</button>
         </div>
       </section>
       <section v-else-if="started && !mode" class="welcome">
@@ -194,9 +197,11 @@ function forgotten() {
         <p>选择这台电脑的使用方式，稍后可以切换。</p>
         <button class="choice" @click="organize"><Icon name="folder" :size="24"/><span>管理本地漫画<small>整理、打包和阅读本机书库</small></span><Icon name="next"/></button>
         <button class="choice" @click="connect = true"><Icon name="monitor" :size="24"/><span>连接远程书库<small>浏览局域网内另一台 UCM 的书架</small></span><Icon name="next"/></button>
+        <button class="about mt-4" aria-haspopup="dialog" @click="about = $event.currentTarget as HTMLButtonElement">关于 UCM</button>
       </section>
       <p v-else class="m-auto text-sm" role="status">{{ remote ? '正在连接远程书库…' : '正在打开…' }}</p>
     </main>
+    <AboutDialog v-if="about" :opener="about" @close="about = undefined"/>
     <ConnectionDialog v-if="connect" :host="host" @close="connect = false" @connected="connected" @forgotten="forgotten"/>
   </div>
 </template>
@@ -250,5 +255,7 @@ function forgotten() {
 .choice :deep(svg:last-child) { margin-left:auto; }
 .choice small { display:block; font-size:13px; color:var(--muted); font-weight:400; margin-top:3px; }
 .choice:hover { background:var(--tint); border-color:var(--accent); }
+.about { color:var(--muted); font-size:13px; }
+.about:hover { color:var(--accent); background:var(--soft); }
 .connection-notice { position:fixed; z-index:80; top:calc(var(--toolbar-height) + 8px); left:50%; transform:translateX(-50%); padding:8px 16px; background:#fff6df; border:1px solid #eddaa8; color:#80500c; border-radius:10px; font-size:14px; }
 </style>

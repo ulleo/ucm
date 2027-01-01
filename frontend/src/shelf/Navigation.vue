@@ -4,7 +4,7 @@ import Icon from './ShelfIcon.vue'
 import type { Host } from './api'
 
 defineProps<{ organizer?: boolean; remote?: boolean; host?: Host; offline?: boolean; busy?: boolean }>()
-const emit = defineEmits<{ organize: []; shelf: []; source: [remote: boolean]; connect: [] }>()
+const emit = defineEmits<{ organize: []; shelf: []; source: [remote: boolean]; connect: []; about: [opener: HTMLButtonElement] }>()
 const open = ref(false)
 const chooser = ref<HTMLElement>()
 function dismiss(event: FocusEvent) {
@@ -38,7 +38,10 @@ function choose(remote: boolean) {
 
 <template>
   <nav class="ucm-navigation" aria-label="使用模式">
-    <div class="logo"><img src="/ucm.svg" alt=""><strong>ucm</strong></div>
+    <button type="button" class="logo" title="关于 UCM" aria-label="关于 UCM" aria-haspopup="dialog"
+            @click="emit('about', $event.currentTarget as HTMLButtonElement)">
+      <img src="/ucm.svg" alt=""><strong>ucm</strong>
+    </button>
     <button :disabled="busy" :aria-pressed="!!organizer" @click="!organizer && emit('organize')">整理</button>
     <button :disabled="busy" :aria-pressed="!organizer" @click="organizer && emit('shelf')">书架</button>
     <div v-if="!organizer" ref="chooser" class="chooser toolbar-context" @focusout="dismiss" @click.stop>
@@ -59,10 +62,10 @@ function choose(remote: boolean) {
 <style scoped>
 .ucm-navigation, .logo, .ucm-navigation button { display:flex; align-items:center; white-space:nowrap; }
 .ucm-navigation { height:100%; flex-shrink:0; gap:var(--toolbar-gap); }
-.logo { gap:6px; margin-right:6px; font-size:21px; line-height:28px; letter-spacing:-1px; }
+.ucm-navigation .logo { gap:6px; padding:0; margin-right:6px; font-size:21px; line-height:28px; letter-spacing:-1px; }
 .logo img { width:40px; height:40px; max-width:none; flex:none; margin-left:-4px; }
 .ucm-navigation button { gap:8px; padding:0 10px; border-radius:8px; font-size:14px; line-height:20px; font-weight:500; }
-.ucm-navigation > button { position:relative; width:50px; height:100%; padding:0; justify-content:center; font-size:15px; color:var(--muted); }
+.ucm-navigation > button[aria-pressed] { position:relative; width:50px; height:100%; padding:0; justify-content:center; font-size:15px; color:var(--muted); }
 .ucm-navigation > button:hover, .ucm-navigation > button[aria-pressed=true] { color:var(--accent); }
 .ucm-navigation > button[aria-pressed=true] { font-weight:650; }
 .ucm-navigation > button[aria-pressed=true]::after { content:''; position:absolute; inset:auto 6px 0; height:3px; border-radius:3px; background:currentColor; }

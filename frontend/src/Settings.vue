@@ -4,6 +4,7 @@ import { appVersion, configure, importTranslations, currentNetwork, currentPaths
 import UiIcon from './UiIcon.vue'
 import { saveStartupMode, startupMode } from './desktopMode'
 import BackupSettings from './BackupSettings.vue'
+import AboutDialog from './AboutDialog.vue'
 import RemoteSettings from './RemoteSettings.vue'
 import type { Page } from './library'
 
@@ -176,6 +177,7 @@ function cancel() {
 }
 
 const version = ref('…')
+const about = ref<HTMLButtonElement>()
 onBeforeUnmount(() => dialog.value?.close())
 onMounted(async () => {
   dialog.value?.showModal()
@@ -306,6 +308,10 @@ function submit() {
           <button type="button" class="gap-2! px-2! text-slate-600 hover:text-teal-700" :disabled="locked"
                   title="日志仅保存在本机，不记录搜索词、路径、标题或凭据。" @click="run(revealLogs)">
             <UiIcon name="folder" />打开日志目录
+          </button>
+          <button type="button" class="w-full justify-between! px-2! text-slate-600 hover:bg-slate-100 hover:text-teal-700"
+                  aria-haspopup="dialog" @click="about = $event.currentTarget as HTMLButtonElement">
+            关于 UCM <UiIcon name="next" class="size-4" />
           </button>
           <p class="mt-1 select-text px-2 text-xs text-slate-500 wrap-anywhere">版本 {{ version }}</p>
         </div>
@@ -492,6 +498,7 @@ function submit() {
         </footer>
       </section>
     </div>
+    <AboutDialog v-if="about" :opener="about" :version="version" @close="about = undefined"/>
   </dialog>
 </template>
 

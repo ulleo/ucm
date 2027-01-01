@@ -119,7 +119,9 @@ go test ./internal/library -run '^$' -bench '^BenchmarkBatchPackLargePages$' -be
 
 ### 应用版本
 
-[打包脚本](../package.mjs)通过[版本解析](../version.mjs)向 Go 程序写入完整版本。[`appBuild`](../internal/library/activity.go) 为「设置」底部和启动日志 `app_start.data.version` 提供同一版本。直接运行 Go 代码时从构建信息读取提交号和修改状态。npm 项目版本固定为 `0.0.0-dev`。
+[打包脚本](../package.mjs)通过[版本解析](../version.mjs)向 Go 程序写入完整版本。[`appBuild`](../internal/library/activity.go) 为「关于 UCM」、「设置」底部和启动日志 `app_start.data.version` 提供同一版本。直接运行 Go 代码时从构建信息读取提交号和修改状态。npm 项目版本固定为 `0.0.0-dev`。
+
+[关于 UCM](../frontend/src/AboutDialog.vue) 从欢迎页或左上角图标打开时直接读取本机 `Dialogs.AppVersion`，无需恢复工作库。从设置打开时复用已读取的版本。打开时聚焦标题，关闭时把焦点交还给触发按钮，避免鼠标点击未聚焦按钮时丢失返回位置。用[主窗口测试](../frontend/src/Desktop.test.ts)核对书架快捷键暂停、上下键选择、还焦和浏览器不可用时的提示，用[设置测试](../frontend/src/Settings.test.ts)核对关闭后保留草稿。
 
 | 来源 | 应用显示 | 系统版本与构建号 |
 | --- | --- | --- |
