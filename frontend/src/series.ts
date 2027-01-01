@@ -28,6 +28,7 @@ export function addMembers(id: number, gids: string[]): Promise<void> {
 
 interface SeriesMember {
   gid: string
+  target_folder?: string
   title: string
   chapter: string
   is_special: boolean
@@ -38,6 +39,7 @@ interface SeriesMember {
 
 export interface Series extends SeriesSummary {
   members: SeriesMember[]
+  packed_dirs?: { gid: string; path: string }[]
 }
 
 export function getSeries(id: number): Promise<Series> {

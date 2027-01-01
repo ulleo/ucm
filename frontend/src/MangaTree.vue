@@ -11,7 +11,8 @@ try {
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { batchSetTags, loadTree, moveToFolder, type BatchTagEdit, type Tag } from './library'
+import { batchSetTags, loadTree, moveToFolder, type BatchTagEdit, type RepackSelection, type Tag, type TreeNode } from './library'
+import { packFilters, states } from './status'
 import { directorySize, useTreeNavigation, type TreeFilters } from './tree'
 import { addMembers } from './series'
 import SeriesPanel from './SeriesPanel.vue'
@@ -22,11 +23,35 @@ import UiIcon from './UiIcon.vue'
 import { useLibraryViews } from './editor'
 
 const props = defineProps<{ focusGid?: string }>()
-const emit = defineEmits<{ searchTag: [tag: Tag] }>()
+const emit = defineEmits<{ searchTag: [tag: Tag]; repack: [] }>()
 const filters = defineModel<TreeFilters>('filters', { required: true })
 const { roots, selected, readerSeriesId, rows, select, locate, replace, folderOf } = useTreeNavigation(filters)
 const directoryCount = computed(() => rows.filtered ? roots.value?.filter(rows.visible).length : roots.value?.length)
 const tree = ref<HTMLElement>()
+const directory = ref<InstanceType<typeof DirectoryPanel>>()
+defineExpose({ repackSelection })
+
+function repackSelection(): RepackSelection {
+  if (!roots.value || unavailable.value) throw new Error(error.value || '请等待目录树加载完成。')
+  const checked = new Set(directory.value?.selected)
+  const { keyword, status } = filters.value
+  const state = status === 'warning' || status === 'original' ? packFilters[status] : status && states[status].label
+  const label = [checked.size ? '目录勾选 · ' + selected.value?.name : '目录树', state, keyword].filter(Boolean).join(' · ')
+  const items: RepackSelection['items'] = []
+  const seen = new Set<string>()
+  function visit(node: TreeNode) {
+    const { gid } = node
+    if (!gid) return node.children?.forEach(visit)
+    // Only matching leaves are eligible, even when a folder's select-all
+    // includes hidden books. A book in several series can match any leaf.
+    if (!node.status || !rows.visible(node) || seen.has(gid) || (checked.size && !checked.has(gid))) return
+    seen.add(gid)
+    items.push({ gid, title: node.name, folder: node.target_folder ?? '', status: node.status,
+      has_warning: node.has_warning, kept_original: node.kept_original })
+  }
+  roots.value.forEach(visit)
+  return { label, items, checked: checked.size }
+}
 const width = ref(lastWidth)
 
 function resize(event: PointerEvent) {
@@ -42,6 +67,8 @@ function rememberWidth(value: number) {
 }
 
 const error = ref('')
+const loading = ref(false)
+const unavailable = computed(() => loading.value || !!error.value)
 let revision = 0
 
 async function showManga(gid: string) {
@@ -52,6 +79,7 @@ async function showManga(gid: string) {
 
 async function load() {
   const current = ++revision
+  loading.value = true
   error.value = ''
   moveNotice.value = ''
   try {
@@ -62,6 +90,8 @@ async function load() {
     if (initial && props.focusGid) showManga(props.focusGid)
   } catch (cause) {
     if (current === revision) error.value = cause instanceof Error ? cause.message : '无法加载目录树。'
+  } finally {
+    if (current === revision) loading.value = false
   }
 }
 
@@ -178,8 +208,8 @@ onUnmounted(endDrag)
 
 <template>
   <nav ref="tree" id="library-tree" aria-label="漫画目录树" :style="{ width: width + '%' }"
-       class="min-w-0 shrink-0 overflow-auto scroll-pt-12 rounded-xl border border-slate-200 bg-white text-sm">
-    <div class="sticky top-0 z-10 border-b border-slate-200 bg-white px-4 py-2.5">
+       class="min-w-0 shrink-0 overflow-auto scroll-pt-12 bg-(--rail) text-sm">
+    <div class="sticky top-0 z-10 border-b border-slate-200 bg-(--rail) px-5 py-3">
       <div class="flex items-center justify-between gap-2">
         <h2 class="font-semibold">漫画目录</h2>
         <span v-if="roots && !error" class="text-xs tabular-nums text-slate-500">
@@ -193,7 +223,7 @@ onUnmounted(endDrag)
     <p v-if="error" role="alert" class="p-3 text-rose-800 wrap-anywhere">{{ error }} <button class="secondary" @click="load">重试</button></p>
     <p v-else-if="!roots" role="status" class="p-3 text-slate-600">正在读取目录…</p>
     <p v-if="roots && !error && rows.empty" role="status" class="p-3 text-center text-sm text-slate-600">没有匹配的目录或漫画</p>
-    <ul v-if="roots && !error" class="p-2" @dragstart="beginDrag" @dragend="endDrag"
+    <ul v-if="roots && !error" class="p-3" @dragstart="beginDrag" @dragend="endDrag"
         @dragover="dragOver" @dragleave="highlight()" @drop.prevent="drop">
       <TreeBranch v-for="node in roots" :key="node.name" :movable="movable" :node="node" :selected="selected"
                   :rows="rows" :reveal-folders="revealFolders"
@@ -202,22 +232,23 @@ onUnmounted(endDrag)
   </nav>
   <div role="separator" tabindex="0" aria-label="目录树宽度" aria-orientation="vertical" aria-controls="library-tree"
        :aria-valuenow="width" aria-valuemin="34" aria-valuemax="56" :aria-valuetext="width + '%'"
-       class="group grid w-4 shrink-0 cursor-col-resize touch-none place-items-center select-none focus-visible:outline-teal-600"
+       class="splitter group grid w-3 shrink-0 cursor-col-resize touch-none place-items-center select-none focus-visible:outline-none!"
        title="拖动调节目录树宽度，双击还原"
        @pointerdown="($event.currentTarget as HTMLElement).setPointerCapture($event.pointerId)"
        @pointermove="resize" @lostpointercapture="rememberWidth(width)" @dblclick="rememberWidth(defaultWidth)"
        @keydown.left.prevent="rememberWidth(width - 2)" @keydown.right.prevent="rememberWidth(width + 2)"
        @keydown.enter.prevent="rememberWidth(defaultWidth)">
-    <span class="h-10 w-1 rounded-full bg-slate-300 group-hover:bg-teal-600 group-focus:bg-teal-600"></span>
+    <span class="h-10 w-1 rounded-full bg-slate-300 group-hover:bg-teal-600 group-focus-visible:bg-[#5988bd] group-focus-visible:ring-2 group-focus-visible:ring-blue-100"></span>
   </div>
   <MangaDetail v-if="selected?.gid" :key="selected.gid" class="flex-1" :gid="selected.gid" :series-id="readerSeriesId" locate
                @locate="showManga(selected.gid)" @search-tag="emit('searchTag', $event)" @close="selected = undefined" />
   <SeriesPanel v-else-if="selected?.series_id" :key="selected.series_id" :node="selected" :id="selected.series_id"
-               :roots="roots ?? []" @select="showManga" />
+               :roots="roots ?? []" :tree-unavailable="unavailable" @select="showManga" />
   <section v-else :key="selected?.name"
-           class="@container flex min-w-0 flex-1 flex-col overflow-auto rounded-xl border border-slate-200 bg-white text-sm wrap-anywhere">
+           class="@container flex min-w-0 flex-1 flex-col overflow-auto bg-white text-sm wrap-anywhere">
     <p v-if="tagNotice" role="status" class="shrink-0 bg-teal-50 px-4 py-2 text-teal-900">{{ tagNotice }}</p>
-    <DirectoryPanel v-if="selected" :node="selected" :apply-tags="applyTags" @open-tags="tagNotice = ''" />
+    <DirectoryPanel v-if="selected" ref="directory" :node="selected" :filtered="rows.filtered" :apply-tags="applyTags"
+                    :tree-unavailable="unavailable" @open-tags="tagNotice = ''" @repack="emit('repack')" />
     <div v-else class="flex flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-slate-600">
       <UiIcon name="folder" class="mb-1 size-12 rounded-xl bg-teal-50 p-2.5 text-teal-700" />
       <h2 class="text-base font-semibold text-slate-800">从左侧选择目录、系列或漫画</h2>
@@ -225,3 +256,7 @@ onUnmounted(endDrag)
     </div>
   </section>
 </template>
+
+<style scoped>
+.splitter { background: linear-gradient(to right, var(--rail) calc(50% - 1px), var(--line) calc(50% - 1px) 50%, white 50%); }
+</style>

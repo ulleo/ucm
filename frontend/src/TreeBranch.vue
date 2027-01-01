@@ -23,7 +23,7 @@ const children = computed(() => props.rows.children(props.node, !!props.peek))
 
 <template>
   <li v-show="visible || (revealFolders && (folder || node.series_id))">
-    <button class="branch hover:bg-slate-50" :class="{ 'opacity-60': !visible }"
+    <button class="branch hover:bg-slate-100" :class="{ 'opacity-60': !visible }"
             :aria-current="selected === node" :aria-expanded="node.children?.length ? expanded : undefined"
             :draggable="movable && !!node.gid" :data-gid="node.gid"
             :data-folder="folder" :data-series="node.series_id"
@@ -33,11 +33,13 @@ const children = computed(() => props.rows.children(props.node, !!props.peek))
       <span v-if="node.series_id" class="shrink-0 text-xs font-medium text-teal-700">系列</span>
       <UiIcon v-else-if="!node.gid" name="folder" class="size-4"
               :class="expanded || selected === node ? 'text-teal-700' : 'text-slate-500'" />
-      <span class="min-w-0 truncate text-left" :class="node.gid ? 'grow basis-16' : 'font-semibold'">
+      <span class="min-w-0 truncate text-left" :class="node.gid ? 'grow basis-16 font-normal' : 'font-semibold'">
         {{ node.name === '_unknown' && !node.gid ? '未分组' : node.name }}
       </span>
       <span v-if="node.gid && rows.matchesGid(node)" class="max-w-full font-mono text-xs text-teal-700 wrap-anywhere">{{ node.gid }}</span>
       <span v-if="node.ambiguous" class="shrink-0 text-xs text-amber-800">多作者</span>
+      <UiIcon v-if="node.has_warning" :name="node.kept_original ? 'original' : 'warning'"
+              class="size-4 text-amber-700" :title="node.kept_original ? '保留原图' : '打包有警告'" />
       <span v-if="node.is_special" class="shrink-0 text-xs text-violet-800">特典</span>
       <span v-if="node.status" class="ml-auto shrink-0 rounded-md px-1.5 py-0.5 text-xs" :class="states[node.status]?.color">
         {{ states[node.status]?.label || node.status }}
@@ -57,17 +59,16 @@ button.branch {
   display: flex;
   justify-content: start;
   width: 100%;
-  min-height: 2.25rem;
-  padding: 0.375rem;
-  gap: 0.125rem 0.375rem;
+  min-height: 2.375rem;
+  padding: 0.375rem 0.5rem;
+  gap: 0.125rem 0.5rem;
 }
 button.branch[data-gid] {
   flex-wrap: wrap;
 }
 button.branch[aria-current="true"] {
-  background: var(--color-teal-50);
-  color: var(--color-teal-900);
-  box-shadow: inset 3px 0 var(--color-teal-700);
+  background: var(--tint);
+  color: var(--accent);
 }
 button.branch[data-drop-target] {
   opacity: 1;

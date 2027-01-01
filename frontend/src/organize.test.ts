@@ -279,12 +279,31 @@ test('目录按全部漫画排序，跳页保留勾选，全选按目录原序�
   expect(rows().map(row => row.text())).toEqual(['作品51'])
   expect(view.get<HTMLInputElement>('[aria-label="选择作品51"]').element.checked).toBe(true)
   expect(view.text()).toContain('已选 2 本')
+  expect(view.get('#directory-selection-scope').text()).toContain('全部 3 页')
   await click(view, '全选')
   expect(view.text()).toContain('已选 51 本')
   api.startOrganize.mockResolvedValue('整理')
   api.taskProgress.mockResolvedValue({ task_id: '整理', status: 'running' })
   await click(view, '整理所选')
   expect(api.startOrganize).toHaveBeenCalledWith(children.map(item => item.gid))
+  view.unmount()
+})
+
+test('没有整目录任务时仍在全选按钮旁说明筛选范围，清单保留被树筛选隐藏的作品', async () => {
+  const view = await open(() => book)
+  api.loadTree.mockResolvedValue([{ name: '待整理', children: [
+    { gid: 'local:1', name: '夏', status: 'pending' },
+    { gid: 'local:2', name: '冬', status: 'pending' },
+  ] }])
+  await click(view, '目录树')
+  await view.get('[aria-label="搜索目录树"]').setValue('夏')
+  await view.get('button[title="待整理"]').trigger('click')
+  expect(view.find('#directory-actions').exists()).toBe(false)
+  expect(view.get('button[aria-describedby="directory-selection-scope"]').text()).toBe('全选')
+  expect(view.get('#directory-selection-scope').text()).toContain('树中隐藏项')
+  await click(view, '全选')
+  expect(view.get<HTMLInputElement>('[aria-label="选择冬"]').element.checked).toBe(true)
+  expect(view.text()).toContain('已选 2 本')
   view.unmount()
 })
 

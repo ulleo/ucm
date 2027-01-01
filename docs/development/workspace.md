@@ -49,7 +49,7 @@
 
 **事务与进度**　[前台写入](../../internal/library/write.go)与[后台任务](../../internal/library/tasks.go)共用写锁。任务期间其他写入和切库请求会被拒绝，浏览通过 `readSnapshot` 读取已提交数据。扫描整批提交，批量整理、网络刷新和打包逐本提交。前端[接收任务事件](../../frontend/src/tasks.ts)，按任务编号和序号过滤过期消息，静默 5 秒后补查快照。正常退出等待写入完成，重开可恢复最近一次未读结果。
 
-**警告和错误**　[前端任务状态](../../frontend/src/tasks.ts)在内存中按后台任务类型或单本 GID 保留警告和错误。组内按类别和原文去重，后续成功不清除，切库或退出时清空。[会话问题列表](../../frontend/src/TaskIssues.vue)单独渲染，更新进度时无需遍历旧消息。保留这些消息不影响 `taskSeen` 和未读结果恢复。[任务栏](../../frontend/src/TaskBar.vue)的操作按钮只对应当前任务。「关闭提示」只收起当前结果，「清除警告和错误」清空所有后台任务的警告和错误。[单本打包](../../frontend/src/PackButton.vue)与[移除当前 CBZ](../../frontend/src/RemoveArchive.vue)共用详情提示区，点「清除此书的警告和错误」只清除当前 GID 的消息。见[任务结果测试](../../frontend/src/tasks.test.ts)和[单本操作测试](../../frontend/src/edit.test.ts)。
+**警告和错误**　[待处理的作品错误](library.md#状态和分组)保存在工作库，重试成功后逐项移除。[前端任务状态](../../frontend/src/tasks.ts)在内存中按后台任务类型或单本 GID 保留警告和错误。组内按类别和原文去重，后续成功不清除，切库或退出时清空。[会话问题列表](../../frontend/src/TaskIssues.vue)单独渲染，更新进度时无需遍历旧消息。保留这些消息不影响 `taskSeen` 和未读结果恢复。[任务栏](../../frontend/src/TaskBar.vue)的操作按钮只对应当前任务。「关闭提示」只收起当前结果，「清除警告和错误」清空所有后台任务的警告和错误。[单本打包](../../frontend/src/PackButton.vue)与[移除当前 CBZ](../../frontend/src/RemoveArchive.vue)共用详情提示区，点「清除此书的警告和错误」只清除当前 GID 的会话消息。单本打包的历史失败默认折叠。见[任务结果测试](../../frontend/src/tasks.test.ts)和[单本操作测试](../../frontend/src/edit.test.ts)。
 
 ## 扫描检查与进度估算
 

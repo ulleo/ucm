@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, shallowRef, watch } from 'vue'
-import { openLibrary, type Page } from './library'
+import { openLibrary, type Page, type RepackSelection } from './library'
+import BatchPackDialog from './BatchPackDialog.vue'
 import DesktopToolbar from './DesktopToolbar.vue'
 import LibraryBrowser from './LibraryBrowser.vue'
 import TaskBar from './TaskBar.vue'
@@ -8,7 +9,7 @@ import LibraryTools from './LibraryTools.vue'
 import { scanCleanup } from './status'
 import UiIcon from './UiIcon.vue'
 import { provideTasks } from './tasks'
-import { startDeepScan, startDeepScanWithWebP, startPackAll, startScan, startTargetScan } from './taskApi'
+import { startDeepScan, startDeepScanWithWebP, startScan, startTargetScan } from './taskApi'
 import Settings from './Settings.vue'
 import MangaSources from './MangaSources.vue'
 import LocalPreviewDialog from './LocalPreviewDialog.vue'
@@ -37,18 +38,14 @@ const workspaceName = computed(() => {
 const pathError = ref(false)
 const libraryChanged = ref(false)
 const checkSourceWebP = ref(true)
+const packMode = ref<'all' | 'selected'>()
+
+async function loadRepack(): Promise<RepackSelection> {
+  if (!browser.value) throw new Error('工作库暂不可用。')
+  return browser.value.loadRepack()
+}
+
 const confirmations = {
-  pack: {
-    title: '全库打包',
-    label: '开始打包',
-    get details() {
-      return [
-        ...(target.value ? ['目标目录 · ' + target.value] : []),
-        '按已保存的整理信息打包全部已分组漫画，不受当前筛选影响。包括已分组的待整理作品。已入库且路径和元数据核验通过的作品会自动跳过。',
-      ]
-    },
-    launch: () => start(startPackAll),
-  },
   verify: {
     title: '深度扫描',
     label: '开始扫描',
@@ -169,6 +166,7 @@ async function readPaths() {
 
 function opened(result: Page) {
   emit('workspace')
+  packMode.value = undefined
   generation.value++
   inventory.value = ''
   ready.value = undefined
@@ -216,7 +214,6 @@ function startConfirmedTask() {
   if (!confirmTask.value || busy.value || running.value) return
   const task = confirmTask.value
   taskDialog.value?.close()
-  if (task === confirmations.pack && !target.value) return
   task.launch()
 }
 
@@ -243,7 +240,7 @@ async function load(restore = false) {
 </script>
 
 <template>
-  <main class="flex h-screen flex-col" :aria-busy="busy">
+  <main class="organizer flex h-screen flex-col" :aria-busy="busy">
     <DesktopToolbar>
       <slot name="navigation">
         <img src="/ucm.svg" alt="" class="size-9 shrink-0 scale-[calc(1024/824)]">
@@ -253,24 +250,28 @@ async function load(restore = false) {
         <div class="flex items-center gap-1.5 whitespace-nowrap text-xs text-slate-600">
           <span class="truncate text-sm font-semibold text-slate-800" :title="workspaceName">{{ workspaceName }}</span>
           <span class="size-1.5 shrink-0 rounded-full" :class="!page.writable ? 'bg-slate-400' : running ? 'bg-amber-500' : 'bg-emerald-600'"></span>
-          <span class="shrink-0">{{ !page.writable ? '只读模式' : running ? '工作库 · 暂停写入' : '工作库 · 可写' }}</span>
+          <span class="shrink-0">{{ !page.writable ? '只读模式' : running ? '暂停写入' : '可写' }}</span>
         </div>
         <p v-if="target" :title="target" class="truncate text-xs text-slate-600">目标目录 · {{ target }}</p>
         <button v-else-if="pathError" class="block! max-w-full truncate p-0! text-xs! text-rose-800" title="无法读取路径，点击重试" @click="readPaths">无法读取路径，点击重试</button>
-        <p v-else-if="!target && paths" class="truncate text-xs text-amber-800" title="打包前请在「设置」中选择目标目录">打包前请在「设置」中选择目标目录</p>
+        <button v-else-if="paths && page.writable" class="choose-target" :disabled="busy || running" aria-haspopup="dialog"
+                title="打开工作库与打包设置，选择存放 CBZ 的目标目录" @click="settings = true">
+          选择目标目录<UiIcon name="next" class="size-3.5" />
+        </button>
       </div>
       <div class="organize-actions ml-auto flex shrink-0 items-center gap-2">
         <template v-if="page?.writable">
-          <button class="secondary" :disabled="busy || running || !paths" aria-haspopup="dialog"
+          <button class="primary" :disabled="busy || running || !paths" aria-haspopup="dialog"
                   title="添加和扫描本地目录或 EhViewer 下载目录" @click="sources = true">
             <UiIcon name="folder" />漫画来源
+          </button>
+          <button class="secondary" :disabled="busy || running || !target" aria-haspopup="dialog"
+                  :title="target ? '全库打包，或从筛选结果中勾选漫画重打' : '请先选择目标目录'" @click="packMode = 'all'">
+            <UiIcon name="box" />批量打包
           </button>
           <LibraryTools :no-target="!target" :no-download="!paths?.ehviewer_download" :disabled="busy || running"
                         @verify="askToStart(confirmations.verify)" @open="openReadOnly" @restore="scanTarget"
                         @webp="convertWebP" @restore-webp="restoreWebP" />
-          <button class="primary" :disabled="busy || running || !target" aria-haspopup="dialog" @click="askToStart(confirmations.pack)">
-            <UiIcon name="box" />全库打包
-          </button>
         </template>
         <button v-else-if="page" class="secondary" :disabled="busy || running" @click="load()"><UiIcon name="folder" />只读打开…</button>
         <span v-if="page" class="mx-1 h-5 border-l border-slate-200"></span>
@@ -298,7 +299,7 @@ async function load(restore = false) {
       <button class="secondary shrink-0" :disabled="running" @click="load(true)">重试打开</button>
     </div>
     <LibraryBrowser v-if="page" ref="browser" :key="generation" :initial="page" :no-target="!target"
-                    :disable-webp="paths?.disable_webp" :can-add-source="!!paths" @sources="sources = true" />
+                    :disable-webp="paths?.disable_webp" :can-add-source="!!paths" @sources="sources = true" @repack="packMode = 'selected'" />
 
     <p v-else-if="busy" role="status" class="m-auto text-sm text-slate-600">正在打开漫画…</p>
     <section v-else class="m-auto flex min-h-0 flex-col items-center overflow-auto px-6 py-6 text-center">
@@ -329,6 +330,8 @@ async function load(restore = false) {
       </div>
     </section>
   </main>
+  <BatchPackDialog v-if="packMode && target && page?.writable" :target="target" :disabled="busy || running" :webp-enabled="!paths?.disable_webp"
+                   :selected-only="packMode === 'selected'" :load="loadRepack" @close="packMode = undefined" />
   <MangaSources v-if="sources && paths" :paths="paths" :ready-source="ready?.source" @configured="paths = $event"
                 @changed="changeSources" @close="sources = false" @preview="preview" @review="openReview" @ready="ready = $event"
                 @scan="sources = false; start(startScan)" />
@@ -363,6 +366,19 @@ async function load(restore = false) {
 </template>
 
 <style scoped>
+.organizer { color: var(--ink); background: var(--surface); }
+.organizer :deep(:focus-visible) { outline-color: #5988bd; }
+.organizer :deep(input:focus-visible:not([type=checkbox], [type=radio])),
+.organizer :deep(textarea:focus-visible) { outline-width: 1px; }
+.toolbar-context { display: flex; flex-direction: column; justify-content: center; }
+button.choose-target {
+  align-self: start;
+  padding: 0;
+  gap: 2px;
+  font-size: 12px;
+  color: var(--color-amber-800);
+}
+.choose-target:enabled:hover { text-decoration: underline; }
 .organize-actions > button,
 .organize-actions :deep([aria-controls="library-tools"]) { height: 34px; white-space: nowrap; }
 @media (max-width: 960px) {

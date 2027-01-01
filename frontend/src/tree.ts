@@ -1,5 +1,6 @@
 import { computed, shallowReactive, shallowRef, watch, type Ref } from 'vue'
 import type { TreeNode } from './library'
+import type { packFilters } from './status'
 
 // A work can be listed under several series. Count each GID once in tree order.
 export function directorySize(root: TreeNode, visit?: (gid: string, book: TreeNode, parent: TreeNode) => void) {
@@ -19,7 +20,13 @@ export function directorySize(root: TreeNode, visit?: (gid: string, book: TreeNo
 
 export interface TreeFilters {
   keyword: string
-  status: TreeNode['status']
+  status: TreeNode['status'] | keyof typeof packFilters
+}
+
+function matchesStatus(node: TreeNode, status: TreeFilters['status']) {
+  if (status === 'warning') return !!node.has_warning
+  if (status === 'original') return !!node.kept_original
+  return !status || node.status === status
 }
 
 // Normalize once per book across all its series. Keep tag boundaries intact.
@@ -48,7 +55,7 @@ function filterTree(roots: TreeNode[], { keyword, status }: TreeFilters, tags?: 
       || (statusMatch && !!node.gid && (node.gid === gid || !!tags?.get(node.gid)?.includes(query)))
   }
   function visit(node: TreeNode) {
-    let statusMatch = !status || node.status === status
+    let statusMatch = matchesStatus(node, status)
     if (node.gid === gid && statusMatch) gidPath.add(node)
     let keywordMatch = matchesKeyword(node, statusMatch)
     // Retain the legacy title and directory behavior. GID and tags match individual books.
@@ -163,7 +170,7 @@ export function useTreeNavigation(filters: Ref<TreeFilters>) {
     if (!path || !book) return false
     const { keyword, status } = filters.value
     const keepKeyword = !matches.value || matches.value.matchesKeyword(book)
-    const keepStatus = !status || book.status === status
+    const keepStatus = matchesStatus(book, status)
     if (!keepKeyword || !keepStatus) {
       filters.value = { keyword: keepKeyword ? keyword : '', status: keepStatus ? status : '' }
     }

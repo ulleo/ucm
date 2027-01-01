@@ -572,10 +572,17 @@ it('重用资料规则时可修正识别出的原始卷章，只有勾选才提�
   ])
 })
 
+it('未配置目标目录时可从工具栏进入工作库设置，不会直接发起打包', async () => {
+  await open({ Settings: { database: '/work.db', kavita_library: '' } })
+  await click('选择目标目录')
+  expect(app.get('#tab-library').attributes('aria-selected')).toBe('true')
+  expect(invoke).not.toHaveBeenCalledWith(service + '.StartPackAll')
+})
+
 it('空库入口直接给出两种原件类型，只有打包和从 CBZ 恢复依赖目标目录', async () => {
   await open({ LocalSources: [], Settings: { database: '/work.db', kavita_library: '' } })
   expect(app.get('header').text()).toContain('选择目标目录')
-  expect(button('全库打包').attributes('disabled')).toBeDefined()
+  expect(button('批量打包').attributes('disabled')).toBeDefined()
   await click('更多工具')
   expect(app.get('#library-tools button').text()).toContain('请先在设置中选择目标目录')
   expect(app.get('#library-tools button').attributes('disabled')).toBeDefined()
@@ -683,6 +690,24 @@ it('无目标目录可继续整理和扫描本地漫画，禁用单本和目录�
   expect(button('快速扫描并预览').element.matches(':disabled')).toBe(false)
 })
 
+it('左侧来源与窄窗口下拉框共用筛选条件，切换失败保留先前选择', async () => {
+  await open({ Resume: result, SearchSource: result })
+  const filter = app.get<HTMLSelectElement>('select[aria-label="漫画来源"]')
+  const active = () => app.get('[aria-label="按来源筛选"] button[aria-pressed="true"]').text()
+  await filter.setValue('ehv')
+  await flushPromises()
+  expect(active()).toBe('EhViewer')
+  await click('本地 · ' + source.name)
+  expect(filter.element.value).toBe('disk')
+  expect(invoke).toHaveBeenCalledWith(service + '.SearchSource', 1, '', '', 'disk', null)
+  invoke.mockRejectedValueOnce(new Error('暂时无法读取'))
+  await click('全部本地')
+  expect(active()).toBe('本地 · ' + source.name)
+  expect(filter.element.value).toBe('disk')
+  await click('清除筛选')
+  expect(active()).toBe('全部来源')
+})
+
 it('本地目录名和内置筛选同名时仍能分清两种来源', async () => {
   const names = ['全部来源', 'EhViewer', '全部本地']
   const local = names.map((name, i) => ({ ...source, name, id: 'disk' + i, root: '/' + name }))
@@ -757,6 +782,20 @@ it('本地重新快速扫描可直接恢复入库状态，提示区分 CBZ 核�
   expect(invoke).toHaveBeenCalledWith(service + '.StartLocalPreview', source.id)
   expect(invoke).toHaveBeenCalledWith(service + '.Search', 1, '', '')
   expect(invoke.mock.calls.some(([name]) => name.endsWith('.StartLocalApply'))).toBe(false)
+})
+
+it('本地复扫只更新作品的错误记录时也刷新当前筛选', async () => {
+  await open()
+  await app.findAll('[aria-label="仪表盘"] button').find(b => b.text().includes('有错误'))!.trigger('click')
+  await flushPromises()
+  await click('漫画来源')
+  invoke.mockClear()
+  invoke.mockResolvedValueOnce('scan').mockResolvedValueOnce({
+    task_id: 'scan', phase: 'local_preview', status: 'completed',
+    result: { source_id: source.id, source_name: source.name, total: 1, library_changed: true },
+  })
+  await click('快速扫描并预览')
+  expect(invoke).toHaveBeenCalledWith(service + '.Search', 1, '', 'error')
 })
 
 it('本地复扫仅有未核验的登记包时显示数量，不刷新列表', async () => {

@@ -4,6 +4,7 @@ import App from './App.vue'
 import './test/dialog'
 
 const api = vi.hoisted(() => ({
+  repackCandidates: vi.fn(), startBatchRepack: vi.fn(), revealPacked: vi.fn(),
   resume: vi.fn(), currentPaths: vi.fn(), configure: vi.fn(), getDetail: vi.fn(), getCover: vi.fn(async () => ''), searchManga: vi.fn(),
   openLibrary: vi.fn(), loadTree: vi.fn(), startBatchPack: vi.fn(), startPackAll: vi.fn(), startFetchTags: vi.fn(),
   startScan: vi.fn(), startDeepScan: vi.fn(), startDeepScanWithWebP: vi.fn(), taskProgress: vi.fn(), taskSeen: vi.fn(),
@@ -263,7 +264,7 @@ it('扫描中可筛选、搜索并打开详情，禁止写入和切库，完成�
   expect(api.searchManga).toHaveBeenLastCalledWith(1, '建档', 'pending')
   await click(app, manga.title)
   expect(button(app, '设置').element.matches(':disabled')).toBe(false)
-  for (const label of ['漫画来源', '更多工具', '从 CBZ 恢复', '深度扫描', '补全标签', '全库打包', '只读打开', '自动整理', '打包入库', '刷新标签', '保存修改', '手动', '更新章节', '退出系列']) {
+  for (const label of ['漫画来源', '更多工具', '从 CBZ 恢复', '深度扫描', '补全标签', '批量打包', '只读打开', '自动整理', '打包入库', '刷新标签', '保存修改', '手动', '更新章节', '退出系列']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
   await app.get('[aria-label="四季章节"]').trigger('keydown', { key: 'Enter' })
@@ -584,7 +585,7 @@ it.each([true, false])('单本打包中搜索并查看另一本，保持禁写�
   await click(app, second.title)
   expect(app.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('第二本草稿')
   expect(button(app, '设置').element.matches(':disabled')).toBe(false)
-  for (const label of ['打包入库', '保存修改', '漫画来源', '更多工具', '深度扫描', '全库打包', '只读打开']) {
+  for (const label of ['打包入库', '保存修改', '漫画来源', '更多工具', '深度扫描', '批量打包', '只读打开']) {
     expect(button(app, label).element.matches(':disabled'), label).toBe(true)
   }
   await click(app, '打包入库')
@@ -598,7 +599,7 @@ it.each([true, false])('单本打包中搜索并查看另一本，保持禁写�
   expect(app.get('aside h2').text()).toBe('第二本刷新后')
   expect(app.get<HTMLTextAreaElement>('[aria-label="备注"]').element.value).toBe('第二本草稿')
   expect(button(app, '保存修改').element.matches(':disabled')).toBe(false)
-  expect(button(app, '全库打包').element.matches(':disabled')).toBe(false)
+  expect(button(app, '批量打包').element.matches(':disabled')).toBe(false)
   const feedback = success ? '旧件清理失败' : '入库路径冲突'
   expect(app.get('aside').text()).not.toContain(feedback)
   await click(app, '清除筛选')
@@ -609,13 +610,104 @@ it.each([true, false])('单本打包中搜索并查看另一本，保持禁写�
   app.unmount()
 })
 
+async function viewSeries(packedDirs: { gid: string; path: string }[]) {
+  api.resume.mockResolvedValue(page)
+  api.taskProgress.mockResolvedValue({ task_id: '' })
+  api.loadTree.mockResolvedValue([{ name: '作者', children: [
+    { name: '四季', series_id: 1, children: [{ gid: manga.gid, name: '春' }] },
+  ] }])
+  api.getSeries.mockResolvedValue({
+    id: 1, name: '四季', cross_folder: true, packed_dirs: packedDirs,
+    members: [
+      { ...manga, target_folder: '作者' }, { ...manga, gid: 'ehv:2', target_folder: '其他' },
+      { ...manga, gid: 'ehv:3', target_folder: '_unknown' }, { ...manga, gid: 'ehv:4', target_folder: '' },
+    ],
+  })
+  const app = mount(App)
+  await flushPromises()
+  await click(app, '目录树')
+  await click(app, '作者')
+  await click(app, '四季')
+  return app
+}
+
+it.each([false, true])('从系列详情打包跨目录的已分组成员，强制转换为 %s', async force => {
+  api.startBatchPack.mockResolvedValue('pack')
+  api.startBatchRepack.mockResolvedValue('pack')
+  const app = await viewSeries([])
+  const panel = app.get('[aria-label="系列详情"]')
+  expect(panel.get('[aria-label="打开目标目录"]').attributes('disabled')).toBeDefined()
+  expect(panel.text()).toContain('2 本未分组')
+  if (force) {
+    await panel.get('[aria-label="更多打包选项"]').trigger('click')
+    expect(panel.get('[aria-label="强制转换打包"]').text()).toContain('替换原包')
+    await click(panel, '强制转换打包')
+    expect(api.startBatchRepack).toHaveBeenCalledWith(['ehv:1', 'ehv:2'], true)
+    expect(api.startBatchPack).not.toHaveBeenCalled()
+  } else {
+    await click(panel, '打包系列')
+    expect(api.startBatchPack).toHaveBeenCalledWith(['ehv:1', 'ehv:2'])
+    expect(api.startBatchRepack).not.toHaveBeenCalled()
+  }
+  expect(api.startPackAll).not.toHaveBeenCalled()
+  app.unmount()
+})
+
+it('系列打包结束后，目录树未刷新完成时不能沿用旧筛选和旧目录', async () => {
+  const app = await viewSeries([{ gid: 'ehv:1', path: '/A/四季' }])
+  const panel = app.get('[aria-label="系列详情"]')
+  const open = panel.get('[aria-label="打开目标目录"]')
+  expect(open.attributes('disabled')).toBeUndefined()
+  let rejectTree!: (reason: Error) => void
+  api.loadTree.mockReturnValueOnce(new Promise((_, reject) => { rejectTree = reject }))
+  api.searchManga.mockResolvedValue(page)
+  api.startBatchPack.mockResolvedValue('pack')
+  api.taskProgress.mockResolvedValue({ task_id: 'pack', phase: 'packing', status: 'completed' })
+  api.taskSeen.mockResolvedValue(true)
+  await click(panel, '打包系列')
+  expect(open.attributes('disabled')).toBeDefined()
+  await click(app, '批量打包')
+  await click(app, '指定漫画重打')
+  expect(app.get('dialog[open]').text()).toContain('请等待目录树加载完成')
+  await click(app, '取消')
+  rejectTree(new Error('刷新中断'))
+  await flushPromises()
+  expect(button(panel, '打包系列').attributes('disabled')).toBeDefined()
+  expect(open.attributes('disabled')).toBeDefined()
+  await click(app, '重试')
+  expect(open.attributes('disabled')).toBeUndefined()
+  app.unmount()
+})
+
+it.each([1, 2])('系列有 %i 个已登记目录，按成员打开并显示离线错误', async count => {
+  const folders = [{ gid: 'ehv:1', path: '/A/四季' }, { gid: 'ehv:2', path: '/B/四季' }].slice(0, count)
+  const app = await viewSeries(folders)
+  const panel = app.get('[aria-label="系列详情"]')
+  api.revealPacked.mockRejectedValueOnce(new Error('目录离线'))
+  const open = panel.get('[aria-label="打开目标目录"]')
+  await open.trigger('click')
+  if (count === 2) {
+    expect(api.revealPacked).not.toHaveBeenCalled()
+    await click(panel.get('dialog[open]'), '/B/四季')
+  }
+  await flushPromises()
+  expect(api.revealPacked).toHaveBeenCalledWith(folders[count - 1].gid)
+  expect(panel.get('[role="alert"]').text()).toContain('目录离线')
+  if (count === 2) await click(panel.get('dialog[open]'), '/A/四季')
+  else await open.trigger('click')
+  await flushPromises()
+  expect(api.revealPacked).toHaveBeenLastCalledWith('ehv:1')
+  expect(panel.find('dialog[open], [role="alert"]').exists()).toBe(false)
+  app.unmount()
+})
+
 it('打包期间可浏览筛选目录、系列和成员，禁止新增系列、修改成员和拖放', async () => {
   const series = { name: '四季', series_id: 1, children: [{ gid: manga.gid, name: '春' }] }
   api.resume.mockResolvedValue(page)
   api.getDetail.mockResolvedValue(manga)
   api.searchManga.mockResolvedValue(page)
   api.loadTree.mockResolvedValue([{ name: '作者', children: [series] }])
-  api.getSeries.mockResolvedValue({ ...series, members: [manga] })
+  api.getSeries.mockResolvedValue({ ...series, members: [{ ...manga, target_folder: '作者' }], packed_dirs: [{ gid: manga.gid, path: '/A/四季' }] })
   api.taskProgress.mockResolvedValueOnce({ task_id: 'P', phase: 'packing', status: 'running' })
   api.taskSeen.mockResolvedValue(false)
   const app = mount(App)
@@ -630,6 +722,8 @@ it('打包期间可浏览筛选目录、系列和成员，禁止新增系列、�
   await click(app, '四季')
   expect(api.getSeries).toHaveBeenCalledWith(1)
   expect(button(app, '管理系列').element.matches(':disabled')).toBe(true)
+  expect(button(app, '打包系列').element.matches(':disabled')).toBe(true)
+  expect(app.get('[aria-label="系列详情"] [aria-label="打开目标目录"]').attributes('disabled')).toBeDefined()
   expect(app.get('[aria-label="系列详情"]').text()).not.toMatch(/改名|删除系列|移出/)
   expect(app.get('[data-gid]').attributes('draggable')).toBe('false')
   await app.get('button[aria-label="查看 ' + manga.title + '"]').trigger('click')
@@ -880,7 +974,7 @@ it('全库打包从点击开始到结束都不能进入编辑，其他作品仍�
   const options = app.get<HTMLButtonElement>('button[aria-label="更多打包选项"]')
   await options.trigger('click')
   expect(options.attributes('aria-expanded')).toBe('true')
-  await click(app, '全库打包')
+  await click(app, '批量打包')
   expect(app.find('dialog[open] input[type=checkbox]').exists()).toBe(false)
   await click(app, '开始打包')
   expect(api.startPackAll.mock.calls).toEqual([[]])
@@ -923,11 +1017,11 @@ it('全库打包先确认，完成后分开报告失败和警告，保留未保�
   await click(app, '按目录建档')
   await click(app, '编辑')
   await app.get('textarea[aria-label="备注"]').setValue('未提交')
-  await click(app, '全库打包')
+  await click(app, '批量打包')
   expect(app.get('dialog[open]').text()).toContain('全部已分组漫画，不受当前筛选影响')
   await click(app, '取消')
   expect(app.find('[aria-label="后台任务"]').exists()).toBe(false)
-  await click(app, '全库打包')
+  await click(app, '批量打包')
   await click(app, '开始打包')
   const bar = app.get('[aria-label="后台任务"]')
   expect(bar.text()).toContain('打包 4 本 · 成功 2 · 未变化跳过 1 · 失败 1')
@@ -942,6 +1036,118 @@ it('全库打包先确认，完成后分开报告失败和警告，保留未保�
   expect(app.get('[aria-label="漫画详情"] h2').text()).toBe('打包失败的书')
   await click(warnings, 'ehv:1')
   expect(app.get<HTMLTextAreaElement>('textarea[aria-label="备注"]').element.value).toBe('未提交')
+  app.unmount()
+})
+
+it.each([false, true])('按保留原图及关键词跨页重打只提交勾选的已分组漫画，强制转换为 %s', async force => {
+  const first = { ...manga, status: 'packed', has_warning: true, kept_original: true }
+  const filtered = { ...page, items: [first], warning_count: 30, original_count: 27 }
+  api.resume.mockResolvedValue(filtered)
+  api.searchManga.mockResolvedValue(filtered)
+  api.getDetail.mockResolvedValue({ ...first, pack_warnings: ['第 2 页已保留原图：色彩不支持'] })
+  api.taskSeen.mockResolvedValue(true)
+  api.taskProgress.mockResolvedValueOnce({ task_id: '' }).mockResolvedValue({
+    task_id: 'repack', phase: 'packing', status: 'completed',
+    result: { total: 2, success: 2, failed: 0, skipped: 0, force_color: force, forced_color_pages: 3 },
+  })
+  const items = Array.from({ length: 27 }, (_, i) => ({
+    ...first, gid: 'ehv:' + (i + 1), title: '山海' + (i + 1), folder: i === 1 ? '_unknown' : i === 2 ? '' : '作品',
+  }))
+  api.repackCandidates.mockResolvedValue(items)
+  api.startBatchRepack.mockResolvedValue('repack')
+  const app = mount(App)
+  await flushPromises()
+  await app.get('input[type="search"]').setValue('山海')
+  await click(app, '打包有警告')
+  expect(api.searchManga).toHaveBeenCalledWith(1, '山海', 'warning')
+  await click(app, '保留原图')
+  expect(api.searchManga).toHaveBeenCalledWith(1, '山海', 'original')
+  await click(app, manga.title)
+  expect(app.get('aside details').text()).toContain('第 2 页已保留原图：色彩不支持')
+  await click(app, '批量打包')
+  expect(api.repackCandidates).not.toHaveBeenCalled()
+  await click(app, '指定漫画重打')
+  expect(api.repackCandidates).toHaveBeenCalledWith('山海', 'original', '', undefined, { key: '', descending: false })
+  const dialog = app.get('dialog[open]')
+  expect(button(dialog, '重打 0 本').attributes('disabled')).toBeDefined()
+  expect(dialog.findAll('input[type=checkbox]:disabled')).toHaveLength(2)
+  await dialog.get('input[type=checkbox]').setValue(true)
+  expect(dialog.text()).toContain('重打 25 本')
+  await dialog.get('input[type=checkbox]').setValue(false)
+  await dialog.get('input[value="ehv:1"]').setValue(true)
+  await click(dialog, '下一页')
+  await dialog.get('input[value="ehv:26"]').setValue(true)
+  const trigger = dialog.get('[aria-label="更多打包选项"]')
+  await trigger.trigger('keydown', { key: 'ArrowDown' })
+  const forceAction = dialog.get('[aria-label="强制转换打包"]')
+  expect(forceAction.text()).toMatch(/2 本.*偏色/)
+  await forceAction.trigger('keydown', { key: 'Escape' })
+  expect(app.find('dialog[open]').exists()).toBe(true)
+  expect(trigger.attributes('aria-expanded')).toBe('false')
+  if (force) {
+    await trigger.trigger('click')
+    await click(dialog, '强制转换打包')
+  } else await click(dialog, '重打 2 本')
+  expect(api.startBatchRepack).toHaveBeenCalledWith(['ehv:1', 'ehv:26'], force)
+  expect(app.get('[aria-label="后台任务"]').text().includes('强制转换 3 页')).toBe(force)
+  expect(api.startPackAll).not.toHaveBeenCalled()
+  expect(api.startBatchPack).not.toHaveBeenCalled()
+  app.unmount()
+})
+
+it('未提交的搜索词或候选查询失败不能误重打整个库', async () => {
+  api.resume.mockResolvedValue(page)
+  api.searchManga.mockResolvedValue(page)
+  api.taskProgress.mockResolvedValue({ task_id: '' })
+  api.repackCandidates.mockRejectedValue(new Error('查询中断'))
+  const app = mount(App)
+  await flushPromises()
+  await app.get('input[type="search"]').setValue('待查')
+  for (const text of ['请先完成搜索', '查询中断']) {
+    await click(app, '批量打包')
+    await click(app, '指定漫画重打')
+    const dialog = app.get('dialog[open]')
+    expect(dialog.text()).toContain(text)
+    expect(button(dialog, '重打 0 本').attributes('disabled')).toBeDefined()
+    await click(dialog, '取消')
+    await app.get('form[role="search"]').trigger('submit')
+    await flushPromises()
+  }
+  expect(api.repackCandidates).toHaveBeenCalledTimes(1)
+  expect(api.startBatchRepack).not.toHaveBeenCalled()
+  expect(api.startPackAll).not.toHaveBeenCalled()
+  app.unmount()
+})
+
+it('重打所选取目录勾选与树筛选的交集，跨系列去重并排除隐藏作品', async () => {
+  api.currentPaths.mockResolvedValue({ kavita_library: '/books', disable_webp: true })
+  const first = { gid: 'ehv:1', name: '第一册', target_folder: '目录甲', status: 'packed', has_warning: true, kept_original: true }
+  api.loadTree.mockResolvedValue([{ name: '目录甲', children: [
+    { ...first, gid: 'ehv:2', name: '第二册', kept_original: false },
+    { series_id: 1, name: '系列甲', children: [first] },
+    { series_id: 2, name: '系列乙', children: [first] },
+  ] }])
+  api.resume.mockResolvedValue(page)
+  api.taskProgress.mockResolvedValue({ task_id: '' })
+  api.startBatchRepack.mockResolvedValue('repack')
+  const app = mount(App)
+  await flushPromises()
+  await click(app, '目录树')
+  await app.get('select[aria-label="目录树状态"]').setValue('original')
+  await click(app, '目录甲')
+  await click(app, '全选')
+  await click(app, '重打所选')
+  const dialog = app.get('dialog[open]')
+  expect(dialog.text()).toContain('1 本不符合筛选')
+  expect(dialog.text()).not.toContain('第二册')
+  expect(dialog.text()).not.toContain('全库打包')
+  await dialog.get('[aria-label="更多打包选项"]').trigger('click')
+  const forceAction = dialog.get('[aria-label="强制转换打包"]')
+  expect(forceAction.attributes('disabled')).toBeDefined()
+  expect(forceAction.text()).toContain('请先在设置中开启')
+  await click(dialog, '重打 1 本')
+  expect(api.startBatchRepack).toHaveBeenCalledWith(['ehv:1'], false)
+  expect(api.repackCandidates).not.toHaveBeenCalled()
   app.unmount()
 })
 
@@ -970,7 +1176,7 @@ it('目录打包覆盖全部作品，重复系列成员只计一次，重开窗�
   await app.get('input[aria-label="选择第一册"]').setValue(true)
   await click(app, '打包整个目录')
   expect(app.text()).toContain('正在打包 · ehv:1')
-  for (const label of ['打包整个目录', '全库打包']) {
+  for (const label of ['打包整个目录', '批量打包']) {
     expect(app.findAll('button').find(b => b.text() === label)?.attributes('disabled')).toBeDefined()
   }
   app.unmount()

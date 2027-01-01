@@ -25,10 +25,10 @@ export const taskLabels: Record<string, string> = {
 
 // Keep only the messages. Actions and counts always belong to the latest result.
 function createIssues() {
-  const groups = reactive(new Map<string, { errors: Set<string>; warnings: Set<string> }>())
-  function add(key: string, kind: 'errors' | 'warnings', messages?: string[] | null) {
+  const groups = reactive(new Map<string, { errors: Set<string>; warnings: Set<string>; packHistory: Set<string> }>())
+  function add(key: string, kind: 'errors' | 'warnings' | 'packHistory', messages?: string[] | null) {
     if (!messages?.length) return
-    if (!groups.has(key)) groups.set(key, { errors: new Set(), warnings: new Set() })
+    if (!groups.has(key)) groups.set(key, { errors: new Set(), warnings: new Set(), packHistory: new Set() })
     const entries = groups.get(key)![kind]
     for (const message of messages) entries.add(message)
   }
@@ -124,7 +124,7 @@ export function provideTasks(refresh: () => void) {
           issues.add(phase, 'warnings', result?.warnings)
         }
         const needsRefresh = snapshot.phase === 'local_preview'
-          ? snapshot.status === 'completed' && !!(snapshot.result?.stale_packed || snapshot.result?.restored_packed)
+          ? snapshot.status === 'failed' || !!(snapshot.result?.library_changed || snapshot.result?.stale_packed || snapshot.result?.restored_packed)
           : !['webp_inventory', 'webp_trial'].includes(snapshot.phase)
         if ((id || show) && needsRefresh) refresh()
         tracking.value = false

@@ -8,7 +8,7 @@ import UiIcon from './UiIcon.vue'
 import type { Page } from './library'
 import type { ListOrder } from './listView'
 
-const props = defineProps<{ data: Page; order: ListOrder; busy: boolean; filtered: boolean; canAdd?: boolean; selected?: string }>()
+const props = defineProps<{ data: Page; order: ListOrder; busy: boolean; filtered: boolean; canAdd?: boolean; selected?: string; emptyHint?: string }>()
 const emit = defineEmits<{ sources: []; changePage: [page: number]; select: [gid: string]; sort: [order: ListOrder] }>()
 const pages = computed(() => Math.ceil(props.data.total / props.data.page_size) || 1)
 const { hasDraft, hasTarget } = useLibraryViews()
@@ -53,20 +53,22 @@ function formatDate(value?: string) {
 
 <template>
   <section aria-label="漫画列表" :aria-busy="busy"
-           class="@container flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white shadow-xs">
-    <ListSort class="compact-order" label="漫画列表" :fields="columns" :model-value="active"
-              :disabled="busy || !data.stats.total" @update:model-value="sort" />
+           class="@container flex min-w-0 flex-1 flex-col overflow-hidden bg-white">
     <div ref="scroller" class="flex min-h-0 flex-1 flex-col overflow-auto">
       <table class="w-full table-fixed text-left text-sm">
         <thead class="sticky top-0 z-10 bg-slate-50 text-xs text-slate-600">
           <tr>
             <th v-for="{ key, label, style } in columns" :key="key" :class="style" scope="col"
                 :aria-sort="key === active.key ? (active.descending ? 'descending' : 'ascending') : undefined">
-              <button type="button" :disabled="busy || !data.stats.total" @click="sort(nextOrder(key))"
-                      :title="(key === 'created_at' ? '首次添加到整理库的时间（本地时间） · ' : '') + sortHint(key)"
-                      :aria-label="label + '，' + sortHint(key)">
-                {{ label }}{{ key === active.key ? (active.descending ? ' ↓' : ' ↑') : '' }}
-              </button>
+              <div class="flex items-center gap-2">
+                <button type="button" :disabled="busy || !data.stats.total" @click="sort(nextOrder(key))"
+                        :title="(key === 'created_at' ? '首次添加到整理库的时间（本地时间） · ' : '') + sortHint(key)"
+                        :aria-label="label + '，' + sortHint(key)">
+                  {{ label }}{{ key === active.key ? (active.descending ? ' ↓' : ' ↑') : '' }}
+                </button>
+                <ListSort v-if="key === 'title'" class="compact-order" label="漫画列表" :fields="columns" :model-value="active"
+                          :disabled="busy || !data.stats.total" @update:model-value="sort" />
+              </div>
             </th>
           </tr>
         </thead>
@@ -81,15 +83,19 @@ function formatDate(value?: string) {
                 </button>
                 <span v-if="hasDraft(item.gid)" class="shrink-0 rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-800"
                       title="有未保存的修改，点击作品继续编辑">草稿</span>
+                <span v-if="item.has_warning" :title="item.kept_original ? '转码时有页面保留原图' : '打包有警告'"
+                      :aria-label="item.kept_original ? '保留原图' : '打包有警告'" class="shrink-0 text-amber-700">
+                  <UiIcon :name="item.kept_original ? 'original' : 'warning'" class="size-4" />
+                </span>
                 <span v-if="item.gid.startsWith('local:')" :title="item.source_name || '未关联本地来源'"
-                      class="max-w-1/3 shrink-0 truncate rounded bg-teal-50 px-1.5 py-0.5 text-xs text-teal-800">
+                      class="max-w-1/3 shrink-0 truncate rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">
                   {{ item.source_name || '本地 · 无源' }}
                 </span>
                 <span v-else-if="!item.has_token" class="shrink-0 text-xs text-amber-800" title="缺少 EhViewer 元数据">缺资料</span>
               </div>
             </td>
             <td>
-              <span class="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium" :class="states[item.status]?.color">
+              <span class="inline-flex items-center gap-1.5 rounded-full px-2 py-1 text-xs font-medium" :class="states[item.status]?.color">
                 <span class="size-1.5 rounded-full bg-current opacity-75"></span>{{ states[item.status]?.label || item.status }}
               </span>
             </td>
@@ -103,7 +109,7 @@ function formatDate(value?: string) {
       <div v-if="!data.total" class="m-auto flex flex-col items-center gap-2 p-4 text-center text-sm text-slate-500">
         <UiIcon :name="data.stats.total ? 'search' : 'library'" class="size-8 text-teal-700" />
         <p class="font-medium text-slate-700">{{ data.stats.total ? '没有匹配的漫画' : '工作库中还没有漫画' }}</p>
-        <p v-if="data.stats.total">试试其他关键词，或清除筛选。</p>
+        <p v-if="data.stats.total" class="max-w-sm leading-6">{{ emptyHint || '试试其他关键词，或清除筛选。' }}</p>
         <template v-else-if="data.writable">
           <p>从本地目录或 EhViewer 导入，整理分组后打包到目标目录。</p>
           <button class="primary my-1" aria-haspopup="dialog" :disabled="!canAdd" @click="$emit('sources')">
@@ -134,15 +140,17 @@ th, td {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-th { height: 2.25rem; font-weight: 500; box-shadow: inset 0 -1px var(--color-slate-200); }
-th button { width: 100%; height: 2.125rem; justify-content: flex-start; gap: 0.25rem; padding: 0; font-size: inherit; outline-offset: -2px; }
-th:not([aria-sort]) button::after { content: '↕'; color: var(--color-slate-400); }
+th { height: 2.5rem; font-weight: 500; box-shadow: inset 0 -1px var(--line); }
+th button { flex: 1; height: 2.125rem; justify-content: flex-start; gap: 0.25rem; padding: 0; font-size: inherit; outline-offset: -2px; }
+th:not([aria-sort]) button:is(:hover, :focus-visible)::after { content: '↕'; color: var(--muted); }
 th[aria-sort], th button:enabled:hover { color: var(--color-teal-800); }
 .compact-order { display: none; }
-td { height: 2.75rem; color: var(--color-slate-600); font-size: 0.8125rem; }
-th:first-child, td:first-child { padding-left: 1.125rem; }
-tr.selected { background: #e6f5f2; box-shadow: inset 3px 0 var(--color-teal-600); }
-button.title { color: var(--color-slate-800); padding: 0.15rem 0; min-width: 0; text-align: left; }
+td { height: 2.875rem; color: var(--color-slate-600); font-size: 0.8125rem; }
+td.gid, td.added { color: var(--muted); font-size: 12px; }
+th:first-child, td:first-child { padding-left: var(--gutter); }
+tr.selected { background: var(--tint); }
+button.title { color: var(--ink); padding: 0.15rem 0; min-width: 0; text-align: left; font-weight: 450; }
+tr.selected button.title { font-weight: 620; }
 tr:hover button.title, tr.selected button.title { color: var(--color-teal-800); }
 @container (width < 896px) {
   th, td { padding-inline: 0.5rem; }
@@ -154,7 +162,7 @@ tr:hover button.title, tr.selected button.title { color: var(--color-teal-800); 
 }
 @container (width < 760px) {
   .added { display: none; }
-  .compact-order { display: flex; padding: 0.375rem 0.75rem; justify-content: flex-end; border-bottom: 1px solid var(--color-slate-200); }
+  .compact-order { display: flex; }
 }
 @container (width < 660px) {
   .category, .language { display: none; }
@@ -164,6 +172,7 @@ tr:hover button.title, tr.selected button.title { color: var(--color-teal-800); 
   footer { padding-inline: 0.625rem; gap: 0.25rem; }
 }
 @media (max-height: 640px) {
+  th { height: 2.25rem; }
   td { height: 2.5rem; }
   footer { padding-block: 0.375rem; }
 }

@@ -9,6 +9,9 @@ export interface SourceCandidate {
 }
 
 export interface TaskResult {
+  force_color?: boolean
+  forced_color_pages?: number
+  library_changed?: boolean
   source_webp?: {
     checked: number
     damaged: number
@@ -84,6 +87,8 @@ export interface TaskProgress {
 export const startOrganize = (gids: string[]): Promise<string> => Call.ByName(service + '.StartOrganize', gids)
 export const startFetchTags = (gids: string[] | null): Promise<string> => Call.ByName(service + '.StartFetchTags', gids)
 export const startBatchPack = (gids: string[]): Promise<string> => Call.ByName(service + '.StartBatchPack', gids)
+export const startBatchRepack = (gids: string[], forceColor: boolean): Promise<string> =>
+  Call.ByName(service + '.StartBatchRepack', gids, forceColor)
 export const startPackAll = (): Promise<string> => Call.ByName(service + '.StartPackAll')
 export const startScan = (): Promise<string> => Call.ByName(service + '.StartScan')
 export const startTargetScan = (): Promise<string> => Call.ByName(service + '.StartTargetScan')
