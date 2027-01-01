@@ -84,7 +84,7 @@ test('表头按已提交的搜索词排序，切换顺序回首页，跳页和�
   await click(view, '标题')
   const asc = { key: 'title', descending: false }
   expect(sorted).toHaveBeenLastCalledWith(1, '已提交', '', '', undefined, asc)
-  expect(view.get('th[aria-sort="ascending"]').text()).toBe('标题 ↑')
+  expect(view.get('th[aria-sort="ascending"] button').text()).toBe('标题 ↑')
   listScroller(view).scrollTop = 90
   await view.get('[aria-label="漫画列表页码"]').setValue('3')
   await click(view, '跳转')
@@ -95,7 +95,7 @@ test('表头按已提交的搜索词排序，切换顺序回首页，跳页和�
   expect(view.get('footer').text()).toContain('3 / 3')
   await click(view, '标题')
   expect(sorted).toHaveBeenLastCalledWith(1, '已提交', '', '', undefined, { key: 'title', descending: true })
-  expect(view.get('th[aria-sort="descending"]').text()).toBe('标题 ↓')
+  expect(view.get('th[aria-sort="descending"] button').text()).toBe('标题 ↓')
   await click(view, '标题')
   expect(ordinary).toHaveBeenLastCalledWith(1, '已提交', '')
   expect(view.get('th[aria-sort="descending"]').text()).toBe('添加时间 ↓')

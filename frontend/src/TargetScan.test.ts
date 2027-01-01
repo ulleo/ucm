@@ -145,7 +145,7 @@ it('只有书库时手动发现 CBZ，浏览不受影响，按扫描结果刷新
   const bar = expectTargetScan(app)
   expect(restore.element.matches(':disabled')).toBe(true)
   expect(button(app, '设置').element.matches(':disabled')).toBe(false)
-  for (const name of ['漫画来源', '添加漫画来源', '更多工具', '深度扫描', '全库打包', '只读打开…']) {
+  for (const name of ['漫画来源', '添加漫画来源', '更多工具', '深度扫描', '批量打包', '只读打开…']) {
     expect(button(app, name).element.matches(':disabled'), name).toBe(true)
   }
   expect(button(app, '搜索').element.matches(':disabled')).toBe(false)
@@ -285,11 +285,11 @@ it('连续更改再清空目标目录会移除旧提醒，等待路径期间也�
   })
   const app = mount(App, { attachTo: document.body })
   await flushPromises()
-  expect(button(app, '全库打包').element.matches(':disabled')).toBe(true)
+  expect(button(app, '批量打包').element.matches(':disabled')).toBe(true)
   expect(app.get('#library-tools button').element.matches(':disabled')).toBe(true)
   release()
   await flushPromises()
-  expect(button(app, '全库打包').element.matches(':disabled')).toBe(false)
+  expect(button(app, '批量打包').element.matches(':disabled')).toBe(false)
   const saveTarget = async (value: string) => {
     await click(app, '设置')
     await app.get('[aria-label="书库"]').setValue(value)
@@ -300,7 +300,7 @@ it('连续更改再清空目标目录会移除旧提醒，等待路径期间也�
   expect(button(app, '从 CBZ 恢复')).toBeDefined()
   await saveTarget('')
   expect(app.find('[aria-label="书库变更提醒"]').exists()).toBe(false)
-  expect(button(app, '全库打包').element.matches(':disabled')).toBe(true)
+  expect(button(app, '批量打包').element.matches(':disabled')).toBe(true)
   expect(app.get('#library-tools button').element.matches(':disabled')).toBe(true)
   expect(invoke).not.toHaveBeenCalledWith(service + '.StartTargetScan')
   app.unmount()

@@ -6,3 +6,5 @@ export const states = {
   packed: { label: '已入库', color: 'bg-emerald-50 text-emerald-800' },
   error: { label: '有错误', color: 'bg-rose-50 text-rose-800' },
 }
+
+export const packFilters = { warning: '打包有警告', original: '保留原图' }

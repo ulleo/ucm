@@ -19,7 +19,7 @@ it('初始化打开上次的工作库，仍可切换到只读浏览', async () =
   expect(app.get('header').text()).toContain('工作库.db')
   expect(app.get('header').text()).toContain('可写')
   const toolbar = app.get('header').findAll('button').filter(b => b.isVisible())
-  expect(toolbar.map(b => b.text())).toEqual(['漫画来源', '更多工具', '全库打包', '设置'])
+  expect(toolbar.map(b => b.text())).toEqual(['漫画来源', '批量打包', '更多工具', '设置'])
   const toggle = app.get('[aria-controls="library-tools"]')
   expect(toggle.attributes('aria-expanded')).toBe('false')
   await toggle.trigger('click')

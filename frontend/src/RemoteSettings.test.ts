@@ -386,7 +386,7 @@ it('全库打包时点设置只进入远程阅读，仍可移除单台、改密�
   expect(dialog.text()).toContain('已关闭')
   await dialog.trigger('cancel')
   expect(panel.find('dialog[open]').exists()).toBe(false)
-  expect(button('全库打包').element.matches(':disabled')).toBe(true)
+  expect(button('批量打包').element.matches(':disabled')).toBe(true)
 })
 
 it('打开时跟随网络变化和新设备，旧查询迟到不会恢复停服前的地址', async () => {

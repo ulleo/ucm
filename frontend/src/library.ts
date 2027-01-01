@@ -3,7 +3,12 @@ import type { ListOrder } from './listView'
 import type { kinds } from './local'
 export { dialogs, service }
 
-export interface Manga {
+interface PackFlags {
+  has_warning?: boolean
+  kept_original?: boolean
+}
+
+export interface Manga extends PackFlags {
   gid: string
   source_kind?: keyof typeof kinds
   source_name?: string
@@ -19,6 +24,8 @@ export interface Manga {
 
 export interface Page {
   writable?: boolean
+  warning_count?: number
+  original_count?: number
   stats: Record<Manga['status'] | 'total', number>
   name: string
   total: number
@@ -43,6 +50,23 @@ export function searchSorted(page: number, keyword: string, status: string, sour
   return Call.ByName(service + '.SearchSorted', page, keyword, status, source, tag ?? null, order)
 }
 
+export interface RepackCandidate extends PackFlags {
+  gid: string
+  title: string
+  folder: string
+  status: Manga['status']
+}
+
+export interface RepackSelection {
+  label: string
+  items: RepackCandidate[]
+  checked?: number
+}
+
+export function repackCandidates(keyword: string, status: string, source: string, tag: TagKey | undefined, order: ListOrder): Promise<RepackCandidate[]> {
+  return Call.ByName(service + '.RepackCandidates', keyword, status, source, tag ?? null, order)
+}
+
 export interface Tag {
   id: number
   namespace: string
@@ -52,6 +76,8 @@ export interface Tag {
 }
 
 export interface Detail extends Manga {
+  pack_warnings?: string[]
+  issues?: { kind: 'scan' | 'local' | 'webp' | 'archive' | 'target' | 'pack'; reason: string }[]
   title_japanese: string
   sub_title: string
   target_folder: string
@@ -78,8 +104,9 @@ export function visitGallery(gid: string): Promise<void> {
   return Call.ByName(dialogs + '.VisitGallery', gid)
 }
 
-export interface TreeNode {
+export interface TreeNode extends PackFlags {
   name: string
+  target_folder?: string
   search_titles?: string[]
   search_tags?: string[]
   status: Manga['status'] | ''

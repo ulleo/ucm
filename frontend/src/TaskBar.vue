@@ -131,6 +131,7 @@ const archiveSummary = computed(() => {
         </p>
         <p v-else-if="progress.phase === 'packing'" :class="progress.result.failed ? 'text-rose-800' : 'text-teal-800'">
           打包 {{ progress.result.total }} 本 · 成功 {{ progress.result.success }} · 未变化跳过 {{ progress.result.skipped }} · 失败 {{ progress.result.failed }}
+          <span v-if="progress.result.force_color"> · 强制转换 {{ progress.result.forced_color_pages ?? 0 }} 页</span>
         </p>
         <p v-else-if="progress.phase === 'fetching_tags'" class="text-teal-800">
           拉取标签 {{ progress.result.total }} 本 · 成功 {{ progress.result.fetched }} · 跳过 {{ progress.result.skipped }}

@@ -68,18 +68,19 @@ async function submit(tag?: Tag) {
 </script>
 
 <template>
-  <fieldset class="mt-3 min-w-0 rounded-lg border border-slate-200 bg-slate-50 p-2.5" aria-label="目标分组" :disabled="busy || saving || !!loadError || !canWrite">
+  <fieldset class="mt-4 min-w-0 rounded-xl bg-(--rail) p-3" aria-label="目标分组" :disabled="busy || saving || !!loadError || !canWrite">
     <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
       <p>
         <span class="text-xs text-slate-600">目标分组 · </span>
-        <span v-if="grouped" class="font-medium">{{ item.target_folder }}</span>
+        <span v-if="grouped" class="font-semibold">{{ item.target_folder }}</span>
         <span v-else class="text-amber-800">未分组，无法入库</span>
       </p>
       <span v-if="authors.length > 1 && !mode" class="text-xs text-slate-600" title="可用「按标签分组」选择">多个候选分组</span>
-      <span v-if="item.suggested_folder && item.suggested_folder !== '_unknown'" class="text-xs text-teal-800">建议分组 · {{ item.suggested_folder }}</span>
+      <span v-if="item.suggested_folder && item.suggested_folder !== '_unknown' && item.suggested_folder !== item.target_folder"
+            class="text-xs text-teal-800">建议分组 · {{ item.suggested_folder }}</span>
     </div>
     <div v-if="!mode" class="actions mt-2 flex flex-wrap items-center gap-1.5">
-      <button class="secondary" title="按已保存的标题和标签整理" @click="submit()">自动整理</button>
+      <button class="auto" title="按已保存的标题和标签整理" @click="submit()">自动整理</button>
       <button v-if="authors.length" class="secondary" @click="choose('tag')">按标签分组</button>
       <button class="secondary" @click="chooseFolder">选择已有分组</button>
     </div>
@@ -116,6 +117,8 @@ button {
   padding-inline: 0.625rem;
   font-size: 0.8125rem;
 }
+button.auto { min-height: 34px; color: var(--accent); background: var(--tint); }
+button.auto:enabled:hover { background: var(--color-teal-100); }
 @container (width < 420px) {
   button { padding-inline: 0.375rem; }
   .actions button { flex: auto; white-space: nowrap; }

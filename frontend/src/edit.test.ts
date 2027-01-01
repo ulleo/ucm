@@ -73,6 +73,43 @@ test('主动编辑时聚焦整理后标题，作者入口排在其他资料之�
   expect(value(view, '整理后标题').element.value).toBe('整理名')
 })
 
+test('有草稿时提示打包使用已保存的资料，放弃草稿后提示消失', async () => {
+  const view = await openEditor()
+  const footer = view.get('aside footer')
+  const hint = '打包使用已保存的资料'
+  expect(footer.text()).not.toContain(hint)
+  await value(view, '整理后标题').setValue('尚未保存的标题')
+  expect(footer.text()).toContain(hint)
+  expect(footer.get('[aria-label="更多打包选项"]').attributes('disabled')).toBeUndefined()
+  await click(view, '放弃修改')
+  expect(footer.text()).not.toContain(hint)
+  expect(library.saveManga).not.toHaveBeenCalled()
+})
+
+test('清除最后一个手动错误标记后，解释空分类并提示详情已不在本页', async () => {
+  const marked: library.Detail = { ...book, status: 'error' }
+  const view = await open(true, marked)
+  const result = {
+    ...view.props('initial'), total: 1, items: [marked],
+    stats: { total: 2, pending: 0, organized: 0, packed: 1, error: 1 },
+  }
+  vi.mocked(library.searchManga).mockResolvedValueOnce(result)
+  await click(view, '有错误')
+  expect(library.searchManga).toHaveBeenCalledWith(1, '', 'error')
+  await click(view, '原题')
+  expect(view.get('aside').text()).not.toContain('当前作品不在本页')
+  await click(view, '编辑')
+  await value(view, '整理状态').setValue('organized')
+  vi.mocked(library.saveManga).mockResolvedValue({ ...marked, status: 'organized' })
+  vi.mocked(library.searchManga).mockResolvedValue({
+    ...result, total: 0, items: [], stats: { ...result.stats, organized: 1, error: 0 },
+  })
+  await click(view, '保存修改')
+  expect(view.get('aside').text()).toContain('当前作品不在本页')
+  expect(view.get('[aria-label="仪表盘"]').text()).toMatch(/有错误\s*0/)
+  expect(view.get('[aria-label="漫画列表"]').text()).toContain('重试成功后自动清除对应错误')
+})
+
 test('工作库默认浏览，保存后回到浏览并更新列表、统计和当前详情，保留旧路径', async () => {
   const readonly = await open(false)
   expect(readonly.find('textarea').exists()).toBe(false)
@@ -538,6 +575,31 @@ test('单本重打失败刷新详情和列表，保留未提交修改，重试�
   expect(view.get('aside').text()).toContain('已打包 作者/原题.cbz')
   expect(value(view, '整理状态').element.value).toBe('packed')
   expect(value(view, '备注').element.value).toBe('未提交')
+})
+
+test('待处理错误独立于会话记录和编辑草稿，打包重试只解除已解决的错误', async () => {
+  const scan = { kind: 'webp', reason: '原件第 3 页封面.webp 数据损坏' } as const
+  const pack = { kind: 'pack', reason: '测试磁盘空间不足' } as const
+  const view = await openEditor()
+  const pending = '[aria-label="待处理错误"]'
+  await value(view, '备注').setValue('本地草稿')
+  vi.mocked(library.packManga).mockRejectedValueOnce(new Error(pack.reason))
+  vi.mocked(library.getDetail).mockResolvedValueOnce({ ...book, issues: [pack, scan] })
+  await click(view, '重新打包')
+  expect(view.get(pending).text()).toContain('打包失败')
+  expect(view.get(pending).text()).toContain(pack.reason)
+  expect(view.get(pending).text()).toContain(scan.reason)
+  expect(value(view, '整理状态').element.value).toBe('packed')
+  await click(view, '清除此书的警告和错误')
+  expect(view.get(pending).text()).toContain(pack.reason)
+  vi.mocked(library.packManga).mockResolvedValue({ path: book.packed_path, pages: 3, skipped: [] })
+  vi.mocked(library.getDetail).mockResolvedValueOnce({ ...book, issues: [scan] })
+  await click(view, '重新打包')
+  expect(view.get(pending).text()).not.toContain(pack.reason)
+  expect(view.get(pending).text()).toContain(scan.reason)
+  expect(value(view, '备注').element.value).toBe('本地草稿')
+  await view.vm.refresh()
+  expect(view.find(pending).exists()).toBe(false)
 })
 
 test('两本书分别重打，重复警告合并，手动清除只影响当前书', async () => {

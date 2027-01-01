@@ -8,14 +8,16 @@ import ListSort from './ListSort.vue'
 import { orderedItems, useListPage, type ListOrder } from './listView'
 import MangaCover from './MangaCover.vue'
 import SeriesDialog, { type SeriesAction } from './SeriesDialog.vue'
+import SeriesPacking from './SeriesPacking.vue'
 import { states } from './status'
 import { directorySize } from './tree'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{ node: TreeNode; id: number; roots: TreeNode[] }>()
+const props = defineProps<{ node: TreeNode; id: number; roots: TreeNode[]; treeUnavailable: boolean }>()
 const emit = defineEmits<{ select: [gid: string] }>()
 const { writable, canWrite } = useLibraryViews()
 const series = ref<Series>()
+const loading = ref(false)
 const managing = ref(false)
 const action = ref<SeriesAction>()
 const error = ref('')
@@ -25,6 +27,7 @@ let request = 0
 async function load() {
   const current = ++request
   error.value = ''
+  loading.value = true
   try {
     const result = await getSeries(props.id)
     if (current === request) series.value = result
@@ -32,6 +35,8 @@ async function load() {
     if (current !== request) return
     series.value = undefined
     error.value = cause instanceof Error ? cause.message : '无法读取系列。'
+  } finally {
+    if (current === request) loading.value = false
   }
 }
 if (writable) watch(() => props.node, load, { immediate: true })
@@ -94,7 +99,7 @@ const { page, pages, visible, list } = useListPage(ordered, order)
 </script>
 
 <template>
-  <section aria-label="系列详情" class="@container flex min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white text-sm wrap-anywhere">
+  <section aria-label="系列详情" class="@container flex min-w-0 flex-1 flex-col overflow-hidden bg-white text-sm wrap-anywhere">
     <header class="flex max-h-[50%] shrink-0 items-start gap-3 overflow-auto border-b border-slate-200 px-4 py-3">
       <MangaCover v-if="cover" :book="cover" :name="node.name" :series-id="id" @reader-error="readerError = $event"
                   :aria-describedby="!writable ? 'series-reading' : undefined" />
@@ -125,6 +130,7 @@ const { page, pages, visible, list } = useListPage(ordered, order)
           <span v-if="packed" class="text-emerald-800">{{ packed }} 本已入库</span>
         </div>
         <p v-if="!writable && cover" id="series-reading" class="mt-2 text-xs text-teal-800">点封面从全系列第一本开始阅读</p>
+        <SeriesPacking v-if="series && !managing" :series="series" :loading="loading || treeUnavailable" />
         <p v-if="series?.description" class="mt-2 whitespace-pre-wrap text-slate-600">{{ series.description }}</p>
         <p v-if="readerError" role="alert" class="mt-1 text-xs text-rose-800">{{ readerError }}</p>
       </div>

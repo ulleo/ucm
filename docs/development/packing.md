@@ -21,6 +21,10 @@
 
 ### 目录和全库打包流水线
 
+[指定漫画重打](../../internal/library/pack_batch.go)的 `StartBatchRepack(gids, forceColor)` 按首次出现的顺序去重并拒绝空列表。指定重打跳过「已入库且完整核验通过」的短路判断，保留原件范围、路径归属、旧包保护和失败恢复。默认按当前 WebP 设置处理。显式传入 `true` 时与单本共用 WebP 开关检查、原件要求和逐页重试。任务结果的 `force_color` 标记本次选择，`forced_color_pages` 只累加成功提交的作品，零页也显示。见[批量重打测试](../../internal/library/pack_batch_test.go)。
+
+[打包警告](../../internal/library/pack_warnings.go)按 `desktop.pack_warning:<gid>` 在工作库保存上次成功打包的消息和 `original` 标记。后者由[逐页转码](../../internal/library/webp_page.go)产生，不解析警告文案。写入或清空随新包一起提交，提交后的清理警告再补记。核验后跳过、失败、主动转换已有 CBZ 和还原备份均不替换这份打包记录。解除包登记或删除作品时清除。见[打包警告测试](../../internal/library/pack_warnings_test.go)。
+
 [`runBatch` 和 `packPipeline`](../../internal/library/pack_batch.go) 共用一个 SQLite 连接，按请求顺序规划、处理跳过、发布、提交和恢复。每组最多 16 本。满组首本提交成功后，主循环检查下一组，先排除与本组待提交作品及下一组已有作品重复的 GID 和相同或互相包含的物理路径，再创建临时文件。若需新建以 `.cbz` 结尾的目录，[等到该本的正式轮次](../../internal/library/pack_target.go)才创建，防止占用前一本重排后的新名字或备用名。遇到依赖、移动、替换、规划失败或目录登记快照变化即停止向后规划。短组不跨过阻断项。
 
 只提前一组，复用两个写入器和既有转码额度。后台仅写临时包并预刷数据。到组边界时等待写入结束，再并行完整同步并关闭本组临时文件。预写组首本也要复查目标和登记快照。前组回滚或触发器改变资料时，按最新书目、本地原件登记和目标重新判断，失效的临时件走原清理和重打流程。重打单本前须等待写入器空闲。见[重叠与上限测试](../../internal/library/pack_pipeline_test.go)、[回滚与路径冲突测试](../../internal/library/pack_pipeline_safety_test.go)和[组内同步测试](../../internal/library/pack_group_test.go)。
@@ -44,7 +48,7 @@
 
 扫描 EhViewer 下载源时，[`reconnectSource`](../../internal/library/source_match.go) 只在同 GID 来源唯一、登记包归属明确、图片和附件的名称、内容及顺序与原件指纹一致时自动接回。两类来源都优先用转码前的指纹，旧包才从包内文件计算原件指纹。
 
-有差异的候选通过[核对原件对话框](../../frontend/src/SourceCandidates.vue)确认。`ConfirmSource` 要求候选仍在最近的任务结果中，重新检查来源唯一性、路径和指纹。确认只补来源，不改整理状态或现有包。若要用新来源更新已入库的包，可单本重打。[批量打包](../../internal/library/pack_catalog.go)仍会跳过核验通过的已入库作品。
+有差异的候选通过[核对原件对话框](../../frontend/src/SourceCandidates.vue)确认。`ConfirmSource` 要求候选仍在最近的任务结果中，重新检查来源唯一性、路径和指纹。确认只补来源，不改整理状态或现有包。若要用新来源更新已入库的包，可单本重打或在批量打包中选择「指定漫画重打」。[普通目录和全库打包](../../internal/library/pack_catalog.go)仍会跳过核验通过的已入库作品。
 
 验证见 [路径与 XML](../../internal/cbz/book_test.go)、[写入回滚](../../internal/library/pack_faults_test.go)、[接回原件](../../internal/library/source_match_test.go) 和 [整库恢复验收](../../acceptance/target_scan_test.go)。
 
@@ -54,7 +58,7 @@
 
 [设置](../../frontend/src/Settings.vue)将「转换图片为 WebP」映射到 `!paths.disable_webp`，缺省开启。[`Configure`](../../internal/library/setup.go)在保存当前工作库设置时接受变更，按库保存。新建库以之前的开关为初值。单本、目录和全库打包共用 [`writePage`](../../internal/library/webp_page.go)。按[图片后缀](../../internal/cbz/payload.go)确定收录范围，再按[编码特征](../../internal/pagecodec/format.go)识别真实格式。只给图片从 1 起补零编号。已有 WebP 保留原字节。超出单页输入预算的页流式复制，其他需转换的页调用 [`pagecodec.Convert`](../../internal/pagecodec/convert.go)。完整读入但无法转码的页保留原字节，警告经 `PackResult.Skipped` 或任务结果返回。
 
-[单本打包](../../frontend/src/PackButton.vue)的主按钮始终调用 `Pack`。右侧箭头展开菜单并提示风险，仅点「强制转换打包」时调用 [`PackForceColor`](../../internal/library/pack.go)。关闭 WebP 时菜单禁用该项并提示如何开启。选项随单本任务传入[逐页写入器](../../internal/library/webp_page.go)，不写入工作库或设置。WebP 关闭或需要缺源重建时拒绝强制请求。每页先按普通规则处理，只有 `errColor` 进入[静图重试](../../internal/pagecodec/force.go)，释放首轮额度后再独占编码预算。成功写入的强制转换页计入 `forced_color_pages`，其他保留页仍显示原因。见[单本操作](../../frontend/src/edit.test.ts)、[原件和入库测试](../../internal/library/webp_pack_test.go)和[强制转换测试](../../internal/pagecodec/force_test.go)。
+[组合按钮](../../frontend/src/PackActions.vue)的主操作始终使用普通转换规则。右侧箭头展开风险提示，点「强制转换打包」后，[单本](../../frontend/src/PackButton.vue)调用 [`PackForceColor`](../../internal/library/pack.go)，指定重打和系列打包按明确的编号列表调用 `StartBatchRepack(gids, true)`。关闭 WebP 时菜单禁用该项并提示如何开启。选项随本次任务传入[逐页写入器](../../internal/library/webp_page.go)，不写入工作库或设置。WebP 关闭或需要缺源重建时拒绝强制请求。每页先按普通规则处理，只有 `errColor` 进入[静图重试](../../internal/pagecodec/force.go)，释放首轮额度后再独占编码预算。成功写入的强制转换页计入 `forced_color_pages`，其他保留页仍显示原因。见[单本操作](../../frontend/src/edit.test.ts)、[原件和入库测试](../../internal/library/webp_pack_test.go)和[强制转换测试](../../internal/pagecodec/force_test.go)。
 
 正文为空、读取不全、解码器检出截断、ZIP 条目或 PNG/APNG 数据块校验失败会让该本失败。遇到尺寸、颜色或动画时长等限制时，[`CopyPNG`](../../internal/pagecodec/png.go) 逐块核对 CRC，检查图像数据、动画帧数和结束块。超过单页输入预算的 PNG/APNG 边复制边校验，只用 32 KiB 缓冲区，无需解码像素。开启转码时，写包前从 64 字节前缀检查已有 WebP 的首块长度和可见的图像头，未识别到其他格式的 `.webp` 也须通过。已有 WebP 在复制和[旧包盘点](../../internal/library/webp_archive.go)时都检查 RIFF 声明长度。声明长度超出实际大小时，规范编号的旧包也会列为异常。见[回退测试](../../internal/pagecodec/convert_test.go)、[动画测试](../../internal/pagecodec/png_test.go)和[损坏页测试](../../internal/library/webp_batch_test.go)。
 
@@ -66,11 +70,11 @@
 
 [编码](../../internal/pagecodec/webp.go)采用质量 90、Method 0。JPEG 和支持的 [AVIF、HEIC/HEIF、JXL 静图](../../internal/pagecodec/modern.go)使用有损模式，其余可转码的输入使用无损模式。[元数据处理](../../internal/pagecodec/metadata.go)应用方向并保留支持的 RGB ICC 配置。多帧 GIF 和 APNG [逐帧合成](../../internal/pagecodec/animation.go)，每个源帧对应一个 ANMF 块，保留毫秒时长和播放次数。首帧覆盖完整画布，后续取源帧矩形与上一帧清除或恢复区域的最小外接矩形。按显示方向把矩形起点向左和向上对齐到偶数坐标，裁出紧凑的像素行后再旋转。写入 ANMF 时将起点坐标除以 2。播放时直接替换整个矩形，包括透明像素，帧间保留画布。用 [TestGIFFrameRectangles](../../internal/pagecodec/convert_test.go) 检查混合帧、奇数偏移和重复帧，用 [TestAPNGCompositionAndPoster](../../internal/pagecodec/png_test.go) 检查镜像与清除。无法精确表示的时长、无法可靠保留的多帧或色彩格式会回退。
 
-阅读、封面、日常打包和旧包转换使用 Go 1.27 的 `image/jpeg`，由标准库按分量独立展开采样并解码熵数据。旧版 Go 会拒绝 Cb、Cr 采样不同的三通道图片。[JPEG 检查](../../internal/pagecodec/jpeg.go)只对这种采样和单本强制重试增加扫描段检查，核对分量与量化表，防止重复扫描或丢弃尾部数据。渐进式页面在使用量化表后再次定义同一张表时，内容相同可继续，表值变化保留原件，无效表报错。Go 1.27 对带重启标记的非对称采样渐进式 JPEG 仍可能丢失同步，遇到该组合保留原图。阅读和转码仍各自检查像素上限。见[两种采样方向和异常输入测试](../../internal/pagecodec/jpeg_test.go)。
+阅读、封面、日常打包和旧包转换使用 Go 1.27 的 `image/jpeg`，由标准库按分量独立展开采样并解码熵数据。旧版 Go 会拒绝 Cb、Cr 采样不同的三通道图片。[JPEG 检查](../../internal/pagecodec/jpeg.go)只对这种采样和强制重试增加扫描段检查，核对分量与量化表，防止重复扫描或丢弃尾部数据。渐进式页面在使用量化表后再次定义同一张表时，内容相同可继续，表值变化保留原件，无效表报错。Go 1.27 对带重启标记的非对称采样渐进式 JPEG 仍可能丢失同步，遇到该组合保留原图。阅读和转码仍各自检查像素上限。见[两种采样方向和异常输入测试](../../internal/pagecodec/jpeg_test.go)。
 
 JPEG 的 APP1 和 PNG/APNG 的 eXIf 共用 `metadata.tiff`。内嵌 EXIF 的标签 274 仅在计数为 1、类型为 SHORT 或 LONG 且值为 0 时视为未指定方向。按字节序读取完整字段，含零值的重复方向、非零 LONG 和其他异常值仍回退。ICC、附加数据、独立 TIFF 和其他容器的检查规则保持不变。[方向回归测试](../../internal/pagecodec/convert_test.go)将结果与相同像素、无方向标签的 WebP 逐字节比较。
 
-[灰度 ICC](../../internal/pagecodec/gray_icc.go)只处理可确认为单通道的 8 位解码结果。按 [ICC 规范](https://archive.color.org/specification/ICC.1-2022-05.pdf)解析 v2、v4 的 GRAY/XYZ 配置，限单一 `kTRC` 的线性、Gamma、单调采样曲线及 v4 参数函数 0。采样点在线性亮度上插值，再按 [sRGB 传递函数](https://registry.color.org/rgb-registry/srgb)生成 256 项映射表。在解码缓冲区内转换，输出使用 WebP 默认 sRGB，不再附加灰度 ICC。PNG 的 iCCP 和 eXIf 均可提供配置，普通转换发现重复配置时保留原图。单本强制转换可舍弃冲突的配置。[原图预览](../../internal/pagecodec/preview.go)共用映射，无法应用时仍可按原像素预览。见[灰阶、配置异常和预览测试](../../internal/pagecodec/gray_icc_test.go)。对照有损结果时，分别比较同尺寸图像的 8 位 sRGB 灰度均值、标准差和逐像素误差。
+[灰度 ICC](../../internal/pagecodec/gray_icc.go)只处理可确认为单通道的 8 位解码结果。按 [ICC 规范](https://archive.color.org/specification/ICC.1-2022-05.pdf)解析 v2、v4 的 GRAY/XYZ 配置，限单一 `kTRC` 的线性、Gamma、单调采样曲线及 v4 参数函数 0。采样点在线性亮度上插值，再按 [sRGB 传递函数](https://registry.color.org/rgb-registry/srgb)生成 256 项映射表。在解码缓冲区内转换，输出使用 WebP 默认 sRGB，不再附加灰度 ICC。PNG 的 iCCP 和 eXIf 均可提供配置，普通转换发现重复配置时保留原图。强制转换可舍弃冲突的配置。[原图预览](../../internal/pagecodec/preview.go)共用映射，无法应用时仍可按原像素预览。见[灰阶、配置异常和预览测试](../../internal/pagecodec/gray_icc_test.go)。对照有损结果时，分别比较同尺寸图像的 8 位 sRGB 灰度均值、标准差和逐像素误差。
 
 #### 时间戳与动图处理
 
