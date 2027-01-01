@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { digest, protocol, publishedViewer, viewerVersion, verifyViewer, verifyAndroid, verifyManifest, verifyEmbedded, viewerChecksum, viewerPayload } from './viewer-package.mjs'
 import { releasePlan, viewerMode } from './viewer-release.mjs'
 import { deliverTrial, trialHistory, trialVersion } from './viewer-trial.mjs'
-import { signManifest } from './viewer-build.mjs'
+import { notes, signManifest } from './viewer-build.mjs'
 
 const history = [
   'unrelated-tag', 'android-0.2.0-preview.1-2', 'android-0.1.0-4', 'v0.2.0-preview.1', 'v0.1.0', 'v0.0.9',
@@ -166,6 +166,13 @@ const info = {
   certificateSha256: signer, sourceSha256: 'b'.repeat(64),
   connectionMin: 1, connectionMax: 1, readingMin: 1, readingMax: 1,
 }
+
+test('Viewer 清单保留逐项换行的更新说明', () => {
+  const lines = notes.split('\n')
+  assert.ok(lines.length > 1)
+  assert.ok(lines.every(line => line.startsWith('• ') && line === line.trim()))
+  assert.ok(viewerPayload({ ...info, notes }).toString().endsWith('\n' + notes))
+})
 
 test('APK 与已核验的构建清单和发布证书一致方可封装，等长篡改也会拒绝', () => {
   const bytes = Buffer.from('abc')

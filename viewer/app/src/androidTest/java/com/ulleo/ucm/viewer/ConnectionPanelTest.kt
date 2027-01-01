@@ -17,18 +17,27 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Test
@@ -88,6 +97,64 @@ class ConnectionPanelTest {
         val editor = generateSequence(await(label)) { it.parent }.first { it.isEditable }
         val input = Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) }
         assertTrue(editor.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, input))
+    }
+
+    @Test fun phoneAboutOpensOnlySelectedProjectLinksAndKeepsTheAddress() = withViewerPreferences { app ->
+        val opened = CopyOnWriteArrayList<String>()
+        val browser = object : UriHandler {
+            override fun openUri(uri: String) { opened.add(uri) }
+        }
+        val model = ViewerModel(app)
+        onPhone({
+            CompositionLocalProvider(LocalUriHandler provides browser) {
+                ConnectionPanel(model, tv = false, permitted = true) {}
+            }
+        }) {
+            fill("IPv4 地址", "192.0.2.10")
+            generateSequence(await("手填地址")) { it.parent }.firstOrNull { it.isScrollable }
+                ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            click("关于")
+            await("${versionChannel(BuildConfig.VERSION_NAME)} · ${BuildConfig.VERSION_NAME}")
+            await("构建号 ${BuildConfig.VERSION_CODE}  ·  开发者 ulleo")
+            await("github.com/ulleo/ucm")
+            assertTrue(opened.isEmpty())
+            for (label in listOf("项目主页", "操作手册", "反馈问题", "开源许可 · GNU GPL v3")) click(label)
+            test.waitForIdleSync()
+            assertEquals(listOf(
+                "https://github.com/ulleo/ucm",
+                "https://github.com/ulleo/ucm/blob/main/docs/operations.md",
+                "https://github.com/ulleo/ucm/issues",
+                "https://github.com/ulleo/ucm/blob/main/LICENSE",
+            ), opened)
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("192.0.2.10")
+        }
+    }
+
+    @Test fun televisionAboutWorksWithoutNetworkPermissionOrBrowser() = withViewerPreferences { app ->
+        val model = ViewerModel(app)
+        val noBrowser = object : UriHandler {
+            override fun openUri(uri: String) { throw IllegalArgumentException("没有浏览器") }
+        }
+        onPhone({
+            ViewerTheme(true) {
+                CompositionLocalProvider(LocalUriHandler provides noBrowser) {
+                    ConnectionPanel(model, tv = true, permitted = false) { error("不应申请权限") }
+                }
+            }
+        }) {
+            click("关于")
+            await("项目主页")
+            ui.waitForIdle(300, 3000)
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
+            await("无法打开链接")
+            await("https://github.com/ulleo/ucm/blob/main/docs/operations.md")
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("项目主页")
+            test.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+            await("允许访问局域网")
+        }
     }
 
     @Test fun emptyAddressShowsCorrectionWithoutLeavingConnectionForm() = onPhone({
@@ -346,6 +413,39 @@ class ConnectionPanelTest {
         assertFalse(ViewerModel(app).nightMode)
     }
 
+    @Test fun versionSectionKeepsUpdateCheckVisibleOnNarrowScreensAndReachableByRemote() = withViewerPreferences { app ->
+        val model = ViewerModel(app)
+        onPhone({
+            Column(Modifier.width(240.dp).verticalScroll(rememberScrollState())) { VersionSettings(model) }
+        }) {
+            assertTrue(await("版本更新").isHeading)
+            val version = Rect().also { await(BuildConfig.VERSION_NAME).getBoundsInScreen(it) }
+            val check = Rect().also { await("检查更新").getBoundsInScreen(it) }
+            assertTrue(!version.isEmpty && !check.isEmpty && version.bottom <= check.top)
+        }
+        onPhone({
+            ViewerTheme(true) {
+                CompositionLocalProvider(LocalTV provides true) {
+                    val start = remember { FocusRequester() }
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Action("预加载", Modifier.focusRequester(start)) {}
+                        VersionSettings(model)
+                        AboutEntry()
+                    }
+                    LaunchedEffect(Unit) { start.requestFocus() }
+                }
+            }
+        }) {
+            assertTrue(await("版本更新").isHeading)
+            ui.waitForIdle(300, 3000)
+            for (target in listOf("检查更新", "关于")) {
+                test.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_DOWN)
+                ui.waitForIdle(150, 2000)
+                assertTrue(generateSequence(await(target)) { it.parent }.any { it.isFocused })
+            }
+        }
+    }
+
     @Test fun cacheLimitFollowsTheCurrentInterfaceUntilExplicitlySetOnThisDevice() = withViewerPreferences { app ->
         val phone = ViewerModel(app)
         assertEquals(256L shl 20, phone.cacheSize.bytes(false))
@@ -398,6 +498,84 @@ class ConnectionPanelTest {
             click("8 + 1")
             test.waitForIdleSync()
             assertEquals(8, ViewerModel(app).prefetchAhead)
+        }
+    }
+
+    @Test fun manualPhoneCheckRevealsDownloadWithoutAutoScrollingOnEntry() {
+        val busy = mutableStateOf(false)
+        val scroll = androidx.compose.foundation.ScrollState(0)
+        onPhone({
+            Column(Modifier.width(280.dp).height(160.dp).verticalScroll(scroll)) {
+                PhoneUpdateCard(busy.value, { busy.value = true }) { action ->
+                    if (!busy.value) {
+                        Text("可更新至正式版", Modifier.height(100.dp))
+                        Action("下载更新", action) {}
+                        Text("更新说明".repeat(100))
+                    }
+                }
+            }
+        }) {
+            await("检查更新")
+            ui.waitForIdle(300, 3000)
+            assertEquals(0, scroll.value)
+            click("检查更新")
+            ui.waitForIdle(150, 2000)
+            assertTrue(busy.value)
+            test.runOnMainSync { busy.value = false }
+            await("下载更新")
+            ui.waitForIdle(300, 3000)
+            assertTrue(scroll.value > 0 && scroll.value < scroll.maxValue)
+        }
+    }
+
+    @Test fun downloadPrecedesLongNotesOnBothDevicesAndOnlyOverflowTakesFocus() = withViewerPreferences { app ->
+        val model = ViewerModel(app)
+        val short = "手机更新。\n电视更新。"
+        val long = (1..16).joinToString("\n") { "• 第 ${it} 条更新。" }
+        val info = Update(BuildConfig.APPLICATION_ID, BuildConfig.VERSION_CODE.toLong() + 1, "1.2.3", false,
+            long, 1L, "", 1, 1, 1, 1)
+        onPhone({
+            Column(Modifier.verticalScroll(rememberScrollState())) { AvailableUpdate(model, info) }
+        }) {
+            val download = Rect().also { await("下载更新").getBoundsInScreen(it) }
+            val notes = Rect().also { await(long).getBoundsInScreen(it) }
+            assertTrue(!download.isEmpty && !notes.isEmpty && download.bottom <= notes.top)
+        }
+        onPhone({
+            ViewerTheme(true) {
+                CompositionLocalProvider(LocalTV provides true) {
+                    val start = remember { FocusRequester() }
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        Action("检查更新", Modifier.focusRequester(start)) {}
+                        AvailableUpdate(model, info)
+                        UpdateNotes(short)
+                        AboutEntry()
+                    }
+                    LaunchedEffect(Unit) { start.requestFocus() }
+                }
+            }
+        }) {
+            fun focused(label: String) = generateSequence(find(label)) { it.parent }.any { it.isFocused }
+            fun move(key: Int) {
+                test.sendKeyDownUpSync(key)
+                ui.waitForIdle(150, 2000)
+            }
+            await("检查更新")
+            ui.waitForIdle(300, 3000)
+            move(KeyEvent.KEYCODE_DPAD_DOWN)
+            assertTrue(focused("下载更新"))
+            for ((key, target) in listOf(KeyEvent.KEYCODE_DPAD_DOWN to "关于", KeyEvent.KEYCODE_DPAD_UP to "下载更新")) {
+                move(key)
+                assertTrue(focused(long))
+                move(key)
+                assertTrue(focused(long))
+                for (i in 1..8) {
+                    move(key)
+                    assertFalse(focused(short))
+                    if (focused(target)) break
+                }
+                assertTrue(focused(target))
+            }
         }
     }
 }
