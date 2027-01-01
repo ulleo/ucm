@@ -29,6 +29,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.edit
@@ -94,7 +96,8 @@ fun ShelfScreen(
     val page = currentPage
     val state = page.state
     val randomChoices = remember(root.state.catalog) { root.state.randomChoices() }
-    var layout by remember { mutableIntStateOf(device.getInt("layout", 3)) }
+    val layoutKey = if (tv) "tv-layout" else "layout"
+    var layout by remember(layoutKey) { mutableIntStateOf(device.getInt(layoutKey, if (tv) 0 else 3)) }
     val message = page.message
     val offline = page.offline
     val request = state.refresh
@@ -175,6 +178,10 @@ fun ShelfScreen(
         FavoriteDialogs(favorites, tv)
         BoxWithConstraints(Modifier.fillMaxSize().then(backdrop)) {
             val wide = tv && maxWidth >= 670.dp
+            // Opening the TV drawer narrows the wall temporarily, without reflowing its rows.
+            val bars = WindowInsets.systemBars.asPaddingValues()
+            val width = maxWidth - bars.calculateLeftPadding(LayoutDirection.Ltr) - bars.calculateRightPadding(LayoutDirection.Ltr)
+            val layouts = ShelfColumns(tv, width, wide, layout)
             val narrowTag = !state.search?.tags.isNullOrEmpty() && maxWidth < 360.dp
             val detail = state.detail
             if (detail != null) {
@@ -191,8 +198,9 @@ fun ShelfScreen(
                 random = if (offline || randomChoices.isEmpty()) null else ({ state.openRandom(randomChoices) }),
             ) { menuOpen, openMenu ->
                 val showTitle = tv && maxWidth >= 500.dp
-                val columns = if (tv) (if (wide) 6 else 3) else layout
+                val columns = layouts.count
                 val roomy = tv && maxWidth >= 670.dp
+                val showAmount = if (tv) roomy else maxWidth >= 360.dp
                 // Narrower covers fit more rows. Near the end the grid must
                 // scroll back to fill the pane. Keep that offset temporary.
                 val grid = if (menuOpen) remember(page.grid) {
@@ -210,6 +218,8 @@ fun ShelfScreen(
                     }) {
                     val threshold = with(LocalDensity.current) { 8.dp.toPx() }
                     val bar = remember(grid, threshold) { PhoneBar(page, threshold) }
+                    val incomplete = state.catalog?.version.isNullOrEmpty()
+                    val amount = if (!incomplete && showAmount) "${state.cards.size} 部" else null
                     // Hiding the bar may make the last row fit. Only a reverse
                     // drag should reveal it again, not the grid's new bounds.
                     AnimatedVisibility(tv || page.barVisible || !loading && state.cards.isEmpty(),
@@ -218,28 +228,23 @@ fun ShelfScreen(
                         Row(Modifier.fillMaxWidth().heightIn(min = if (wide) 68.dp else 60.dp),
                             verticalAlignment = Alignment.CenterVertically) {
                             if (tv) Tool(Symbol.Menu, true, request = !menuOpen && !loading && state.cards.isEmpty(), action = openMenu)
-                            if (showTitle) {
+                            if (showTitle) Row(Modifier.weight(1f).padding(start = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
                                 Text(if (state.search != null) "搜索结果" else state.category.label,
-                                    Modifier.weight(1f).padding(start = 5.dp), fontWeight = FontWeight.Bold,
+                                    Modifier.weight(1f, fill = false), fontWeight = FontWeight.Bold,
                                     fontSize = 21.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (amount != null) Hint(amount, Modifier.padding(start = 10.dp))
                             }
                             Box(Modifier.weight(2f).padding(horizontal = if (tv) 12.dp else 4.dp)) {
-                                TagSearchBar(shelf, state, favorites, tv, ::search, ::back, openMenu, !showTitle)
+                                TagSearchBar(shelf, state, favorites, tv, ::search, ::back, openMenu, !showTitle,
+                                    amount = if (tv) null else amount)
                             }
-                            if (!tv && !narrowTag) {
-                                val symbol = when (layout) {
-                                    3 -> Symbol.Three
-                                    2 -> Symbol.Two
-                                    else -> Symbol.List
-                                }
-                                Tool(symbol, tv) {
-                                    layout = if (layout == 1) 3 else layout - 1
-                                    device.edit { putInt("layout", layout) }
-                                }
+                            if (tv || !narrowTag) ColumnPicker(layouts) { choice ->
+                                layout = choice
+                                device.edit { putInt(layoutKey, choice) }
                             }
                         }
                     }
-                    val incomplete = state.catalog?.version.isNullOrEmpty()
                     val note = when {
                         message.isNotEmpty() -> if (tv) "$message · 请在左侧菜单刷新" else "$message · 请在顶部下拉刷新"
                         loading && incomplete -> "正在整理书目…"
@@ -257,7 +262,7 @@ fun ShelfScreen(
                             color = colors.primary, fontSize = 13.sp, lineHeight = 19.sp,
                             maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
-                    Box(Modifier.weight(1f).fillMaxWidth().then(refresh)) {
+                    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().then(refresh)) {
                         if (state.cards.isEmpty()) {
                             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
                                 verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
@@ -284,7 +289,8 @@ fun ShelfScreen(
                         } else {
                             key(page.grid) {
                                 val scroll = if (tv) Modifier else Modifier.nestedScroll(bar)
-                                Wall(shelf, state, columns, tv, grid, offline, counts, Modifier.fillMaxSize().then(scroll), menuOpen, openMenu)
+                                Wall(shelf, state, columns, tv, grid, offline, counts, maxHeight,
+                                    Modifier.fillMaxSize().then(scroll), menuOpen, openMenu)
                             }
                         }
                         if (!tv) PullToRefreshDefaults.Indicator(
@@ -312,7 +318,7 @@ private fun ShelfNotice(text: String) {
 @Composable
 private fun Wall(
     shelf: Shelf, state: Browse, columns: Int, tv: Boolean, grid: LazyGridState, offline: Boolean,
-    counts: PageCounts?, modifier: Modifier, menuOpen: Boolean, openMenu: () -> Unit,
+    counts: PageCounts?, viewportHeight: Dp, modifier: Modifier, menuOpen: Boolean, openMenu: () -> Unit,
 ) {
     // A slow refresh may finish after the menu closes. Follow the card
     // only if focus is still in the grid, never back out of the toolbar.
@@ -321,10 +327,10 @@ private fun Wall(
     var restore by remember(menuOpen, state.cards) { mutableStateOf(tv && !menuOpen && inGrid) }
     // Refresh can move the selected card outside the saved viewport. The
     // card's focus requester only exists once the grid composes that row.
-    if (restore) LaunchedEffect(grid, state.cards) {
+    if (restore) LaunchedEffect(grid, state.cards, state.focus) {
         val id = state.focus
         val index = state.cards.indexOfFirst { it.cardId == id }
-        if (index >= 0 && grid.layoutInfo.visibleItemsInfo.none { it.index == index }) grid.scrollToItem(index)
+        if (index >= 0) grid.revealForFocus(index)
     }
     val groups = remember(state.catalog) { state.catalog?.groups?.associate { it.groupId to it.name }.orEmpty() }
     LazyVerticalGrid(GridCells.Fixed(columns), wall.fillMaxWidth(), state = grid,
@@ -335,14 +341,29 @@ private fun Wall(
             val unpacked = book.members.none { it.status == "packed" }
             val badge = when {
                 unpacked -> "未入库"
-                book.seriesId.isNotEmpty() -> "系列"
+                book.seriesId.isNotEmpty() -> "${book.members.size} 章"
                 else -> ""
+            }
+            val progress = shelf.history.progress(book)
+            val position = when {
+                state.category != Recent -> ""
+                progress == 1f -> "已读完"
+                else -> shelf.history.positionLabel(book)
             }
             val keys = if (!tv) Modifier else Modifier.onPreviewKeyEvent {
                 when {
                     it.type != KeyEventType.KeyDown -> false
                     it.key == Key.DirectionLeft && index % columns == 0 -> {
                         if (it.nativeKeyEvent.repeatCount == 0) openMenu()
+                        true
+                    }
+                    it.key == Key.DirectionDown || it.key == Key.DirectionUp && index >= columns -> {
+                        val next = if (it.key == Key.DirectionUp) index - columns
+                            else nextRow(index, columns, state.cards.lastIndex)
+                        if (next != index) {
+                            state.focus(state.cards[next])
+                            restore = true
+                        }
                         true
                     }
                     else -> false
@@ -356,16 +377,20 @@ private fun Wall(
                 Text(book.title, if (tv) Modifier.padding(horizontal = 7.dp, vertical = 4.dp) else Modifier,
                     maxLines = if (columns == 1) 2 else 1, overflow = TextOverflow.Ellipsis,
                     fontWeight = FontWeight.SemiBold, fontSize = if (tv || columns == 1) 15.sp else 14.sp)
-                if (!tv) {
-                    val label = book.groupIds.mapNotNull(groups::get).joinToString(" · ")
-                    if (label.isNotEmpty()) Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        color = colors.onSurfaceVariant, fontSize = 12.sp, lineHeight = 17.sp)
+                if (position.isNotEmpty() || !tv) {
+                    val label = position.ifEmpty { book.groupIds.mapNotNull(groups::get).joinToString(" · ") }
+                    if (label.isNotEmpty()) Text(label,
+                        if (tv) Modifier.padding(start = 7.dp, end = 7.dp, bottom = 4.dp) else Modifier,
+                        maxLines = if (position.isEmpty()) 1 else 2, overflow = TextOverflow.Ellipsis,
+                        color = if (position.isEmpty()) colors.onSurfaceVariant else colors.primary,
+                        fontSize = if (tv) 13.sp else 12.sp, lineHeight = 17.sp)
                 }
             }
             if (columns == 1) {
                 Row(open.fillMaxWidth().background(colors.surface).padding(8.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Cover(shelf, book.cover, book.title, offline, tv, Modifier.width(58.dp), revision = state.refresh)
+                    Cover(shelf, book.cover, book.title, offline, tv, Modifier.width(58.dp), revision = state.refresh,
+                        progress = progress)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         title()
                         if (unpacked) Text(badge, color = colors.error, style = MaterialTheme.typography.labelMedium)
@@ -389,9 +414,17 @@ private fun Wall(
                     }
                 }
             } else {
-                Column(open.fillMaxWidth()) {
-                    Cover(shelf, book.cover, book.title, offline, tv, Modifier.fillMaxWidth(), badge,
-                        overlay = if (columns == 2) book.title else "", revision = state.refresh)
+                // On a three-column TV wall, reserve the text's measured height first.
+                // Center the whole card in the grid cell, keeping focus inside the gutters.
+                val fit = tv && columns == 3
+                val cell = if (fit) Modifier.wrapContentWidth()
+                    .heightIn(max = (viewportHeight - 10.dp).coerceAtLeast(0.dp)) else Modifier.fillMaxWidth()
+                Column(cell.then(open).padding(if (tv) 4.dp else 0.dp)) {
+                    val cover = if (fit) Modifier.weight(1f, fill = false).align(Alignment.CenterHorizontally)
+                        else Modifier.fillMaxWidth()
+                    Cover(shelf, book.cover, book.title, offline, tv, cover, badge,
+                        overlay = if (columns == 2) book.title else "", revision = state.refresh, progress = progress,
+                        position = position)
                     if (columns != 2) {
                         Spacer(Modifier.height(6.dp))
                         title()

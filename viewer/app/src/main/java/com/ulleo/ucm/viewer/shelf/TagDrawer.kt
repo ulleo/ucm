@@ -133,9 +133,9 @@ internal fun FavoriteDialogs(favorites: TagFavorites, tv: Boolean) {
                     Text("${tag.kind} · ${tag.qualifiedLabel}")
                 }
             },
-            dismissButton = { TextButton(onClick = cancel) { Text("取消") } },
+            dismissButton = { TextButton(onClick = cancel, modifier = Modifier.tvFocusFrame(tv)) { Text("取消") } },
             confirmButton = {
-                TextButton(onClick = { favorites.add(tag); cancel() }) { Text("添加收藏") }
+                TextButton(onClick = { favorites.add(tag); cancel() }, modifier = Modifier.tvFocusFrame(tv)) { Text("添加收藏") }
             })
     }
     favorites.removing?.let { tag ->

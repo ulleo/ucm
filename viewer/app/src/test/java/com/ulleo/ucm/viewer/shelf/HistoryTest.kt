@@ -9,6 +9,54 @@ class HistoryTest {
     private val seasons = Card("series:1", "四季", listOf(one, combined), seriesId = "1")
     private val history = History()
 
+    @Test fun progressWeightsAllChaptersEquallyAndTracksTheLastDisplayedPosition() {
+        assertEquals(0f, history.plan(seasons).progress, 0f)
+        assertEquals("", history.positionLabel(seasons))
+        history.displayed(ReadingProgress("two", "2", 18, 18, 0, true))
+        assertEquals(.5f, history.progress(seasons), 0f)
+        assertEquals("第 2-3 章 · 第 18 页", history.positionLabel(seasons))
+        assertTrue(history.finished(combined))
+        assertFalse(history.finished(one))
+        history.displayed(ReadingProgress("one", "1", 2, 4, 0, false))
+        assertEquals(.75f, history.plan(seasons).progress, 0f)
+        assertEquals("第 1 章 · 第 2 页", history.positionLabel(seasons))
+        history.displayed(ReadingProgress("one", "1", 4, 4, 0, true))
+        assertEquals(1f, history.progress(seasons), 0f)
+        history.displayed(ReadingProgress("two", "2", 9, 18, 0, false))
+        assertFalse(history.finished(combined))
+        assertEquals(.75f, history.progress(seasons), 0f)
+        val special = seasons.copy(members = listOf(combined.copy(special = true)))
+        assertEquals("特典 2-3 · 第 9 页", history.positionLabel(special))
+        assertEquals("第 9 页", history.positionLabel(special.copy(seriesId = "")))
+    }
+
+    @Test fun stripProgressUsesTheFinalImageOffsetAndReservesCompletionForTheBottom() {
+        val strip = Card("book:1", "春", listOf(one))
+        history.displayed(ReadingProgress("one", "1", 4, 4, 0, false, "strip", .5f))
+        assertEquals(.875f, history.progress(strip), 0f)
+        history.displayed(ReadingProgress("one", "1", 100000, 100000, 0, false, "strip", 1f))
+        assertTrue(history.progress(strip) < 1f)
+        assertFalse(history.finished(one))
+        history.displayed(ReadingProgress("one", "1", 1, 1, 0, true, "strip", .6f))
+        assertEquals(1f, history.progress(strip), 0f)
+        assertTrue(history.finished(one))
+    }
+
+    @Test fun progressIgnoresInvalidPagesAndStaleRegistrations() {
+        val book = Card("book:1", "春", listOf(one))
+        history.displayed(ReadingProgress("one", "1", 1, 0, 0, false))
+        history.displayed(ReadingProgress("one", "1", 1, 3, 0, true))
+        history.displayed(ReadingProgress("one", "1", 3, 3, 0, false, "strip", Float.NaN))
+        assertEquals(0f, history.progress(book), 0f)
+        assertFalse(history.finished(one))
+        history.displayed(ReadingProgress("one", "1", 3, 3, 0, true))
+        assertEquals(0f, history.progress(book.copy(members = listOf(one.copy(pathId = "moved")))), 0f)
+        assertFalse(history.finished(one.copy(bookId = "other")))
+        history.scanned(1L, listOf(Removal("one", 1L)))
+        assertEquals(0f, history.progress(book), 0f)
+        assertEquals("", history.positionLabel(book))
+    }
+
     @Test fun resumeUsesLastDisplayedPageEvenAfterTurningBack() {
         assertEquals(ReadingStart("1", one), history.plan(seasons).start)
         assertNull(history.plan(seasons).lastRead)
@@ -61,6 +109,8 @@ class HistoryTest {
         val reopened = History(disk, disk::putAll)
         val recent = reopened.recent(cards)
         assertEquals(listOf(rain, seasons, second), recent)
+        assertEquals(1f, reopened.progress(rain), 0f)
+        assertEquals(2f / 18, reopened.progress(second), .000001f)
         assertEquals(ReadingStart("2", combined, 2), reopened.plan(second).resume)
         reopened.displayed(ReadingProgress("one", "1", 1, 4, 0, false))
         assertEquals(listOf(seasons, rain, second), reopened.recent(cards))

@@ -505,9 +505,12 @@ private fun TelevisionGroupSearch(
         if (it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) finish(true)
         true
     }, singleLine = true, shape = corners, placeholder = { Text("搜索分组") },
+        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = tvFocusColor),
         leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(24.dp)) },
         trailingIcon = if (query.isEmpty()) null else ({
-            IconButton(onClick = { search(""); editor.requestFocus() }) { Icon(Icons.Filled.Clear, "清空搜索") }
+            IconButton(onClick = { search(""); editor.requestFocus() }, modifier = Modifier.tvFocusFrame(true)) {
+                Icon(Icons.Filled.Clear, "清空搜索")
+            }
         }),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = { finish(true) }))
@@ -621,8 +624,8 @@ internal fun ConfirmRemoval(name: String, tv: Boolean, keep: () -> Unit, tag: Sh
                 withFrameNanos { }
                 focus.requestFocus()
             }
-            TextButton(onClick = keep, modifier = Modifier.focusRequester(focus)) { Text("保留") }
+            TextButton(onClick = keep, modifier = Modifier.focusRequester(focus).tvFocusFrame(tv)) { Text("保留") }
         },
-        confirmButton = { TextButton(onClick = remove) { Text("取消收藏") } },
+        confirmButton = { TextButton(onClick = remove, modifier = Modifier.tvFocusFrame(tv)) { Text("取消收藏") } },
     )
 }

@@ -1,7 +1,6 @@
 package com.ulleo.ucm.viewer.shelf
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
@@ -16,11 +15,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
@@ -100,14 +98,13 @@ internal fun FieldRow(
 }
 
 // A note can be taller than the TV. Let the D-pad read it without giving a
-// plain text row an action, and hand focus back to the grid at either edge.
+// plain text row an action, and hand focus back to the parent at either edge.
 @Composable
-private fun Modifier.scrollableText(): Modifier {
+internal fun Modifier.scrollableText(focusOnlyOnOverflow: Boolean = false, inset: Dp = 0.dp): Modifier {
     val scroll = rememberScrollState()
     val scope = rememberCoroutineScope()
-    var focused by remember { mutableStateOf(false) }
-    return onFocusChanged { focused = it.isFocused }
-        .border(2.dp, if (focused) colors.primary else Color.Transparent, corners)
+    val canFocus = !focusOnlyOnOverflow || (scroll.viewportSize > 0 && scroll.maxValue > 0)
+    return tvFocusFrame(canFocus)
         .onPreviewKeyEvent {
             if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
             val direction = when {
@@ -117,5 +114,5 @@ private fun Modifier.scrollableText(): Modifier {
             }
             scope.launch { scroll.scrollBy(direction * scroll.viewportSize * .8f) }
             true
-        }.focusable().heightIn(max = 160.dp).verticalScroll(scroll)
+        }.focusable(enabled = canFocus).padding(inset).heightIn(max = 160.dp).verticalScroll(scroll)
 }
