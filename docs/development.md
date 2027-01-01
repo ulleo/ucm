@@ -109,19 +109,19 @@ go test ./internal/library -run '^$' -bench '^BenchmarkBatchPackLargePages$' -be
 | --- | --- | --- |
 | [Checks](../.github/workflows/checks.yml) | 每次推送 | Linux 上配置 JDK 21，执行[发布检查规则测试](../.github/scripts/main-tests.test.mjs)、前端测试与构建，运行 `./internal/...` 和 `./acceptance` 的 Go 测试和静态检查 |
 | [Viewer](../.github/workflows/viewer.yml) | 改动 `viewer/**`、`viewer-*`、`.github/workflows/viewer*.yml` 或 `version.mjs` | 一次 Gradle 调用运行单元测试、编译设备测试、构建未签名 Release APK。日常与手动运行均不分发 APK，也不在模拟器执行设备测试 |
-| [Desktop](../.github/workflows/desktop.yml) | 仅改动 `viewer/**`、`viewer-*`、`.github/workflows/viewer*.yml`、`README.md` 或 `docs/**` 时跳过 | macOS 和 Windows 并行执行前端测试和构建，先单独运行 `TestSwitchAndRestore` 验收真实应用，再跳过该用例运行其余原生测试。启动失败即可停止，一端失败时取消另一端。日常和手动构建都跳过内嵌 Viewer 作业 |
+| [Desktop](../.github/workflows/desktop.yml) | 仅改动 `viewer/**`、`viewer-*`、`.github/workflows/viewer*.yml`、`README.md` 或 `docs/**` 时跳过 | 默认在 Intel Mac 和 Windows 上并行测试和构建。先运行 `TestSwitchAndRestore` 验收真实应用，再跳过该用例运行其余原生测试。一端失败时另一端继续，发布仍要求两端都通过。日常和手动构建都跳过内嵌 Viewer 作业 |
 
 两端日常构建可并行，改动共用的 `version.mjs` 会同时验证两端。每个工作流收到新的 `main` 推送时取消被取代的日常运行。手动任务和分支重跑按运行编号隔离，标签发布共用独立并发组。
 
-手动运行 Desktop 可按架构下载[开发版安装包](#安装包与校验)，产物名含提交号。需要验证 Android 时另行运行 Viewer。
+手动运行 `gh workflow run desktop.yml --ref 分支名` 默认使用 `native`，可按架构下载[开发版安装包](#安装包与校验)，产物名含提交号。Windows 使用 `windows-2025-vs2026`。手动原生构建时 Windows 在独立临时工作库中连续验收三轮，每轮启动、关闭、重开，共六次启动。每轮都须通过。日常推送和标签构建各验收一轮。需要验证 Android 时另行运行 Viewer。
 
-**Mac 集中打包试验**　手动运行 `gh workflow run desktop.yml --ref 分支名 -f build_mode=mac-cross`。排队较久时可选 `build_mode=mac-cross-intel`，只为本次试验指定 Intel Mac，仓库变量保持原值。默认的 `native` 仍在各自平台并行构建。一台 Mac 复用同一份前端产物，制作两种 DMG，并用[固定版本的 Zig](../.github/scripts/cross-windows.sh) 交叉编译 Windows x64 ZIP 和独立验收程序。Windows 作业核对两份文件的 SHA-256，解压后直接运行验收，覆盖 WebP、两次启动和工作库恢复。开发版 ZIP 在 `trial-windows-<提交号>` 产物中，验收程序放在 ZIP 外。试验不签发 Viewer、不发布，也不能替代主分支的原生完整测试。对照时分别记录 Mac 排队、编译和 Windows 验收耗时。
+**Mac 集中打包试验**　手动运行 `gh workflow run desktop.yml --ref 分支名 -f build_mode=mac-cross` 选择 ARM64 Mac，`build_mode=mac-cross-intel` 选择 Intel Mac。选项仅影响本次试验，独立于原生构建的仓库变量。一台 Mac 复用同一份前端产物，制作两种 DMG，并用[固定版本的 Zig](../.github/scripts/cross-windows.sh) 交叉编译 Windows x64 ZIP 和独立验收程序。Windows 作业核对两份文件的 SHA-256，解压后直接运行验收，覆盖 WebP、两次启动和工作库恢复。开发版 ZIP 在 `trial-windows-<提交号>` 产物中，验收程序放在 ZIP 外。试验不签发 Viewer、不发布，也不能替代主分支的原生完整测试。对照时分别记录 Mac 排队、编译和 Windows 验收耗时。
 
 **标签复用源码测试**　[发布前检查](../.github/scripts/main-tests.mjs)按[发布范围](#选择发布方式)核对本仓库 `main` 上同一完整提交号的推送或手动运行。按最近更新时间取每个工作流的结果，排除集中打包试验。缺少成功运行、对应平台或必需步骤时，在签名前停止。路径过滤导致漏跑时，在该提交仍为 `main` 最新提交时手动补跑，再继续发布。修改步骤名称时同步核对检查脚本，执行 `node --test .github/scripts/main-tests.test.mjs`。
 
 Desktop 和 Viewer 完整验证通过后记录[测试环境](../.github/scripts/test-environment.mjs)。同一提交固定工作流和依赖锁文件，标签另对照平台、架构、运行器镜像、Node、Java 和桌面端的 Go 与 C 编译器版本。只有匹配的作业能跳过重复的前端、Go 或 Viewer 源码测试。记录过期、缺失、重复或环境变化时在对应平台补测。标签仍按正式配置构建，桌面每个平台都验证实际程序的启动、重开、版本和旧库恢复。签名、内嵌内容、安装包校验始终保留。
 
-**macOS 排队超时**　若 GitHub 明确提示 ARM64 运行器容量不足，先重跑受影响的作业。连续未分配机器时，可临时将仓库 Actions 变量 `UCM_MACOS_INTEL` 设为 `true`，再触发 Desktop。此时在 GitHub 的 `macos-26-intel` 上原生启动验收，交叉编译 Apple 芯片包。每次只用一台 Mac，两个架构的签名、架构和镜像校验保持不变。若要发布，确认同一提交的构建通过后再推标签，等发布完成再还原变量。未设置或值为其他内容时使用 `macos-latest`。实际应用测试只覆盖构建机的原生架构。
+**Mac 运行器**　为降低 ARM64 托管机容量不足导致的排队超时风险，原生并行构建默认使用 `macos-26-intel`。需要改用 Apple 芯片时，将仓库 Actions 变量 `UCM_MACOS_INTEL` 设为 `false` 使用 `macos-latest`。每次只用一台 Mac，实际启动验收覆盖本机架构，另一架构交叉编译。两种 DMG 都做架构、签名和镜像校验。切换平台后须在所选平台上通过同一提交的主分支检查，发布完成前保持设置一致。
 
 ## 版本与发布
 

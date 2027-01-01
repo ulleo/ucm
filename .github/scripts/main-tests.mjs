@@ -3,7 +3,7 @@ import { appendFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 // 只接受本仓库 main 上同一提交的日常运行或手动补跑。不能只查最近的成功记录。
-export function mainTests({ repo, sha, mode, intel }, api) {
+export function mainTests({ repo, sha, mode, intel = true }, api) {
   if (!['joint', 'published', 'standalone'].includes(mode)) throw new Error('未知发布方式')
   const mac = intel ? 'macos-26-intel' : 'macos-latest'
   const workflows = {
@@ -11,7 +11,7 @@ export function mainTests({ repo, sha, mode, intel }, api) {
       'Run go test ./internal/... ./acceptance', 'Run go vet ./internal/... ./acceptance'] },
   }
   if (mode !== 'standalone') workflows.desktop = {
-    labels: ['windows-latest', mac], steps: ['Run npm test', '验收产物启动、重开与旧库恢复', '验证其余桌面功能'],
+    labels: ['windows-2025-vs2026', mac], steps: ['Run npm test', '验收产物启动、重开与旧库恢复', '验证其余桌面功能'],
   }
   if (mode !== 'published') workflows.viewer = {
     labels: ['ubuntu-latest'], steps: ['验证 Viewer 签名和版本规则', '运行单元测试并编译设备测试，开发构建同时验收未签名的 Release'],
@@ -49,7 +49,7 @@ export function mainTests({ repo, sha, mode, intel }, api) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { GITHUB_REPOSITORY: repo, GITHUB_SHA: sha, UCM_VIEWER_MODE: mode, UCM_MACOS_INTEL } = process.env
-  const tested = mainTests({ repo, sha, mode, intel: UCM_MACOS_INTEL === 'true' }, path =>
+  const tested = mainTests({ repo, sha, mode, intel: UCM_MACOS_INTEL?.toLowerCase() !== 'false' }, path =>
     JSON.parse(execFileSync('gh', ['api', `repos/${repo}/actions/${path}`], { encoding: 'utf8' })))
   appendFileSync(process.env.GITHUB_OUTPUT, 'tested=' + tested.join(',') + '\n')
 }
