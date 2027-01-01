@@ -43,7 +43,14 @@ const start = ref<HTMLButtonElement>()
 const actions = ref<HTMLElement>()
 const sections = ref<HTMLElement>()
 const infoPanel = ref<HTMLElement>()
-let restoreFocus = false
+// History can reopen this chapter without another click. Keep its focus
+// behavior until a fresh chapter selection replaces the forward history.
+let keyboardChapter = false
+
+function openChapter(bookId: string, keyboard = false) {
+  keyboardChapter = keyboard
+  emit('chapter', bookId)
+}
 
 function focusSection() {
   const tab = sections.value?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')
@@ -64,6 +71,7 @@ function handleKey(key: string): boolean {
   const grid = series.value && !showInfo.value ? list.value : undefined
   const active = document.activeElement
   const item = grid?.contains(active) ? active?.closest('article') : null
+  const index = grid && item ? Array.prototype.indexOf.call(grid.children, item) : -1
   const onAction = actions.value?.contains(active)
   const onSection = series.value && sections.value?.contains(active)
   if (key === 'Enter' || key === ' ') {
@@ -74,9 +82,8 @@ function handleKey(key: string): boolean {
     if (item && active instanceof HTMLButtonElement && active.matches('.thumb')) {
       if (key === ' ') item.querySelector<HTMLButtonElement>('.read-chapter')?.click()
       else {
-        restoreFocus = true
         active.blur()
-        active.click()
+        openChapter(props.card.members[index].bookId, true)
       }
       return true
     }
@@ -118,7 +125,6 @@ function handleKey(key: string): boolean {
     return true
   }
   if (!key.startsWith('Arrow') && key !== 'Home' && key !== 'End') return false
-  const index = item ? Array.prototype.indexOf.call(grid.children, item) : -1
   const resume = index < 0 && key.startsWith('Arrow') ? grid.querySelector<HTMLElement>('.active') : null
   const target = resume && inView(grid, resume) ? resume : grid.children[gridTarget(grid, index, key)]
   if (key === 'ArrowUp' && item && target === item) {
@@ -166,16 +172,15 @@ watch(() => props.chapter, async (chapter, previous) => {
   const grid = list.value
   if (!grid || chapter !== props.chapter) return
   if (chapter) {
-    if (restoreFocus && document.activeElement === document.body) focusReading()
+    if (keyboardChapter && (document.activeElement === document.body || grid.contains(document.activeElement))) focusReading()
     return
   }
   const item = grid.children[props.card.members.findIndex(m => m.bookId === previous)] as HTMLElement | undefined
   if (item && !inView(grid, item)) locate(previous)
-  if (restoreFocus && (document.activeElement === document.body || actions.value?.contains(document.activeElement))) {
+  if (keyboardChapter && (document.activeElement === document.body || actions.value?.contains(document.activeElement))) {
     const button = item?.querySelector<HTMLButtonElement>('.thumb')
     if (button) focusItem(button)
   }
-  restoreFocus = false
 })
 </script>
 
@@ -261,7 +266,7 @@ watch(() => props.chapter, async (chapter, previous) => {
             <article v-for="m in card.members" :key="m.bookId"
                      :class="{ active: current === m.bookId, done: state.visitFor(m)?.completed }">
               <button class="thumb" :title="'查看详情 · ' + m.title" :aria-label="'查看详情 · ' + m.title"
-                      @click="emit('chapter', m.bookId)">
+                      @click="openChapter(m.bookId)">
                 <Cover :src="coverUrl(sourceKey, epoch, m.cover || m.bookId)" />
                 <span><Icon name="info" /></span>
               </button>
