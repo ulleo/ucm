@@ -248,7 +248,7 @@ jobs:
             if (!(Test-Path "../build/$file" -PathType Leaf)) { throw "ZIP 缺少 $file" }
           }
           $env:UCM_EXPECT_VERSION = "dev-" + $env:GITHUB_SHA.Substring(0, 7)
-          & ../build/acceptance.test.exe -test.v -test.timeout 6m
+          & ../build/acceptance.test.exe '-test.v' '-test.timeout=6m'
 
   publish:
     needs: [viewer, desktop]
