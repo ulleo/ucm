@@ -565,18 +565,20 @@ class ConnectionTest {
             val connection = probe(Endpoint("127.0.0.1", pc.port)).connect()
             suspend fun offer(code: Long, app: String = BuildConfig.APPLICATION_ID): Update? {
                 pc.enqueue(MockResponse().setBody("""{"applicationId":"$app","versionCode":$code,
-                    "versionName":"0.2.0-preview.1+20261228.1","preview":true,"notes":"电视：改善遥控器选章",
+                    "versionName":"0.2.0-preview.1+20261228.1","preview":true,"notes":"手机支持 1.2.3。\n电视改善遥控器选章。",
                     "size":3,"sha256":"abc","connectionMin":1,"connectionMax":1,"readingMin":1,"readingMax":1}"""))
                 return connection.newerUpdate("saved")
             }
             val local = BuildConfig.VERSION_CODE.toLong()
             val preview = checkNotNull(offer(local + 1))
-            assertEquals("可更新至预览版 0.2.0-preview.1+20261228.1\n电视：改善遥控器选章", preview.notice)
+            val notes = "手机支持 1.2.3。\n电视改善遥控器选章。"
+            assertEquals(notes, preview.notes)
+            assertEquals("可更新至预览版 0.2.0-preview.1+20261228.1\n$notes", preview.notice)
             val dev = preview.copy(versionName = "dev-abc1234+20261228.2", preview = false)
-            val trial = dev.copy(versionName = "0.1.0-dev+20261228.3", notes = "本机试用版")
-            assertEquals("可更新至试用版 0.1.0-dev+20261228.3\n本机试用版", trial.notice)
+            val trial = dev.copy(versionName = "0.1.0-dev+20261228.3", notes = "本机试用版\n$notes")
+            assertEquals("可更新至试用版 0.1.0-dev+20261228.3\n本机试用版\n$notes", trial.notice)
             assertEquals("试用版", versionChannel(trial.versionName))
-            assertEquals("可更新至开发版 dev-abc1234+20261228.2\n电视：改善遥控器选章", dev.notice)
+            assertEquals("可更新至开发版 dev-abc1234+20261228.2\n$notes", dev.notice)
             assertEquals("正式版", dev.copy(versionName = "0.2.0+20261228.3").channel)
             assertNull(offer(local))
             assertNull(offer(local - 1))

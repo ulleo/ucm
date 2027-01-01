@@ -48,10 +48,13 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.*
+import androidx.compose.ui.text.style.TextIndent
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.ulleo.ucm.viewer.shelf.scrollableText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.tv.material3.Button as TVButton
@@ -103,6 +106,8 @@ internal fun ConnectionPanel(model: ViewerModel, tv: Boolean, permitted: Boolean
                 Spacer(Modifier.height(8.dp))
                 Hint(subtitle)
                 Spacer(Modifier.height(18.dp))
+                // Keep About reachable without moving focus through the address editor.
+                if (step == Panel.Computers) Box(Modifier.width(144.dp)) { AboutEntry() }
             }
             val body: @Composable ColumnScope.() -> Unit = {
                 if (!wide) Column { description() }
@@ -155,6 +160,7 @@ private fun ConnectionForm(model: ViewerModel, step: Panel, permitted: Boolean, 
         step == Panel.Password -> Password(model)
         step == Panel.Settings -> TelevisionSettings(model)
     }
+    if (step == Panel.Computers && !LocalTV.current) AboutEntry(compact = true)
 }
 
 @Composable
@@ -218,7 +224,7 @@ private fun Section(title: String) {
 }
 
 @Composable
-private fun Action(
+internal fun Action(
     title: String,
     modifier: Modifier = Modifier,
     primary: Boolean = false,
@@ -477,9 +483,24 @@ private fun Password(model: ViewerModel) {
 }
 
 @Composable
+private fun SettingsHeading(title: String, modifier: Modifier = Modifier) {
+    if (LocalTV.current) {
+        Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.semantics { heading() }, color = colors.primary,
+                fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+            HorizontalDivider(Modifier.weight(1f))
+        }
+    } else {
+        Text(title, modifier.semantics { heading() }, color = colors.primary, style = MaterialTheme.typography.titleSmall)
+    }
+}
+
+@Composable
 private fun ComputerInfo(saved: Login) {
     val session = saved.session
-    Section(session.computerName)
+    if (LocalTV.current) SettingsHeading("电脑连接  ·  ${session.computerName}", Modifier.padding(top = 8.dp))
+    else Section(session.computerName)
     val label = when {
         saved.backupAddress == null -> ""
         saved.useBackup -> "备用地址  ·  "
@@ -520,7 +541,7 @@ private fun PhoneSettings(model: ViewerModel) {
             PhoneMessage(model.message)
             key(saved) {
                 PhoneConnectionHeading(!model.busy, model::deleteConnection) {
-                    Text("电脑连接", color = colors.primary, style = MaterialTheme.typography.titleSmall)
+                    SettingsHeading("电脑连接")
                 }
             }
             Surface(shape = shape) {
@@ -535,8 +556,7 @@ private fun PhoneSettings(model: ViewerModel) {
                     }
                 }
             }
-            Text("应用", Modifier.padding(top = 8.dp), color = colors.primary,
-                style = MaterialTheme.typography.titleSmall)
+            SettingsHeading("应用", Modifier.padding(top = 8.dp))
             Surface(shape = shape) {
                 Column {
                     PhoneModePicker(model)
@@ -545,25 +565,22 @@ private fun PhoneSettings(model: ViewerModel) {
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant)
                     PrefetchPicker(model)
                     HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant)
-                    PhoneVersion(model)
-                    if (model.update != null) {
-                        Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)) { AvailableUpdate(model) }
-                    }
+                    AboutEntry()
                 }
             }
             Hint("界面选择和阅读记录只保存在本机。")
+            VersionSettings(model)
             key(saved) { PhoneLogout(Modifier.align(Alignment.CenterHorizontally), !model.busy, onConfirm = model::logout) }
         }
     }
 }
 
 @Composable
-private fun PhoneVersion(model: ViewerModel) {
+private fun PhoneVersion(busy: Boolean, onCheck: () -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth().padding(12.dp)) {
         val stack = maxWidth < 260.dp * LocalDensity.current.fontScale
         val checkUpdate: @Composable (Modifier) -> Unit = { layout ->
-            TextButton(model::checkUpdate, layout, enabled = !model.busy) { Text("检查更新") }
+            TextButton(onCheck, layout, enabled = !busy) { Text("检查更新") }
         }
         Column {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -716,34 +733,81 @@ private fun TelevisionSettings(model: ViewerModel) {
     if (model.remote != null) Action("返回书架", primary = true, onClick = model::back)
     Action("重新连接", enabled = !model.busy, onClick = model::retry)
     Action("更换地址", enabled = !model.busy, onClick = model::changeAddress)
+    SettingsHeading("阅读", Modifier.padding(top = 8.dp))
     CacheSizePicker(model)
     PrefetchPicker(model)
-    Section("ucm Viewer")
-    Hint("${versionChannel(BuildConfig.VERSION_NAME)}  ·  ${BuildConfig.VERSION_NAME}")
-    Action("检查更新", enabled = !model.busy, onClick = model::checkUpdate)
-    AvailableUpdate(model)
-    if (model.busy) Action("取消", onClick = model::back)
+    VersionSettings(model)
+    HorizontalDivider(Modifier.padding(top = 8.dp))
+    AboutEntry()
     HorizontalDivider(Modifier.padding(vertical = 10.dp))
     Hint(logoutHint)
     Action("退出登录", enabled = !model.busy, onClick = model::logout)
 }
 
 @Composable
-private fun AvailableUpdate(model: ViewerModel) {
-    model.update?.let { info ->
-        if (LocalTV.current) Section("${info.channel}  ·  ${info.versionName}")
-        else {
-            HorizontalDivider(color = colors.outlineVariant)
-            Text("可更新至${info.channel}", style = MaterialTheme.typography.titleSmall)
-            Hint(info.versionName)
-        }
-        Hint(info.notes)
-        if (model.installer == null) {
-            Action("下载更新", primary = true, enabled = !model.busy, onClick = model::download)
-        } else {
-            Install(model)
+internal fun VersionSettings(model: ViewerModel) {
+    SettingsHeading("版本更新", Modifier.padding(top = 8.dp))
+    if (LocalTV.current) {
+        Hint("当前${versionChannel(BuildConfig.VERSION_NAME)}  ·  ${BuildConfig.VERSION_NAME}")
+        Action("检查更新", enabled = !model.busy, onClick = model::checkUpdate)
+        if (model.busy) Action("取消", onClick = model::back)
+        model.update?.let { AvailableUpdate(model, it) }
+    } else {
+        PhoneUpdateCard(model.busy, model::checkUpdate) { action ->
+            model.update?.let { info ->
+                Column(Modifier.padding(horizontal = 16.dp).padding(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)) { AvailableUpdate(model, info, action) }
+            }
         }
     }
+}
+
+@Composable
+internal fun PhoneUpdateCard(busy: Boolean, check: () -> Unit, content: @Composable (Modifier) -> Unit) {
+    val download = remember { BringIntoViewRequester() }
+    var checking by remember { mutableStateOf(false) }
+    Surface(shape = RoundedCornerShape(16.dp)) {
+        Column {
+            PhoneVersion(busy) {
+                checking = true
+                check()
+            }
+            content(Modifier.bringIntoViewRequester(download))
+        }
+    }
+    // Refreshing can briefly remove the notes and clamp the scroll position.
+    // Only a manual check should move the viewport to the resulting button.
+    if (checking && !busy) LaunchedEffect(Unit) {
+        withFrameNanos { }
+        download.bringIntoView()
+        checking = false
+    }
+}
+
+@Composable
+internal fun UpdateNotes(notes: String) {
+    val tv = LocalTV.current
+    val layout = if (tv) Modifier.fillMaxWidth().scrollableText(focusOnlyOnOverflow = true, inset = 8.dp) else Modifier
+    val style = if (tv) MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp, lineHeight = 22.sp)
+        else MaterialTheme.typography.bodySmall
+    val indent = if ("• " in notes) TextIndent(restLine = .9.em) else TextIndent.None
+    Text(notes, layout, color = colors.onSurfaceVariant, style = style.copy(textIndent = indent))
+}
+
+@Composable
+internal fun AvailableUpdate(model: ViewerModel, info: Update, download: Modifier = Modifier) {
+    if (LocalTV.current) Section("可更新至${info.channel}  ·  ${info.versionName}")
+    else {
+        HorizontalDivider(color = colors.outlineVariant)
+        Text("可更新至${info.channel}", style = MaterialTheme.typography.titleSmall)
+        Hint(info.versionName)
+    }
+    if (model.installer == null) {
+        Action("下载更新", download, primary = true, enabled = !model.busy, onClick = model::download)
+    } else {
+        Install(model)
+    }
+    UpdateNotes(info.notes)
 }
 
 @Composable
@@ -755,7 +819,19 @@ private fun Install(model: ViewerModel) {
     }
     Hint(if (LocalTV.current) "校验已通过。请在系统提示中确认安装。如电视禁止安装，请在电脑导出 APK 后手动覆盖。"
         else "校验已通过。请在系统提示中确认安装。")
-    Action("安装更新", primary = true) {
+    val action = if (LocalTV.current) {
+        val focus = remember { FocusRequester() }
+        LaunchedEffect(apk) { focus.requestFocus() }
+        Modifier.focusRequester(focus)
+    } else {
+        val button = remember { BringIntoViewRequester() }
+        LaunchedEffect(apk) {
+            withFrameNanos { }
+            button.bringIntoView()
+        }
+        Modifier.bringIntoViewRequester(button)
+    }
+    Action("安装更新", action, primary = true) {
         runCatching {
             if (context.packageManager.canRequestPackageInstalls()) {
                 install.launch(model.device.install(apk))
