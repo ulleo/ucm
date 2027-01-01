@@ -71,7 +71,9 @@ node package.mjs --test -count=1 ./...
 
 [启动测试](../acceptance/launch_test.go)在导入和整理后各启动一次应用。每次至少运行 10 秒，检查界面成功调用 `Resume` 并正常退出，再核对启动日志和系统版本字段。macOS 另查签名和最低系统版本，Windows 另查本进程的可见主窗口。
 
-[Windows 验收](../acceptance/launch_windows_test.go)两次共用隔离的 `APPDATA/ucm.exe`。主进程退出后 WebView2 仍可能写入。Go 清理临时目录前先清理这个目录，仅对目录非空、共享冲突和拒绝访问每 100 毫秒重试，最长 5 秒。持续占用和其他错误会让验收失败。用 `TestWebViewProfileCleanup` 验证重试边界，用开启启动验收的 `TestSwitchAndRestore` 验证启动、退出和恢复。
+[Windows 验收](../acceptance/launch_windows_test.go)每轮启动前记下日志位置。主窗口可见时 WebView2 可能还在恢复。启动满 10 秒后，等新增的完整日志行出现 `app_start` 和同会话的 `Resume/ok`、本进程主窗口可见，再请求关闭。启动等待合计最多 75 秒，退出另限 30 秒。恢复报错、超时或提前退出时报告轮次和失败阶段。用 [TestWaitForRestore](../acceptance/launch_ready_test.go) 验证迟到的日志、旧会话、错误和超时，用开启启动验收的 `TestSwitchAndRestore` 验证实际应用。
+
+两次启动共用隔离的 `APPDATA/ucm.exe`。主进程退出后 WebView2 仍可能写入。Go 清理临时目录前先清理这个目录，仅对目录非空、共享冲突和拒绝访问每 100 毫秒重试，最长 5 秒。持续占用和其他错误会让验收失败。用 `TestWebViewProfileCleanup` 验证重试边界。
 
 ### 定位扫描或打包耗时
 
