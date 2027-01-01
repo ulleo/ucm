@@ -284,7 +284,8 @@ function hotkey(event: KeyboardEvent) {
   if (showHelp.value) return
   if (metaKey || ctrlKey ? key.toLowerCase() === 'k' : !editing && key === '/') {
     event.preventDefault()
-    search.value?.focus()
+    const origin = document.activeElement
+    search.value?.focusFrom(origin instanceof HTMLButtonElement && area.value?.contains(origin) ? origin : undefined)
     return
   }
   if (editing || metaKey || ctrlKey) return

@@ -7,6 +7,7 @@ import Icon from './ShelfIcon.vue'
 const props = defineProps<{ sourceKey: string; epoch: string; query: string; tags: Tag[] }>()
 const emit = defineEmits<{ search: [query: string, tags: Tag[]]; clear: []; error: [error: unknown] }>()
 const field = ref<HTMLInputElement>()
+let returnTo: HTMLElement | undefined
 const menu = ref<HTMLElement>()
 const open = ref(false)
 const draft = ref('')
@@ -29,11 +30,21 @@ function focus() {
   field.value?.focus()
 }
 
+function focusFrom(origin?: HTMLElement) {
+  if (!open.value) returnTo = origin
+  focus()
+}
+
 function dismiss() {
   if (!open.value) return false
   open.value = false
+  // Restore before submit so the shelf can save its position. A click or
+  // Tab out of the field already chose a different focus target.
+  const restore = document.activeElement === field.value ? returnTo : undefined
+  returnTo = undefined
   field.value?.blur()
   reset()
+  restore?.focus({ preventScroll: true })
   return true
 }
 
@@ -102,7 +113,7 @@ watch([open, draft, () => props.epoch], ([active, text, epoch], _, onCleanup) =>
   })
 })
 
-defineExpose({ focus, dismiss })
+defineExpose({ focusFrom, dismiss })
 </script>
 
 <template>
