@@ -1,4 +1,5 @@
 name: Desktop
+run-name: ${{ inputs.mac_cross && 'Mac 集中打包试验' || '' }}
 
 'on':
   workflow_dispatch:
@@ -29,6 +30,9 @@ concurrency:
 
 jobs:
   viewer:
+    permissions:
+      contents: read
+      actions: read
     # 开发构建不内嵌 APK，Android 变更由独立 Viewer 工作流验证。
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created
     uses: ./.github/workflows/viewer-build.yml
@@ -56,7 +60,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(inputs.mac_cross && '["mac"]' || '["windows","mac"]') }}
     # ARM64 托管机容量不足时，可临时用 Intel 跑原生验收。仍只排一个 macOS 作业。
-    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || vars.UCM_MACOS_INTEL == 'true' && 'macos-26-intel' || 'macos-latest' }}
+    runs-on: &runner-label ${{ matrix.os == 'windows' && 'windows-latest' || vars.UCM_MACOS_INTEL == 'true' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -80,8 +84,16 @@ jobs:
           go-version: '1.27.x'
           cache-dependency-path: go.sum
       - run: npm ci
-      - run: npm test
+      - name: 核对桌面测试环境
         if: ${{ !inputs.mac_cross }}
+        id: tests
+        env:
+          TESTED: ${{ needs.viewer.outputs.tested }}
+          LABEL: *runner-label
+        shell: bash
+        run: node .github/scripts/test-environment.mjs desktop "$LABEL"
+      - run: npm test
+        if: ${{ !inputs.mac_cross && steps.tests.outputs.reuse != 'true' }}
       - uses: actions/download-artifact@v8
         if: needs.viewer.outputs.manifest != ''
         with:
@@ -101,16 +113,24 @@ jobs:
           fi
       - name: 构建本地桌面应用
         run: npm run package
-      - name: 验证桌面功能、产物启动、重开与旧库恢复
-        if: ${{ !inputs.mac_cross }}
+      - name: 验收产物启动、重开与旧库恢复
         env:
           EHV_TEST_LAUNCH: '1'
-        run: node package.mjs --test -count=1 ./...
-      - name: 验收试验包的启动、重开与旧库恢复
-        if: inputs.mac_cross
+        shell: bash
+        run: |
+          node package.mjs --test -count=1 -v -run '^TestSwitchAndRestore$' ./acceptance | tee build/launch.log
+          grep -q '^--- PASS: TestSwitchAndRestore ' build/launch.log
+      - name: 验证其余桌面功能
+        if: ${{ !inputs.mac_cross && steps.tests.outputs.reuse != 'true' }}
         env:
           EHV_TEST_LAUNCH: '1'
-        run: node package.mjs --test -count=1 -run '^TestSwitchAndRestore$' ./acceptance
+        run: node package.mjs --test -count=1 -skip '^TestSwitchAndRestore$' ./...
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'branch' && !inputs.mac_cross
+        with:
+          name: ${{ steps.tests.outputs.name }}
+          path: build/test-environment.json
+          if-no-files-found: error
       - name: 交叉编译 Windows x64 应用与验收程序
         if: github.event_name == 'workflow_dispatch' && inputs.mac_cross
         id: cross
@@ -152,6 +172,24 @@ jobs:
               throw "ZIP 内容与验收文件不一致 $file"
             }
           }
+      - name: 记录验收的安装包及内嵌 Viewer 摘要
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        working-directory: build
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            shasum -a 256 ucm-macOS-arm64.dmg ucm-macOS-x64.dmg > verified-mac.sha256
+            (cd viewer && shasum -a 256 ucm-viewer.apk ucm-viewer.json) >> verified-mac.sha256
+          else
+            sha256sum ucm.zip > verified-windows.sha256
+            (cd viewer && sha256sum ucm-viewer.apk ucm-viewer.json) >> verified-windows.sha256
+          fi
+      - uses: actions/upload-artifact@v7
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          name: ucm-verified-${{ matrix.os }}-${{ github.sha }}
+          path: build/verified-${{ matrix.os }}.sha256
+          if-no-files-found: error
       - uses: actions/upload-artifact@v7
         if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'macOS'
         with:
@@ -246,6 +284,7 @@ jobs:
           test -s ucm-macOS-arm64.dmg
           test -s ucm-macOS-x64.dmg
           test -s ucm.zip
+          sha256sum --check --strict verified-mac.sha256 verified-windows.sha256
           printf '%s  ucm-viewer.apk\n%s  ucm-viewer.json\n' "$VIEWER_APK" "$VIEWER_MANIFEST" | sha256sum --check --strict
           arm="ucm-$tag-macOS-arm64.dmg"
           intel="ucm-$tag-macOS-x64.dmg"

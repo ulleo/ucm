@@ -23,6 +23,9 @@ concurrency:
 
 jobs:
   viewer:
+    permissions:
+      contents: read
+      actions: read
     if: github.event.deleted != true && (github.event_name != 'push' || github.ref_type != 'tag' || github.event.created)
     uses: ./.github/workflows/viewer-build.yml
     secrets:
