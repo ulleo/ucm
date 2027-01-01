@@ -161,7 +161,7 @@ macOS 分开存储系统版本和构建号。Windows 将两者组成四段数字
 
 手动运行 Desktop 或推送桌面版本标签，会生成 Apple 芯片和 Intel 各一份 DMG，以及一份 Windows x64 ZIP。macOS 的启动和重开测试仅在构建机原生架构上运行。`package.mjs` 总写入 `build/ucm.app`，因此先封装验收过的本机应用，再复用前端产物交叉编译另一架构。
 
-- macOS 用 `lipo -archs` 核对单一架构。`arm64` 对应 Apple 芯片，Go 的 `amd64` 对应 Intel 的 `x86_64` 和文件名中的 `x64`。用 `codesign --verify --strict` 验证签名，`hdiutil verify` 验证各自的镜像。
+- macOS 用 `lipo -archs` 核对单一架构。`arm64` 对应 Apple 芯片，Go 的 `amd64` 对应 Intel 的 `x86_64` 和文件名中的 `x64`。用 `codesign --verify --strict` 验证签名，`hdiutil verify` 验证各自的镜像。仅 `hdiutil create` 明确返回 `Resource busy` 时，依次等 3 秒、6 秒重试创建。签名、校验或其他错误立即失败。集中打包试验在制作 DMG 前先上传 Windows 文件，镜像失败时仍可验收该 ZIP，整轮仍判失败。
 - Windows 解压 ZIP，比对可执行文件、许可证和 libwebp 许可文件的摘要。
 - 桌面发布先取得已验证的 Viewer 清单，等两个平台都验收通过后再发布。每个平台分别记录安装包和封装时使用的 APK、清单的 SHA-256。发布前核对两份记录、标签对象、提交、`main` 合入状态和上次发布。部分重跑更换了 APK 或清单时，旧安装包无法通过核对，须重新封装并验收。发布说明见[选择发布方式](#选择发布方式)。
 

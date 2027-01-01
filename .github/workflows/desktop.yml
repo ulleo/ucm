@@ -46,7 +46,7 @@ jobs:
   desktop:
     needs: viewer
     outputs:
-      trial_digest: ${{ steps.cross.outputs.digest }}
+      trial_digest: ${{ steps.upload_trial.outcome == 'success' && steps.cross.outputs.digest || '' }}
     # 仅开发构建允许跳过 Viewer。发布缺清单时在版本检查步骤报错。
     if: >-
       !cancelled() && github.event.deleted != true &&
@@ -136,6 +136,16 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && startsWith(inputs.build_mode, 'mac-cross')
         id: cross
         run: bash .github/scripts/cross-windows.sh
+      - uses: actions/upload-artifact@v7
+        id: upload_trial
+        if: steps.cross.outcome == 'success'
+        with:
+          name: trial-windows-${{ github.sha }}
+          path: |
+            build/ucm.zip
+            build/acceptance.test.exe
+          compression-level: 0
+          if-no-files-found: error
       - name: 分别制作 Apple 芯片和 Intel 安装镜像
         if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'macOS'
         run: |
@@ -159,7 +169,16 @@ jobs:
             codesign --verify --strict --verbose "$image/ucm.app"
             ln -s /Applications "$image/Applications"
             cp LICENSE "$image/LICENSE.txt"
-            hdiutil create -volname ucm -srcfolder "$image" -fs HFS+ -format UDZO "$dmg"
+            # 只重试镜像创建时明确的临时占用，不重编译，不重试签名和校验错误。
+            for attempt in 1 2 3; do
+              if result=$(LC_ALL=C hdiutil create -ov -volname ucm -srcfolder "$image" -fs HFS+ -format UDZO "$dmg" 2>&1); then
+                echo "$result"
+                break
+              fi
+              echo "$result" >&2
+              if [[ "$result" != *"hdiutil: create failed - Resource busy" || $attempt == 3 ]]; then exit 1; fi
+              sleep $((attempt * 3))
+            done
             hdiutil verify "$dmg"
           done
       - name: 制作并核验 Windows x64 压缩包
@@ -212,18 +231,10 @@ jobs:
           path: build/ucm.zip
           compression-level: 0
           if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        if: startsWith(inputs.build_mode, 'mac-cross')
-        with:
-          name: trial-windows-${{ github.sha }}
-          path: |
-            build/ucm.zip
-            build/acceptance.test.exe
-          compression-level: 0
-          if-no-files-found: error
 
   windows-trial:
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && startsWith(inputs.build_mode, 'mac-cross') && needs.desktop.result == 'success' }}
+    # DMG 失败仍可验证已上传的试验包。整个工作流保留 Mac 失败结果。
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && startsWith(inputs.build_mode, 'mac-cross') && needs.desktop.outputs.trial_digest != '' }}
     needs: desktop
     runs-on: windows-latest
     timeout-minutes: 10
