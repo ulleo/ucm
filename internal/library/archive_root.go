@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"errors"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/ulleo/ucm/internal/cbz"
 	"github.com/ulleo/ucm/internal/safepath"
@@ -17,6 +19,47 @@ const initialArchiveRoot = "desktop.archive_root"
 
 const rootQuery = `coalesce((SELECT value FROM config WHERE key=?1||':'||manga.gid),
     (SELECT value FROM config WHERE key=?1),'')`
+
+// Fetch registrations in the same snapshot as the books. Older read-only
+// databases can lack both the archive root registry and packed_path.
+func packedColumns(enabled bool) (string, []any) {
+	if !enabled {
+		return "'',''", nil
+	}
+	return `coalesce(m.packed_path,''), CASE WHEN m.packed_path<>'' THEN ` +
+		strings.ReplaceAll(rootQuery, "manga.gid", "m.gid") + ` ELSE '' END`, []any{initialArchiveRoot}
+}
+
+type packedDirScope int
+
+const (
+	packedParent packedDirScope = iota
+	packedGroup
+)
+
+func packedDir(root, packed string, scope packedDirScope) string {
+	if root == "" || packed == "" {
+		return ""
+	}
+	rel, err := filepath.Localize(strings.ReplaceAll(packed, "\\", "/"))
+	if err != nil || rel == "." || strings.Contains(rel, ":") {
+		return ""
+	}
+	if scope == packedGroup {
+		return packedGroupDir(root, rel)
+	}
+	return filepath.Join(root, filepath.Dir(rel))
+}
+
+// rel is already a native path. A series can add a directory below the
+// group. A root-level archive has no group, so keep its library root.
+func packedGroupDir(root, rel string) string {
+	if !filepath.IsAbs(root) {
+		return ""
+	}
+	group, _, _ := strings.Cut(filepath.Dir(rel), string(filepath.Separator))
+	return filepath.Join(root, group)
+}
 
 func archiveRoot(db sqliteReader, gid string) (string, error) {
 	var path string

@@ -7,6 +7,7 @@ import ListPager from './ListPager.vue'
 import ListSort from './ListSort.vue'
 import { orderedItems, useListPage, type ListOrder } from './listView'
 import MangaCover from './MangaCover.vue'
+import PackedFolder from './PackedFolder.vue'
 import SeriesDialog, { type SeriesAction } from './SeriesDialog.vue'
 import SeriesPacking from './SeriesPacking.vue'
 import { states } from './status'
@@ -100,26 +101,27 @@ const { page, pages, visible, list } = useListPage(ordered, order)
 
 <template>
   <section aria-label="系列详情" class="@container flex min-w-0 flex-1 flex-col overflow-hidden bg-white text-sm wrap-anywhere">
-    <header class="flex max-h-[50%] shrink-0 items-start gap-3 overflow-auto border-b border-slate-200 px-4 py-3">
+    <header v-if="series" class="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-slate-200 px-[9px] py-1">
+      <PackedFolder :folders="series.packed_dirs" :disabled="loading || treeUnavailable || !canWrite" />
+      <div class="ml-auto flex items-center gap-1">
+        <template v-if="managing">
+          <button class="text-slate-700 hover:bg-slate-100" :disabled="!canWrite" @click="action = 'rename'">改名</button>
+          <button class="text-rose-800 hover:bg-rose-50" :disabled="!canWrite" @click="action = 'delete'">删除系列</button>
+        </template>
+        <button :class="managing ? 'primary' : 'secondary'" :disabled="!managing && !canWrite" @click="managing = !managing">
+          <UiIcon v-if="!managing" name="settings" />
+          {{ managing ? '完成' : '管理系列' }}
+        </button>
+      </div>
+    </header>
+    <div class="summary flex max-h-[50%] shrink-0 items-start gap-3 overflow-auto border-b border-slate-200 px-4 py-3">
       <MangaCover v-if="cover" :book="cover" :name="node.name" :series-id="id" @reader-error="readerError = $event"
                   :aria-describedby="!writable ? 'series-reading' : undefined" />
       <div class="min-w-0 flex-1">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <h2 class="flex min-w-0 flex-1 basis-36 items-start gap-2 text-lg font-semibold">
-            <span class="mt-1 shrink-0 rounded-md bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800">系列</span>
-            {{ node.name }}
-          </h2>
-          <div v-if="series" class="flex items-center gap-1">
-            <template v-if="managing">
-              <button class="text-slate-700 hover:bg-slate-100" :disabled="!canWrite" @click="action = 'rename'">改名</button>
-              <button class="text-rose-800 hover:bg-rose-50" :disabled="!canWrite" @click="action = 'delete'">删除系列</button>
-            </template>
-            <button :class="managing ? 'primary' : 'secondary'" :disabled="!managing && !canWrite" @click="managing = !managing">
-              <UiIcon v-if="!managing" name="settings" />
-              {{ managing ? '完成' : '管理系列' }}
-            </button>
-          </div>
-        </div>
+        <h2 class="flex items-start gap-2 text-lg font-semibold">
+          <span class="mt-1 shrink-0 rounded-md bg-teal-50 px-2 py-0.5 text-xs font-medium text-teal-800">系列</span>
+          {{ node.name }}
+        </h2>
         <div v-if="series || !writable" class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-slate-600">
           <span v-if="series" class="flex min-w-0 items-center gap-1">
             <UiIcon name="folder" class="size-4" />
@@ -130,11 +132,10 @@ const { page, pages, visible, list } = useListPage(ordered, order)
           <span v-if="packed" class="text-emerald-800">{{ packed }} 本已入库</span>
         </div>
         <p v-if="!writable && cover" id="series-reading" class="mt-2 text-xs text-teal-800">点封面从全系列第一本开始阅读</p>
-        <SeriesPacking v-if="series && !managing" :series="series" :loading="loading || treeUnavailable" />
         <p v-if="series?.description" class="mt-2 whitespace-pre-wrap text-slate-600">{{ series.description }}</p>
         <p v-if="readerError" role="alert" class="mt-1 text-xs text-rose-800">{{ readerError }}</p>
       </div>
-    </header>
+    </div>
     <div v-if="members.length && (series || !writable)"
          class="flex shrink-0 flex-wrap items-center justify-between gap-1 border-b border-slate-200 px-3 py-1.5">
       <ListSort v-model="order" :fields="fields" label="系列成员" />
@@ -169,6 +170,7 @@ const { page, pages, visible, list } = useListPage(ordered, order)
         </li>
       </ul>
     </div>
+    <SeriesPacking v-if="series && !managing" :series="series" :loading="loading || treeUnavailable" />
     <SeriesDialog v-if="series && action" :series="series" :action="action" @close="action = undefined" />
   </section>
 </template>
@@ -188,6 +190,7 @@ section {
   --action: 3rem;
 }
 button.columns { min-height: 2.25rem; border-radius: 0; }
+header button { font-size: 0.8125rem; min-height: 2rem; }
 .readonly .columns { grid-template-columns: minmax(0, 1fr) 3.5rem 1rem; }
 .managing .columns { grid-template-columns: var(--chapter) minmax(0, 1fr) 3.5rem var(--action); }
 .managing button.columns { grid-template-columns: var(--chapter) minmax(0, 1fr) 3.5rem; padding-right: var(--spacing-x); }
@@ -199,9 +202,9 @@ button.remove { width: var(--action); padding-inline: 0; margin-right: var(--ins
     --spacing-x: 0.25rem;
     --action: 2.25rem;
   }
-  header { padding: 0.625rem; }
+  .summary { padding: 0.625rem; }
+  header { padding-inline: 6px; column-gap: 0.375rem; }
   header button { padding-inline: 0.5rem; }
-  header h2 { flex-basis: 7rem; }
   button.columns { font-size: 0.8125rem; }
 }
 </style>

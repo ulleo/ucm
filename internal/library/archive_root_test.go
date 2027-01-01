@@ -410,6 +410,36 @@ func TestRevealPackedFolderUsesHistoricalRootAndBothSeparators(t *testing.T) {
 	}
 }
 
+func TestRevealPackedGroupRechecksRegistrationAndRejectsEscapes(t *testing.T) {
+	s, _ := editSample(t, "")
+	tree, err := s.Tree()
+	if err != nil || len(tree) != 2 || len(tree[1].PackedDirs) != 1 {
+		t.Fatal(tree, err)
+	}
+	dir := tree[1].PackedDirs[0]
+	root := s.Settings().Kavita
+	if dir.Path != filepath.Join(root, "作者") {
+		t.Fatal("旧库未登记根目录时应使用当前书库", dir)
+	}
+	files := library.Dialogs{Library: s, OpenFolder: func(path string) error {
+		t.Fatal("打开了失效或不安全的目录", path)
+		return nil
+	}}
+	for _, rel := range []string{"", "缺失/书.cbz", "作者/../书.cbz", "作者/系列/../../书.cbz", `C:\作者\书.cbz`} {
+		editPack(t, s, "UPDATE manga SET packed_path=?", rel)
+		if err := files.RevealPackedGroup(dir.GID); err == nil {
+			t.Errorf("未拒绝 %q", rel)
+		}
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(dir.Path, "系列")); err != nil {
+		t.Skip(err)
+	}
+	editPack(t, s, "UPDATE manga SET packed_path='作者/系列/书.cbz'")
+	if err := files.RevealPackedGroup(dir.GID); err == nil {
+		t.Fatal("一级目录存在时仍需检查完整登记路径是否越界")
+	}
+}
+
 func TestOnlyScanRestoresOrganizedBookAfterLibrarySwitch(t *testing.T) {
 	s, p := packSetup(t)
 	if _, err := s.Pack("ehv:42"); err != nil {

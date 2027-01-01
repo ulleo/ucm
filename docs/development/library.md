@@ -140,7 +140,9 @@ EhViewer 同步期间，若已入库作品因书库离线或单包路径不安�
 
 在[目录面板](../../frontend/src/DirectoryPanel.vue)中，作品按 GID 去重。整理和识别系列优先处理勾选项，无勾选时处理整目录。刷新目录标签处理整个目录中的 EhViewer 漫画，打包整个目录处理所有作品。目录树筛选限制「重打所选」的候选范围，不改变其余目录操作。选择栏根据页数和树筛选状态说明全选范围，始终对整个目录生效。见[整理测试](../../frontend/src/organize.test.ts)。
 
-可写时，目录面板把整目录操作、独立滚动的勾选清单和底部批量操作分开。部分勾选时可以直接全选或清除。选择栏提供键盘跳转，焦点移到底部后再按 Tab 即可选用操作。整理和标签的勾选数组按操作顺序提交，全选按目录顺序，取消后重选排到末尾。每次选择变化只构建一次 GID 集合，供各行判断勾选状态，避免全选时逐行遍历勾选数组。见[目录勾选和批量标签测试](../../frontend/src/directoryTags.test.ts)。
+[目录树](../../internal/library/tree.go)只为可写工作库中已分组的分类目录返回 `packed_dirs`。按上次登记的书库根和包路径的首层目录去重，根下的 CBZ 直接取书库根。分类和系列共用[目标目录按钮](../../frontend/src/PackedFolder.vue)，路径仅供显示。打开分类目录时按代表作品的 GID 调用 [RevealPackedGroup](../../internal/library/dialogs.go)，重新核对登记，解析并验证物理路径后取分类目录。见[目录测试](../../internal/library/browse_test.go)、[路径检查](../../internal/library/archive_root_test.go)和[操作测试](../../frontend/src/tasks.test.ts)。
+
+可写时，目录面板的勾选清单独立滚动。底部将「刷新目录标签」和「打包整个目录」单独放在一行，标明范围，避免与「重打所选」混淆。部分勾选时可以直接全选或清除。选择栏提供键盘跳转，焦点移到底部后再按 Tab 即可选用操作。整理和标签的勾选数组按操作顺序提交，全选按目录顺序，取消后重选排到末尾。每次选择变化只构建一次 GID 集合，供各行判断勾选状态，避免全选时逐行遍历勾选数组。见[目录勾选和批量标签测试](../../frontend/src/directoryTags.test.ts)。
 
 [指定漫画重打](../../frontend/src/BatchPackDialog.vue)只接受已完成的筛选。列表通过 [RepackCandidates](../../internal/library/list.go) 在同一快照复用列表的查询和排序，取全部页的编号、标题、实际分组、状态和警告标记。树视图按匹配的作品叶子取数，忽略展开状态，多系列按 GID 去重。已有目录勾选时取交集并预选。目标分组取实际保存值，排除空分组和 `_unknown`。目录树刷新中或失败时拒绝使用旧筛选。提交时按候选显示顺序传入勾选编号，只有右侧菜单的「强制转换打包」才开启本次强制转换。见[候选测试](../../internal/library/repack_candidates_test.go)和[界面回归](../../frontend/src/tasks.test.ts)。
 
@@ -152,7 +154,7 @@ EhViewer 同步期间，若已入库作品因书库离线或单包路径不安�
 - [系列识别](../../internal/library/detect.go) 按目标分组生成预览，跳过已在系列中的作品。跨目录系列不参与自动匹配。[系列名](../../internal/library/detect_title.go) 忽略大小写和空白后，只要一方是另一方的前缀即可成为候选。多个候选时需指定具体系列或改名新建。`ApplyDetectedSeries` 会复核预览，预览失效时整批拒绝。
 - [系列目录](../../internal/library/series.go) 由成员实际分组决定，只有空系列使用 `series.target_folder`。一本漫画可加入多个系列，打包按 `manga_series.sort_order, series_id` 取第一条。界面按章序展示不改变该选择。
 - [系列详情](../../frontend/src/SeriesPanel.vue)按全系列章序取首本封面。只读工作库按本目录成员显示本数和已入库数，用[目录树](../../internal/library/tree.go)的 `cover_gid` 定位全系列首本，包含其他目录和待整理成员。树中只传编号，打开详情才[读取封面](../../internal/library/cover.go)。
-- [系列打包](../../frontend/src/SeriesPacking.vue)取 `Series.members` 中已保存实际分组的全部成员，跨目录和分页，不受目录树筛选影响。主按钮走 `StartBatchPack`，核验通过则跳过。`packed_dirs` 按已登记书库根和包的父目录去重，旧记录缺根时回退到当前书库。路径只供显示，打开时按代表作品编号调用 [RevealPacked](../../internal/library/dialogs.go) 重新核对登记和路径。写入、目录树或系列刷新期间停用这两个入口。见[系列测试](../../internal/library/series_test.go)。
+- [系列打包](../../frontend/src/SeriesPacking.vue)取 `Series.members` 中已保存实际分组的全部成员，跨目录和分页，不受目录树筛选影响。主按钮走 `StartBatchPack`，核验通过则跳过。进入「管理系列」后，顶部保留「目标目录」，隐藏底部打包组合按钮。`packed_dirs` 按已登记书库根和包的父目录去重，旧记录缺根时回退到当前书库。路径只供显示，打开时按代表作品编号调用 [RevealPacked](../../internal/library/dialogs.go) 重新核对登记和路径。写入、目录树或系列刷新期间停用这两个入口。见[系列测试](../../internal/library/series_test.go)。
 - [成员关系](../../internal/library/series_members.go) 按作品和系列保存。单章 `1`、范围 `2-3` 均存为 `chapter` 字符串。特典标志 `manga.is_special` 属于作品，编号 `4` 输出为 `SP04`。退出最后一个系列才自动清除此标志。
 - [更新编号](../../frontend/src/SeriesMembership.vue)和回车走同一条 [`ReorderSeries` 调用](../../frontend/src/series.ts)。只提交有变化的 `chapter` 和 `is_special`，同一事务校验成员关系并保存，保留 `manga_series.sort_order`。省略编号沿用原值，空字符串清空编号，`false` 取消特典。[编辑器](../../frontend/src/editor.ts)有编号草稿时不把特典标记单独交给 `SaveManga`。保存失败可重试，其他系列的编号和资料草稿保留。
 - 章号和特典标记参与详情展示和连读排序。修改编号或特典标记、增删成员关系、系列改名会让相关的已入库作品待重打。仅改排序时，打包选中的系列发生变化才回退。移出成员或删除系列会保留作品和原 CBZ。

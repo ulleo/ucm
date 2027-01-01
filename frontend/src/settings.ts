@@ -41,6 +41,7 @@ export const reveal = (path: string): Promise<void> => Call.ByName(dialogs + '.R
 export const appVersion = (): Promise<string> => Call.ByName(dialogs + '.AppVersion')
 export const revealLogs = (): Promise<void> => Call.ByName(dialogs + '.RevealLogs')
 export const revealPacked = (gid: string): Promise<void> => Call.ByName(dialogs + '.RevealPacked', gid)
+export const revealPackedGroup = (gid: string): Promise<void> => Call.ByName(dialogs + '.RevealPackedGroup', gid)
 
 export interface BackupPreview {
   paths: Paths

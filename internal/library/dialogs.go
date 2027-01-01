@@ -47,9 +47,17 @@ func (d *Dialogs) Reveal(value string) error {
 	return d.OpenFolder(path)
 }
 
+func (d *Dialogs) RevealPacked(gid string) error {
+	return d.revealPacked(gid, packedParent)
+}
+
+func (d *Dialogs) RevealPackedGroup(gid string) error {
+	return d.revealPacked(gid, packedGroup)
+}
+
 // The recorded path can refer to a previous library while a book awaits
 // repacking. Resolve the reservation with the same rules as the packer.
-func (d *Dialogs) RevealPacked(gid string) error {
+func (d *Dialogs) revealPacked(gid string, scope packedDirScope) error {
 	s := d.Library
 	location, err := readSnapshot(s, func(db sqliteReader) (packedLocation, error) {
 		return readPackedLocation(db, s.current, gid)
@@ -66,6 +74,15 @@ func (d *Dialogs) RevealPacked(gid string) error {
 		return err
 	}
 	parent := filepath.Dir(path)
+	if scope == packedGroup {
+		// Select the group from the checked physical path, so a link in
+		// the registered path cannot redirect us outside the library.
+		rel, err := filepath.Rel(lib.Root(), path)
+		if err != nil {
+			return err
+		}
+		parent = packedGroupDir(lib.Root(), rel)
+	}
 	if info, err := os.Stat(parent); err != nil || !info.IsDir() {
 		return errors.New("上次打包的目标目录不存在或无法访问。请核对书库位置，或重新打包后再打开。")
 	}

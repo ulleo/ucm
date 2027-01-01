@@ -29,6 +29,19 @@ button.primary, button.secondary {
   min-height: 2.125rem;
 }
 
+.detail-actions {
+  @apply flex shrink-0 flex-wrap items-center gap-2 border-t border-slate-200 bg-white;
+  padding: 10px 16px;
+}
+@container (width < 455px) {
+  .detail-actions { padding: 8px 12px; gap: 6px; }
+  .detail-actions button:not(.force-action) { padding-inline: 8px; font-size: 13px; }
+}
+@container (width < 400px) {
+  .detail-actions { padding-inline: 8px; gap: 4px; }
+  .detail-actions button:not(.force-action) { padding-inline: 6px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
 }

@@ -1,16 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, useId, watch } from 'vue'
+import { nextTick, ref, useId, watch } from 'vue'
 import UiIcon from './UiIcon.vue'
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   disabled: boolean
   webpEnabled: boolean
   hint: string
   count?: number
+  variant?: 'primary' | 'secondary'
   alignStart?: boolean
-}>()
+}>(), { variant: 'secondary' })
 const emit = defineEmits<{ pack: [forceColor: boolean] }>()
-const variant = computed(() => props.count === undefined ? 'secondary' : 'primary')
 const optionsId = useId()
 const group = ref<HTMLElement>()
 const trigger = ref<HTMLButtonElement>()
@@ -29,8 +29,7 @@ function showOptions(keyboard = false) {
   const edge = `clamp(8px, ${offset}px, calc(100vw - 16rem - 8px))`
   const anchor = props.alignStart ? { left: edge } : { right: edge }
   const below = window.innerHeight - rect.bottom
-  // Keep the series name visible above the menu when there is room below.
-  const above = below < rect.top && (!props.alignStart || below < 180)
+  const above = below < rect.top
   position.value = above
     ? { ...anchor, bottom: `${window.innerHeight - rect.top + 6}px` }
     : { ...anchor, top: `${rect.bottom + 6}px` }

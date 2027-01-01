@@ -83,10 +83,10 @@ onMounted(load)
                   :disabled="!item.source_path || !item.source_exists" @click="open('source')">
             <UiIcon name="folder" />{{ item.source_kind === 'zip' ? 'ZIP 所在目录' : '源目录' }}
           </button>
-          <button aria-label="打开上次打包目录" :disabled="!item.packed_path"
+          <button aria-label="打开目标目录" :disabled="!item.packed_path"
                   :title="item.packed_path ? '打开上次打包所在目录 · ' + item.packed_path : '尚未打包，暂无目标目录'"
                   @click="open('target')">
-            <UiIcon name="box" />打包目录
+            <UiIcon name="box" />目标目录
           </button>
           <button v-if="item.has_token && /^ehv:\d+$/.test(gid)" title="在默认浏览器中打开原站" @click="open('gallery')">
             原站
@@ -226,7 +226,7 @@ onMounted(load)
       </dl>
       <p v-if="copied" class="text-xs text-slate-600" role="status">{{ copied }}</p>
     </div>
-    <footer v-if="item && writable" class="flex shrink-0 flex-wrap items-center gap-2 border-t border-slate-200">
+    <footer v-if="item && writable" class="detail-actions">
       <span v-if="feedback || (hasDraft && !saving)" role="status"
             class="feedback basis-full text-xs text-slate-600 wrap-anywhere">{{ feedback }} {{ dirty && !saving ? '有未保存修改' : '' }}
         <span v-if="hasChapterDraft" class="text-amber-800">章节编号待更新</span>
@@ -272,20 +272,15 @@ button.close:only-child { margin-left: auto; }
 button.link { color: var(--accent); }
 button.link:hover { background: var(--tint); color: var(--accent); }
 .detail-content { padding: 18px 20px; }
-footer { padding: 10px 16px; }
 footer :deep([role=status]) { max-height: min(10vh, 80px); overflow: auto; }
 footer :deep([role=status]:not(.feedback)) { order: -1; }
 @container (width < 455px) {
   .detail-content { padding: 14px 16px; }
-  footer { padding: 8px 12px; gap: 6px; }
-  footer :deep(button:not(.force-action)) { padding-inline: 8px; font-size: 13px; }
 }
 @container (width < 400px) {
   header { padding-inline: 6px; }
   header button { padding-inline: 5px; }
   header button[aria-label] :deep(svg) { display: none; }
-  footer { padding-inline: 8px; gap: 4px; }
-  footer :deep(button:not(.force-action)) { padding-inline: 6px; }
   .detail-content { padding: 12px; }
 }
 .field {

@@ -24,6 +24,9 @@ type TreeNode struct {
 	GID          string      `json:"gid,omitempty"`
 	Ambiguous    bool        `json:"ambiguous,omitempty"`
 	Children     []*TreeNode `json:"children,omitempty"`
+
+	// Only top-level groups in a writable workspace expose archive locations.
+	PackedDirs []SeriesPackedDir `json:"packed_dirs,omitempty"`
 }
 
 func (n *TreeNode) add(child *TreeNode) {
@@ -115,10 +118,12 @@ func readTreeTags(db sqliteReader) (map[string]treeTags, error) {
 }
 
 func (s *Service) Tree() ([]*TreeNode, error) {
-	return readSnapshot(s, readTree)
+	return readSnapshot(s, func(db sqliteReader) ([]*TreeNode, error) {
+		return readTree(db, s.identity != nil, s.current.Kavita)
+	})
 }
 
-func readTree(db sqliteReader) ([]*TreeNode, error) {
+func readTree(db sqliteReader, writable bool, currentRoot string) ([]*TreeNode, error) {
 	tags, err := readTreeTags(db)
 	if err != nil {
 		return nil, err
@@ -127,9 +132,10 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 	if err != nil {
 		return nil, err
 	}
+	registration, args := packedColumns(writable)
 	rows, err := db.Query(`SELECT gid,title,coalesce(title_japanese,''),coalesce(final_title,''),coalesce(sub_title,''),
-        status='pending',list_status,has_warning,kept_original,coalesce(target_folder,''), ` + chapterColumns(db) + `
-        FROM ` + organizerRows(db) + ` m ORDER BY rowid`)
+        status='pending',list_status,has_warning,kept_original,coalesce(target_folder,''), `+chapterColumns(db)+`,`+registration+`
+        FROM `+organizerRows(db)+` m ORDER BY rowid`, args...)
 	if err != nil {
 		return nil, unsupported
 	}
@@ -148,13 +154,14 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 		id     int
 	}
 	series := map[seriesKey]*TreeNode{}
+	seenDirs := make(map[[2]string]bool)
 	hidden := make(map[int][]*TreeNode)
 	for rows.Next() {
 		var node TreeNode
-		var title, japanese, final, subtitle, folder, recovered string
+		var title, japanese, final, subtitle, folder, recovered, packed, root string
 		var special, isPending bool
 		if err := rows.Scan(&node.GID, &title, &japanese, &final, &subtitle, &isPending, &node.Status,
-			&node.HasWarning, &node.KeptOriginal, &folder, &special, &recovered); err != nil {
+			&node.HasWarning, &node.KeptOriginal, &folder, &special, &recovered, &packed, &root); err != nil {
 			return nil, unsupported
 		}
 		node.Name = cmp.Or(final, title)
@@ -190,6 +197,14 @@ func readTree(db sqliteReader) ([]*TreeNode, error) {
 			folder = authorFolder(authors)
 		}
 		dir := folderFor(folder)
+		if folder != "_unknown" && packed != "" {
+			path := packedDir(cmp.Or(root, currentRoot), packed, packedGroup)
+			key := [2]string{folder, path}
+			if path != "" && !seenDirs[key] {
+				seenDirs[key] = true
+				dir.PackedDirs = append(dir.PackedDirs, SeriesPackedDir{GID: node.GID, Path: path})
+			}
+		}
 		if folder == "_unknown" || len(memberships[node.GID]) == 0 {
 			addLeaf(dir, &node)
 			continue
