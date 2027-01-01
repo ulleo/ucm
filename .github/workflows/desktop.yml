@@ -176,7 +176,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_OBJECT: ${{ needs.viewer.outputs.tag_object }}
-          PREVIOUS_DESKTOP: ${{ needs.viewer.outputs.desktop }}
           PREVIOUS_RELEASE: ${{ needs.viewer.outputs.latest }}
           VIEWER_APK: ${{ needs.viewer.outputs.apk }}
           VIEWER_MANIFEST: ${{ needs.viewer.outputs.manifest }}
@@ -207,8 +206,15 @@ jobs:
           ln ucm-viewer.apk "$apk"
           packages=("$arm" "$intel" "$zip" "$apk" ucm-viewer.apk ucm-viewer.json)
           sha256sum "${packages[@]}" > SHA256SUMS.txt
+          # 仅从已核对的附注标签提取面向用户的正文，轻量标签不读取提交说明。
+          if [[ "$TAG_OBJECT" != "$GITHUB_SHA" ]]; then
+            gh api "$repo/git/tags/$TAG_OBJECT" | jq -ej '.message' |
+              sed -n '/^## /,$p' | sed '/^-----BEGIN .* SIGNATURE-----/,$d' > notes.txt
+          fi
+          if [[ ! -s notes.txt ]]; then
+            printf '[操作手册](%s/%s/blob/%s/docs/operations.md)\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$tag" > notes.txt
+          fi
           flags=()
-          if [[ -n "$PREVIOUS_DESKTOP" ]]; then flags+=(--notes-start-tag "$PREVIOUS_DESKTOP"); fi
           if [[ "$tag" == *-preview.* ]]; then flags+=(--prerelease --latest=false); fi
-          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file notes.txt \
             --title "ucm ${tag#v}" "${flags[@]}" "${packages[@]}" SHA256SUMS.txt
