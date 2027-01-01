@@ -34,6 +34,7 @@ beforeEach(() => {
   existing = paired = false
   resumes = 0
   HTMLDialogElement.prototype.showModal = function() { this.open = true }
+  HTMLDialogElement.prototype.close = function() { this.open = false }
   call.mockReset().mockImplementation(async (name: string, ...args: unknown[]) => {
     switch (name) {
       case 'main.DesktopShelf.Startup': return { existing, host: paired ? host : {} }
@@ -150,6 +151,27 @@ it('书架直接切配色，从来源管理连接，夜间配色不影响整理'
   await click('书架')
   expect(shell.get('button[title="切换日间模式"]').isVisible()).toBe(true)
 })
+it('书架问号和 H 都能查看操作说明，退格先关说明，搜索和整理不抢键', async () => {
+  existing = true
+  shell = mountShell()
+  await flushPromises()
+  await click('书架')
+  await shell.get('.nav-main button:nth-child(2)').trigger('click')
+  await shell.get('[aria-label="书架操作说明"]').trigger('click')
+  const dialog = shell.get('dialog[open]')
+  for (const label of ['浏览书架', '作品详情', '从头阅读', '退格', '鼠标侧键']) expect(dialog.text()).toContain(label)
+  await dialog.trigger('keydown', { key: 'Backspace' })
+  expect(shell.find('dialog').exists()).toBe(false)
+  expect(shell.get('.heading-row h1').text()).toBe('最近阅读')
+  await shell.get('.searchbox input').trigger('keydown', { key: 'h' })
+  expect(shell.find('dialog').exists()).toBe(false)
+  await shell.get('.desktop-shelf').trigger('keydown', { key: 'h' })
+  await shell.get('dialog').trigger('keydown', { key: 'h' })
+  expect(shell.find('dialog').exists()).toBe(false)
+  await click('整理')
+  await shell.trigger('keydown', { key: 'h' })
+  expect(shell.find('dialog').exists()).toBe(false)
+})
 it('按 Esc 先关闭书架来源菜单，再返回上层分类', async () => {
   existing = true
   shell = mountShell()
@@ -164,6 +186,25 @@ it('按 Esc 先关闭书架来源菜单，再返回上层分类', async () => {
     expect(shell.get('.nav-main .selected').text()).toContain('最近阅读')
   }
   await shell.get('.host-button').trigger('keydown', { key: 'Escape' })
+  expect(shell.get('.nav-main .selected').text()).toContain('最近更新')
+})
+it('鼠标侧键先收起来源菜单，下一次才返回上个分类', async () => {
+  existing = true
+  shell = mountShell()
+  await flushPromises()
+  await click('书架')
+  await shell.get('.nav-main button:nth-child(2)').trigger('click')
+  await click('本地书库')
+  async function sideButton() {
+    for (const type of ['pointerdown', 'mousedown', 'mouseup', 'auxclick']) {
+      document.body.dispatchEvent(new MouseEvent(type, { button: 3, bubbles: true, cancelable: true }))
+      await flushPromises()
+    }
+  }
+  await sideButton()
+  expect(shell.find('.source-menu').exists()).toBe(false)
+  expect(shell.get('.nav-main .selected').text()).toContain('最近阅读')
+  await sideButton()
   expect(shell.get('.nav-main .selected').text()).toContain('最近更新')
 })
 it('阅读窗口确认撤权后移除对应书架内容，保留重新配对入口和本机记录', async () => {

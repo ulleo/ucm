@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { states } from '../status'
 import { coverUrl, type Card, type Member, type Tag } from './api'
 import type { useHistory } from './history'
 import { chapterNumber, metadata, pageCounts, tagKey, tagLabel, tagType } from './display'
+import { focusItem, gridTarget } from './focus'
 import Cover from './ShelfCover.vue'
 import Icon from './ShelfIcon.vue'
 
@@ -34,8 +35,103 @@ const percent = computed(() => finished.value ? 100 : Math.min(99, Math.round(pr
 const current = computed(() => state.value.updated && !state.value.complete
   ? state.value.resume?.member.bookId || state.value.last?.member.bookId
   : '')
-const showInfo = ref(false)
+const showInfo = defineModel<boolean>('showInfo', { default: false })
+const scrollTop = defineModel<number>('scrollTop')
+const infoTop = defineModel<number>('infoTop')
 const list = ref<HTMLElement>()
+const start = ref<HTMLButtonElement>()
+const actions = ref<HTMLElement>()
+const sections = ref<HTMLElement>()
+const infoPanel = ref<HTMLElement>()
+let restoreFocus = false
+
+function focusSection() {
+  const tab = sections.value?.querySelector<HTMLButtonElement>('[aria-pressed="true"]')
+  if (tab) focusItem(tab)
+}
+
+function focusReading() {
+  const button = actions.value?.querySelector<HTMLButtonElement>('button')
+  if (button) focusItem(button)
+  else focusSection()
+}
+
+function inView(grid: HTMLElement, item: HTMLElement) {
+  return !grid.clientHeight || item.offsetTop + item.offsetHeight > grid.scrollTop && item.offsetTop < grid.scrollTop + grid.clientHeight
+}
+
+function handleKey(key: string): boolean {
+  const grid = series.value && !showInfo.value ? list.value : undefined
+  const active = document.activeElement
+  const item = grid?.contains(active) ? active?.closest('article') : null
+  const onAction = actions.value?.contains(active)
+  const onSection = series.value && sections.value?.contains(active)
+  if (key === 'Enter' || key === ' ') {
+    if ((onAction || onSection) && active instanceof HTMLButtonElement) {
+      active.click()
+      return true
+    }
+    if (item && active instanceof HTMLButtonElement && active.matches('.thumb')) {
+      if (key === ' ') item.querySelector<HTMLButtonElement>('.read-chapter')?.click()
+      else {
+        restoreFocus = true
+        active.blur()
+        active.click()
+      }
+      return true
+    }
+    if (active?.closest('button') || !start.value) return false
+    start.value.click()
+    return true
+  }
+  const horizontal = key === 'ArrowLeft' || key === 'ArrowRight'
+  if (horizontal && onSection) {
+    const tab = sections.value?.querySelectorAll<HTMLButtonElement>('[aria-pressed]')[key === 'ArrowRight' ? 1 : 0]
+    if (tab) {
+      focusItem(tab)
+      tab.click()
+    }
+    return true
+  }
+  if (horizontal && !item) {
+    const buttons = actions.value?.querySelectorAll('button')
+    if (buttons?.length) focusItem(buttons[key === 'ArrowRight' ? buttons.length - 1 : 0])
+    else focusSection()
+    return true
+  }
+  if (key === 'ArrowDown' && onAction && series.value) {
+    focusSection()
+    return true
+  }
+  if (key === 'ArrowUp' && !item && (grid || !infoPanel.value?.scrollTop)) {
+    if (!onAction) focusReading()
+    return true
+  }
+  if (!grid) {
+    const panel = infoPanel.value
+    if (!panel || panel.scrollHeight <= panel.clientHeight) return false
+    if (key === 'ArrowUp') panel.scrollTop -= 56
+    else if (key === 'ArrowDown') panel.scrollTop += 56
+    else if (key === 'Home') panel.scrollTop = 0
+    else if (key === 'End') panel.scrollTop = panel.scrollHeight
+    else return false
+    return true
+  }
+  if (!key.startsWith('Arrow') && key !== 'Home' && key !== 'End') return false
+  const index = item ? Array.prototype.indexOf.call(grid.children, item) : -1
+  const resume = index < 0 && key.startsWith('Arrow') ? grid.querySelector<HTMLElement>('.active') : null
+  const target = resume && inView(grid, resume) ? resume : grid.children[gridTarget(grid, index, key)]
+  if (key === 'ArrowUp' && item && target === item) {
+    focusSection()
+    return true
+  }
+  const button = target?.querySelector<HTMLButtonElement>('.thumb')
+  if (!button) return false
+  focusItem(button)
+  return true
+}
+
+defineExpose({ handleKey, focusReading })
 
 function chapterPages(member: Member) {
   if (!member.pageCount) return '页数未知'
@@ -53,15 +149,34 @@ function locate(bookId: string, smooth = false) {
   }
 }
 
-onMounted(() => { if (current.value) locate(current.value) })
-watch(() => props.chapter, (chapter, previous) => {
-  const grid = list.value
-  if (chapter || !grid) return
-  const item = grid.children[props.card.members.findIndex(m => m.bookId === previous)] as HTMLElement | undefined
-  if (item && (item.offsetTop + item.offsetHeight <= grid.scrollTop || item.offsetTop >= grid.scrollTop + grid.clientHeight)) {
-    locate(previous)
-  }
+// A search can return directly to a chapter or the information tab. Wait for
+// the chapter grid to become visible before restoring its scroll position.
+watch(infoPanel, panel => {
+  if (panel && infoTop.value) panel.scrollTop = infoTop.value
 }, { flush: 'post' })
+const stopRestore = watch(() => series.value && !showInfo.value && list.value, async grid => {
+  if (!grid) return
+  await nextTick()
+  if (scrollTop.value !== undefined) grid.scrollTop = scrollTop.value
+  else if (current.value) locate(current.value)
+  stopRestore()
+}, { flush: 'post' })
+watch(() => props.chapter, async (chapter, previous) => {
+  await nextTick()
+  const grid = list.value
+  if (!grid || chapter !== props.chapter) return
+  if (chapter) {
+    if (restoreFocus && document.activeElement === document.body) focusReading()
+    return
+  }
+  const item = grid.children[props.card.members.findIndex(m => m.bookId === previous)] as HTMLElement | undefined
+  if (item && !inView(grid, item)) locate(previous)
+  if (restoreFocus && (document.activeElement === document.body || actions.value?.contains(document.activeElement))) {
+    const button = item?.querySelector<HTMLButtonElement>('.thumb')
+    if (button) focusItem(button)
+  }
+  restoreFocus = false
+})
 </script>
 
 <template>
@@ -105,15 +220,15 @@ watch(() => props.chapter, (chapter, previous) => {
               <span v-if="info.groups"><Icon name="folder" :size="15" />{{ info.groups }}</span>
             </div>
           </header>
-          <div class="actions">
+          <div ref="actions" class="actions">
             <span v-if="!readable.length" class="notice">
               <Icon name="clock" :size="17" />{{ members[0]?.reason || '暂时无法阅读' }}
             </span>
-            <button v-else-if="!state.updated || finished" class="start" @click="emit('read', card, readable[0], 1)">
+            <button v-else-if="!state.updated || finished" ref="start" class="start" @click="emit('read', card, readable[0], 1)">
               <Icon name="book" />{{ progress ? '从头阅读' : '开始阅读' }}
             </button>
             <template v-else>
-              <button v-if="state.resume" class="start" @click="emit('read', card, state.resume.member, state.resume.page, state.resume.offset, state.resume.imageId)">
+              <button v-if="state.resume" ref="start" class="start" @click="emit('read', card, state.resume.member, state.resume.page, state.resume.offset, state.resume.imageId)">
                 <Icon name="book" />继续阅读
                 <small>
                   <template v-if="series && chapterNumber(state.resume.member)">{{ chapterNumber(state.resume.member) }} · </template>
@@ -126,7 +241,7 @@ watch(() => props.chapter, (chapter, previous) => {
               </button>
             </template>
           </div>
-          <div class="section-header">
+          <div ref="sections" class="section-header">
             <template v-if="series">
               <button :aria-pressed="!showInfo" @click="showInfo = false">章节</button>
               <button :aria-pressed="showInfo" @click="showInfo = true">作品资料</button>
@@ -141,7 +256,8 @@ watch(() => props.chapter, (chapter, previous) => {
             </template>
             <h2 v-else>作品资料</h2>
           </div>
-          <div v-if="card.seriesId" v-show="series && !showInfo" ref="list" class="chapters">
+          <div v-if="card.seriesId" v-show="series && !showInfo" ref="list" class="chapters"
+               @scroll="series && !showInfo && (scrollTop = list?.scrollTop)">
             <article v-for="m in card.members" :key="m.bookId"
                      :class="{ active: current === m.bookId, done: state.visitFor(m)?.completed }">
               <button class="thumb" :title="'查看详情 · ' + m.title" :aria-label="'查看详情 · ' + m.title"
@@ -163,7 +279,8 @@ watch(() => props.chapter, (chapter, previous) => {
               </button>
             </article>
           </div>
-          <dl v-show="!series || showInfo" :key="chapter" class="info">
+          <dl v-show="!series || showInfo" :key="chapter" ref="infoPanel" class="info"
+              @scroll="infoTop = infoPanel?.scrollTop">
             <template v-if="!series && members[0]?.subtitle">
               <dt>子标题</dt><dd>{{ members[0].subtitle }}</dd>
             </template>
@@ -260,6 +377,12 @@ h1 {
 }
 .restart { border: 1px solid var(--line); }
 .restart:hover { color: var(--accent); background: var(--soft); }
+.actions button:focus-visible {
+  outline: 1px solid var(--focus-color);
+  outline-offset: 3px;
+  box-shadow: 0 0 0 3px var(--focus-tint);
+}
+.restart:focus-visible { background: var(--focus-tint); color: var(--focus-color); }
 .notice { background: var(--soft); color: var(--muted); }
 .section-header {
   gap: 25px;
@@ -271,6 +394,15 @@ h1 {
 h2, .section-header > button { font-size: 16px; font-weight: 600; }
 h2 { color: var(--ink); }
 .section-header > button { height: 100%; position: relative; }
+.section-header > button:focus-visible { outline: none; color: var(--focus-color); }
+.section-header > button:focus-visible::before {
+  content: '';
+  position: absolute;
+  inset: 4px -7px;
+  border: 1px solid var(--focus-line);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--focus-color) 8%, transparent);
+}
 .section-header > button:hover, .section-header > button[aria-pressed=true] { color: var(--accent); }
 .section-header > button[aria-pressed=true]::after {
   content: '';
@@ -308,7 +440,7 @@ article.done { color: var(--muted); }
 article.done .thumb:not(:hover) { opacity: .65; }
 article.active { background: var(--tint); border-color: var(--accent); }
 article.active strong, .read-chapter:enabled:hover strong { color: var(--accent); }
-.thumb { flex: 0 0 46px; position: relative; border-radius: 4px; overflow: hidden; }
+.thumb { flex: 0 0 46px; position: relative; border-radius: 4px; overflow: hidden; scroll-margin-block: 16px; }
 .thumb span {
   position: absolute;
   inset: 0;
@@ -318,7 +450,14 @@ article.active strong, .read-chapter:enabled:hover strong { color: var(--accent)
   color: white;
   opacity: 0;
 }
-.thumb:hover span, .thumb:focus-visible span { opacity: 1; }
+.thumb:hover span { opacity: 1; }
+.thumb:focus-visible { outline: none; }
+article:has(.thumb:focus-visible) {
+  border-color: var(--focus-line);
+  background: var(--focus-tint);
+  box-shadow: 0 2px 6px #20376b14;
+}
+article:has(.thumb:focus-visible) strong { color: var(--focus-color); }
 .read-chapter {
   display: grid;
   flex: 1;

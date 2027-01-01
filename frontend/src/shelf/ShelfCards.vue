@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, ref, shallowReactive, watch, type ObjectDire
 import { coverUrl, detail, type Card, type Catalog, type Tag } from './api'
 import { metadata, pageCounts, tagKey, tagLabel, tagType } from './display'
 import type { useHistory } from './history'
+import { focusItem, gridTarget } from './focus'
 import Cover from './ShelfCover.vue'
 import Icon from './ShelfIcon.vue'
 
@@ -15,7 +16,7 @@ const props = defineProps<{
   recent: boolean
   limit: number
 }>()
-const emit = defineEmits<{ open: [card: Card]; read: [card: Card]; tag: [tag: Tag]; error: [error: unknown] }>()
+const emit = defineEmits<{ open: [card: Card]; read: [card: Card]; tag: [tag: Tag]; error: [error: unknown]; sidebar: [] }>()
 const headings = [['name', '作品 / 作者'], ['', '分组及标签'], ['chap', '章节 / 页数'], ['progress', '阅读进度']] as const
 const order = defineModel<string>('order', { required: true })
 const revision = ref(0)
@@ -41,6 +42,40 @@ const items = computed(() => {
     }
   })
 })
+
+const grid = ref<HTMLElement>()
+
+function focusAt(index: number) {
+  const row = grid.value?.children[index + (props.list ? 1 : 0)]
+  const button = row?.querySelector<HTMLElement>('.open-card, .index-title')
+  if (button) focusItem(button)
+}
+
+function focusCard(id: string) {
+  const index = items.value.findIndex(item => item.card.cardId === id)
+  if (index >= 0) focusAt(index)
+}
+
+function handleKey(key: string): boolean {
+  const el = grid.value
+  if (!el || !items.value.length) return false
+  const active = document.activeElement
+  const row = el.contains(active) ? active?.closest('article') : null
+  const index = row ? items.value.findIndex(item => item.card.cardId === row.dataset.id) : -1
+  if (key === 'Enter' || key === ' ') {
+    if (index < 0 || !active?.matches('.open-card, .index-title')) return false
+    const { card, state } = items.value[index]
+    if (key === ' ' && state.resume) emit('read', card)
+    else emit('open', card)
+    return true
+  }
+  const target = gridTarget(el, index, key)
+  if (index >= 0 && target === index && key === 'ArrowLeft') emit('sidebar')
+  else if (target >= 0) focusAt(target)
+  return true
+}
+
+defineExpose({ handleKey, focusCard })
 
 // Checking a row may open every packed chapter. Keep a small queue of visible
 // rows and drop work that scrolls out of view before it starts.
@@ -103,8 +138,8 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section v-if="!list" class="wall">
-    <article v-for="{ card, cover, group, state } in items" :key="card.cardId" class="tile">
+  <section v-if="!list" ref="grid" class="wall">
+    <article v-for="{ card, cover, group, state } in items" :key="card.cardId" class="tile" :data-id="card.cardId">
       <button class="open-card" :title="card.title + ' · 查看详情'" @click="emit('open', card)">
         <div class="image">
           <Cover :key="revision" :src="cover" />
@@ -121,7 +156,7 @@ onBeforeUnmount(() => {
       </button>
     </article>
   </section>
-  <section v-else class="index-list">
+  <section v-else ref="grid" class="index-list">
     <div class="line headings">
       <button v-for="[id, text] in headings" :key="text" @click="order = order === id ? '' : id" :class="{ sorted: order && order === id }">
         {{ text }}<Icon v-if="id" :name="order === id ? 'up' : 'down'" :size="13" />
@@ -162,9 +197,21 @@ onBeforeUnmount(() => {
   grid-template-columns: repeat(auto-fill, minmax(var(--size), 1fr));
   gap: 24px clamp(14px, 1.65vw, 25px);
   align-items: start;
+  padding-top: 8px;
 }
-.open-card { display: block; text-align: left; width: 100%; overflow: visible; }
-.tile { position: relative; min-width: 0; container-type: inline-size; }
+.open-card { display: block; text-align: left; width: 100%; overflow: visible; scroll-margin-block: 9px; }
+.tile { position: relative; min-width: 0; container-type: inline-size; isolation: isolate; }
+.open-card:focus-visible, .index-title:focus-visible { outline: none; }
+.tile:has(.open-card:focus-visible)::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  z-index: -1;
+  border-radius: 14px;
+  background: var(--focus-tint);
+  box-shadow: inset 0 0 0 1px var(--focus-line), 0 3px 10px #20376b14;
+}
+.open-card:focus-visible strong, .index-title:focus-visible strong { color: var(--focus-color); }
 .image {
   position: relative;
   border-radius: 9px;
@@ -250,11 +297,10 @@ onBeforeUnmount(() => {
     transform 0.14s;
   pointer-events: none;
 }
-.tile:hover .image,
-.tile:focus-within .image { transform: translateY(-3px); box-shadow: 0 6px 16px #13273a34; }
-.tile:is(:hover, :focus-within) .hover-read { opacity: 1; pointer-events: auto; transform: translateY(0); }
-.tile:is(:hover, :focus-within):has(.hover-read) .image:after { opacity: 1; }
-.tile:is(:hover, :focus-within):has(.hover-read) .flag { opacity: 0; }
+.tile:hover:not(:has(.open-card:focus-visible)) .image { transform: translateY(-3px); box-shadow: 0 6px 16px #13273a34; }
+.tile:hover .hover-read, .hover-read:focus-visible { opacity: 1; pointer-events: auto; transform: translateY(0); }
+.tile:is(:hover, :has(.hover-read:focus-visible)):has(.hover-read) .image:after { opacity: 1; }
+.tile:is(:hover, :has(.hover-read:focus-visible)):has(.hover-read) .flag { opacity: 0; }
 .hover-read:hover { background: #d6fff1; }
 .tile:hover strong { color: var(--accent); }
 .index-list { container-type: inline-size; }
@@ -284,7 +330,13 @@ onBeforeUnmount(() => {
 .headings span { text-align: center; }
 .item { cursor: pointer; transition: background 0.12s; }
 .item:hover { background: var(--soft); }
-.index-title { text-align: left; min-width: 0; gap: 15px; }
+.item:has(.index-title:focus-visible) {
+  background: var(--focus-tint);
+  box-shadow: inset 0 0 0 1px var(--focus-line);
+  border-radius: 8px;
+  border-color: transparent;
+}
+.index-title { text-align: left; min-width: 0; gap: 15px; scroll-margin-block: 60px 16px; }
 .index-title > div { width: 52px; flex: none; border-radius: 4px; box-shadow: 0 1px 3px #0003; }
 .index-title > span { min-width: 0; }
 .index-title strong {

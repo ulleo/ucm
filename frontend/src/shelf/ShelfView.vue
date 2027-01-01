@@ -2,6 +2,8 @@
 import { computed, markRaw, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { catalog, detail, readBook, type Catalog, type Card, type Member, type Tag } from './api'
 import { useHistory } from './history'
+import { useShelfNavigation } from './shelfNavigation'
+import { focusItem } from './focus'
 import { labeledTags, tagKey, tagLabel, tagMatches, tagType } from './display'
 import { useFavorites, type useShelfPreferences } from './preferences'
 import DesktopToolbar from '../DesktopToolbar.vue'
@@ -9,6 +11,7 @@ import Icon from './ShelfIcon.vue'
 import ShelfSearch from './ShelfSearch.vue'
 import ShelfCards from './ShelfCards.vue'
 import ShelfDetail from './ShelfDetail.vue'
+import ShelfHelp from './ShelfHelp.vue'
 
 const props = defineProps<{ sourceKey: string; active: boolean; prefs: ReturnType<typeof useShelfPreferences> }>()
 const emit = defineEmits<{ connect: []; organize: []; retry: []; changed: [] }>()
@@ -19,9 +22,11 @@ const history = useHistory(scope)
 const { favorites, confirming, index, move, pin, toggle } = useFavorites(scope)
 const prefs = props.prefs
 const showFavorites = ref(false)
+const showHelp = ref(false)
 const busy = ref(false)
 const problem = ref('')
 const notice = ref('')
+const shelf = ref<HTMLElement>()
 const search = ref<InstanceType<typeof ShelfSearch>>()
 const area = ref<HTMLElement>()
 const groupSearch = ref<HTMLInputElement>()
@@ -30,38 +35,30 @@ const drawer = ref(false)
 const sideOpen = computed(() => narrow.value ? drawer.value : !prefs.collapsed)
 const filtering = ref(false)
 const filter = ref('')
-const category = ref('latest')
+const rail = ref<HTMLElement>()
+const cardView = ref<InstanceType<typeof ShelfCards>>()
+const detailView = ref<InstanceType<typeof ShelfDetail>>()
+let focusOnOpen = false
 let openRequest = 0
 let disposed = false
 let refreshId = 0
 let timer: ReturnType<typeof setTimeout>
 
-interface Selection {
-  id: string
-  chapter: string
-  book?: Card
-  error?: string
-}
-interface Page {
-  query: string
-  tags: Tag[]
-  at: number
-  limit: number
-  order: string
-  result?: Card[]
-  error?: string
-  selected?: Selection
-}
-
-function page(query = '', tags: Tag[] = []): Page {
-  return { query, tags, at: 0, limit: 72, order: '' }
-}
-
-const pages = ref<Page[]>([page()])
-const current = computed(() => pages.value.at(-1)!)
-const selected = computed(() => current.value.selected)
+const { location: route, current, selected, category, searching, categoryView, apply, show, showChapter, travel, back } =
+  useShelfNavigation(location => {
+    dismiss()
+    focusOnOpen = false
+    openRequest++
+    if (location.selected || !area.value || !cardView.value) return
+    location.page.at = area.value.scrollTop
+    const active = document.activeElement
+    location.page.focus = ''
+    if (active instanceof HTMLElement && area.value.contains(active)) {
+      location.page.focus = active.closest('article')?.dataset.id || ''
+      active.blur()
+    }
+  })
 const failure = computed(() => problem.value || current.value.error)
-const searching = computed(() => !!current.value.query || !!current.value.tags.length)
 const recent = computed(() => !searching.value && category.value === 'recent')
 const cards = computed(() => data.value?.cards || [])
 const groups = computed(() => (data.value?.groups || []).filter(g => g.groupId !== 'pending'))
@@ -116,7 +113,6 @@ async function refresh() {
       return
     }
     data.value = next
-    if (!group.value && category.value !== 'recent') category.value = 'latest'
   } catch (error) {
     if (!disposed && id === refreshId) problem.value = message(error)
   } finally {
@@ -127,7 +123,9 @@ async function refresh() {
 // Search results belong to their own page. A narrower search must never
 // replace the complete catalog used by groups, random picks or history.
 watch([data, current], async ([library, target], _, onCleanup) => {
-  if (!library || !searching.value) return
+  if (!library) return
+  if (!group.value && target.category !== 'recent') target.category = 'latest'
+  if (!searching.value) return
   let cancelled = false
   onCleanup(() => { cancelled = true })
   target.error = ''
@@ -179,41 +177,15 @@ async function read(card: Card, member?: Member, page = 1, offset = 0, imageId =
 }
 
 function dismiss() {
+  showHelp.value = false
   showFavorites.value = false
   drawer.value = false
   confirming.value = ''
   search.value?.dismiss()
 }
 
-function categoryView(id = 'latest') {
-  dismiss()
-  category.value = id
-  pages.value = [page()]
-}
-
-function show(card: Card) {
-  dismiss()
-  current.value.at = area.value?.scrollTop || 0
-  current.value.selected = { id: card.cardId, chapter: '' }
-}
-
-function apply(query: string, tags: Tag[]) {
-  dismiss()
-  if (!selected.value) current.value.at = area.value?.scrollTop || 0
-  if (searching.value && !selected.value) pages.value.pop()
-  pages.value.push(page(query, tags))
-}
-
 function findTag(tag: Tag) {
   apply('', [tag])
-}
-
-function back() {
-  dismiss()
-  if (selected.value?.chapter) selected.value.chapter = ''
-  else if (selected.value) current.value.selected = undefined
-  else if (pages.value.length > 1) pages.value.pop()
-  else categoryView()
 }
 
 function toggleFilter() {
@@ -231,7 +203,7 @@ function more() {
 }
 
 function scrolled() {
-  if (area.value && props.active && !selected.value) current.value.at = area.value.scrollTop
+  if (area.value && cardView.value && props.active && !selected.value) current.value.at = area.value.scrollTop
   more()
 }
 
@@ -241,33 +213,133 @@ function resize() {
   nextTick(more)
 }
 
+async function focusSidebar() {
+  if (narrow.value) drawer.value = true
+  if (!sideOpen.value) return
+  current.value.focus = document.activeElement?.closest('article')?.dataset.id || ''
+  await nextTick()
+  const button = rail.value?.querySelector<HTMLElement>('button.selected') || rail.value?.querySelector<HTMLElement>('button')
+  if (button) focusItem(button)
+}
+
+function sidebarKey(key: string) {
+  const buttons = Array.from(rail.value!.querySelectorAll<HTMLButtonElement>('button:enabled'))
+  const index = buttons.findIndex(button => button === document.activeElement)
+  if (key === 'ArrowRight') {
+    drawer.value = false
+    nextTick(() => {
+      if (current.value.focus) cardView.value?.focusCard(current.value.focus)
+      else cardView.value?.handleKey('ArrowDown')
+    })
+  } else if (key === 'ArrowDown') focusItem(buttons[Math.min(buttons.length - 1, index + 1)])
+  else if (key === 'ArrowUp') focusItem(buttons[Math.max(0, index - 1)])
+  else if (key === 'Home') focusItem(buttons[0])
+  else if (key === 'End') focusItem(buttons[buttons.length - 1])
+  else return false
+  return true
+}
+
+function closeOverlay() {
+  const menu = shelf.value?.querySelector<HTMLElement>('.host-button[aria-expanded="true"]')
+  if (showHelp.value) showHelp.value = false
+  else if (menu) menu.click()
+  else if (showFavorites.value || drawer.value || confirming.value) dismiss()
+  else if (search.value?.dismiss()) return true
+  else if (document.activeElement === groupSearch.value) toggleFilter()
+  else return false
+  return true
+}
+
+function historyKey({ key, ctrlKey, metaKey, altKey }: KeyboardEvent, editing: boolean) {
+  if (key === 'BrowserBack' || key === 'BrowserForward') return key === 'BrowserForward'
+  if (editing || ctrlKey || altKey === metaKey) return
+  if (altKey && (key === 'ArrowLeft' || key === 'ArrowRight')) return key === 'ArrowRight'
+  if (metaKey && (key === '[' || key === ']')) return key === ']'
+}
+
 function hotkey(event: KeyboardEvent) {
-  if (!props.active || event.isComposing || event.defaultPrevented) return
-  if (event.key === 'Escape') {
-    if (showFavorites.value || drawer.value || confirming.value) dismiss()
-    else if (search.value?.dismiss()) return
-    else if (document.activeElement === groupSearch.value) toggleFilter()
-    else if (selected.value || searching.value || category.value !== 'latest') back()
-  } else if (!showFavorites.value && (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+  if (!props.active || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return
+  const { key, altKey, metaKey, ctrlKey, shiftKey, repeat } = event
+  const target = event.target instanceof Element ? event.target : document.activeElement
+  const editing = !!target?.closest('input, textarea, select, [contenteditable]')
+  const plain = !editing && !altKey && !metaKey && !ctrlKey && !shiftKey
+  if (key === 'Escape' || (plain && key === 'Backspace')) {
+    if (key === 'Backspace' || showHelp.value) event.preventDefault()
+    if (!repeat && !closeOverlay()) back()
+    return
+  }
+  if (shiftKey) return
+  const forward = historyKey(event, editing)
+  if (forward !== undefined) {
+    event.preventDefault()
+    if (!repeat && !closeOverlay()) travel(forward)
+    return
+  }
+  if (altKey || showFavorites.value || shelf.value?.querySelector('.source-menu')) return
+  if (plain && key.toLowerCase() === 'h') {
+    event.preventDefault()
+    if (!repeat) showHelp.value = !showHelp.value
+    return
+  }
+  if (showHelp.value) return
+  if (metaKey || ctrlKey ? key.toLowerCase() === 'k' : !editing && key === '/') {
     event.preventDefault()
     search.value?.focus()
+    return
+  }
+  if (editing || metaKey || ctrlKey) return
+  const activate = key === 'Enter' || key === ' '
+  if (!activate && !key.startsWith('Arrow') && key !== 'Home' && key !== 'End') return
+  if (activate && repeat) {
+    event.preventDefault()
+    return
+  }
+  if (!selected.value && (drawer.value || rail.value?.contains(document.activeElement))) {
+    if (sidebarKey(key)) event.preventDefault()
+    return
+  }
+  const view = selected.value ? detailView.value : cardView.value
+  if (view?.handleKey(key)) {
+    event.preventDefault()
+    if (view === cardView.value && selected.value) focusOnOpen = true
   }
 }
 
-watch([current, selected, () => props.active], () => {
-  if (area.value && !selected.value && props.active) area.value.scrollTop = current.value.at
+function sideButton(event: MouseEvent) {
+  if (!props.active || event.defaultPrevented) return
+  // Older macOS WebViews can report a side button as middle on press.
+  const button = event.button === 1 && event.buttons === 8 ? 3
+    : event.button === 1 && event.buttons === 16 ? 4 : event.button
+  if (button !== 3 && button !== 4) return
+  event.preventDefault()
+  if (event.type === 'mousedown' && !closeOverlay()) travel(button === 4)
+}
+
+watch(detailView, view => {
+  if (focusOnOpen && props.active && document.activeElement === document.body) view?.focusReading()
+  focusOnOpen = false
 }, { flush: 'post' })
+watch([current, selected, () => current.value.result, () => props.active], async () => {
+  // The v-show directive must have made the shelf visible before we can
+  // scroll or focus. Its updated hook can run after a post-flush watcher.
+  await nextTick()
+  if (!area.value || !cardView.value || selected.value || !props.active) return
+  area.value.scrollTop = current.value.at
+  if (current.value.focus && document.activeElement === document.body) cardView.value.focusCard(current.value.focus)
+})
 // At small cover sizes a wide window can fit more than one initial batch.
 watch([shown, selected, sideOpen, prefs, () => props.active, () => current.value.limit], more, { flush: 'post' })
 watch(() => props.active, active => {
   if (active) return
   // A slow counts lookup must not replace a book since opened in the editor.
   openRequest++
+  focusOnOpen = false
   dismiss()
 })
 watch(showFavorites, () => { confirming.value = '' })
 onMounted(() => {
   window.addEventListener('keydown', hotkey)
+  for (const type of ['mousedown', 'mouseup', 'auxclick'] as const) window.addEventListener(type, sideButton, true)
   window.addEventListener('resize', resize)
   refresh()
 })
@@ -275,17 +347,22 @@ onBeforeUnmount(() => {
   disposed = true
   clearTimeout(timer)
   window.removeEventListener('keydown', hotkey)
+  for (const type of ['mousedown', 'mouseup', 'auxclick'] as const) window.removeEventListener(type, sideButton, true)
   window.removeEventListener('resize', resize)
 })
 defineExpose({ refresh })
 </script>
 
 <template>
-  <div class="desktop-shelf">
+  <div ref="shelf" class="desktop-shelf">
     <DesktopToolbar class="shelf-toolbar" :inert="showFavorites">
       <slot name="navigation" />
       <ShelfSearch ref="search" :source-key="sourceKey" :epoch="data?.epoch || ''" :query="current.query" :tags="current.tags"
                    @search="apply" @clear="searching && !selected && back()" @error="notify" />
+      <button class="icon" title="书架操作说明 (H)" aria-label="书架操作说明" aria-keyshortcuts="H" aria-haspopup="dialog"
+              @click="showHelp = true">
+        <Icon name="help" :size="19" />
+      </button>
       <button class="icon" :title="prefs.dark ? '切换日间模式' : '切换夜间模式'" @click="prefs.dark = !prefs.dark">
         <Icon :name="prefs.dark ? 'sun' : 'moon'" :size="18" />
       </button>
@@ -293,7 +370,7 @@ defineExpose({ refresh })
     <div class="body-zone" :inert="showFavorites">
       <div v-show="!selected" class="shelf">
         <div v-if="narrow && drawer" class="nav-shade" @click="drawer = false" />
-        <aside v-show="sideOpen" class="rail" :class="{ fly: narrow }">
+        <aside ref="rail" v-show="sideOpen" class="rail" :class="{ fly: narrow }">
           <div class="nav-main">
             <button :class="{ selected: !searching && category === 'latest' }" @click="categoryView()">
               <Icon name="fresh" />最近更新<small>{{ cards.length }}</small>
@@ -379,16 +456,15 @@ defineExpose({ refresh })
               <button v-else-if="recent || group" class="cta" @click="categoryView()">浏览最近更新</button>
               <button v-else-if="!remote" class="cta" @click="emit('organize')">管理本地漫画</button>
             </div>
-            <ShelfCards v-else :source-key="sourceKey" :catalog="data" :cards="shown" :history="history" :limit="current.limit" v-model:order="current.order"
-                        :list="prefs.list" :recent="recent" @open="show" @read="read" @tag="findTag" @error="message" />
+            <ShelfCards v-else ref="cardView" :source-key="sourceKey" :catalog="data" :cards="shown" :history="history" :limit="current.limit" v-model:order="current.order"
+                        :list="prefs.list" :recent="recent" @sidebar="focusSidebar" @open="show" @read="read" @tag="findTag" @error="message" />
           </div>
         </div>
       </div>
-      <template v-for="(layer, i) in pages" :key="i">
-        <ShelfDetail v-if="layer.selected?.book && data && !layer.selected.error" v-show="layer === current"
-                     :source-key="sourceKey" :epoch="data.epoch" :card="layer.selected.book" :chapter="layer.selected.chapter"
-                     :history="history" @chapter="layer.selected.chapter = $event" @back="back" @read="read" @tag="findTag" />
-      </template>
+      <ShelfDetail v-if="selected?.book && data && !selected.error" ref="detailView"
+                   :source-key="sourceKey" :epoch="data.epoch" :card="selected.book" :chapter="route.chapter"
+                   v-model:show-info="selected.showInfo" v-model:scroll-top="selected.scrollTop" v-model:info-top="route.infoTop"
+                   :history="history" @chapter="showChapter" @back="back" @read="read" @tag="findTag" />
       <div v-if="selected && (selected.error || !selected.book)" class="blank detail-message">
         <p>{{ problem || selected.error || '正在加载详情…' }}</p>
         <button v-if="selected.error || problem" class="cta" @click="remote && problem ? emit('retry') : refresh()">重试</button>
@@ -396,6 +472,7 @@ defineExpose({ refresh })
       </div>
     </div>
 
+    <ShelfHelp v-if="showHelp" @close="showHelp = false" />
     <div v-if="showFavorites" class="shade-dialog" @click.self="dismiss">
       <section class="modal" role="dialog" aria-modal="true">
         <button class="icon dismiss" aria-label="关闭" @click="dismiss"><Icon name="close" /></button>
@@ -430,7 +507,19 @@ defineExpose({ refresh })
   border-radius: 0;
   font: inherit;
 }
-.desktop-shelf button:focus-visible { outline-color: var(--accent); }
+.desktop-shelf {
+  --focus-color: #4868b5;
+  --focus-tint: color-mix(in srgb, var(--focus-color) 9%, var(--surface));
+  --focus-line: color-mix(in srgb, var(--focus-color) 72%, var(--surface));
+}
+.night .desktop-shelf { --focus-color: #a5c1ff; }
+.desktop-shelf button:focus-visible { outline: 1.5px solid var(--focus-color); outline-offset: 2px; }
+.desktop-shelf .rail button:focus-visible {
+  outline: none;
+  background: var(--focus-tint);
+  box-shadow: inset 0 0 0 1px var(--focus-line);
+  color: var(--focus-color);
+}
 .desktop-shelf svg { display: block; flex: none; pointer-events: none; }
 .desktop-shelf * { scrollbar-width: thin; scrollbar-color: color-mix(in srgb, var(--muted) 36%, transparent) transparent; }
 .desktop-shelf .icon {
