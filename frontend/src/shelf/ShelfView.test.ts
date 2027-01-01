@@ -170,6 +170,43 @@ it('最近阅读按设备记录续读，指定章节与从头阅读都从首页�
   }
 })
 
+it.each(['组词中', '刚上屏'])('输入法%s回车确认英文时保留搜索框和文字，再按回车才搜索', async phase => {
+  await open()
+  const field = view.get<HTMLInputElement>('.searchbox input')
+  field.element.focus()
+  await field.trigger('compositionstart')
+  await field.setValue('moon')
+  if (phase === '组词中') {
+    expect(await press('Enter', { isComposing: true })).toBe(false)
+    await field.trigger('compositionend')
+  } else {
+    await field.trigger('compositionend')
+    expect(await press('Enter', { isComposing: false, keyCode: 229 })).toBe(false)
+  }
+  await press('Enter', { repeat: true })
+  expect(document.activeElement).toBe(field.element)
+  expect(field.element.value).toBe('moon')
+  expect(catalog).toHaveBeenCalledOnce()
+  expect(await press('Enter')).toBe(true)
+  expect(catalog).toHaveBeenCalledTimes(2)
+  expect(catalog).toHaveBeenLastCalledWith('local:source', 'epoch', 'moon', [])
+})
+
+it('输入法确认按键不会误选书架已高亮的候选标签', async () => {
+  await open()
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  const field = view.get<HTMLInputElement>('.searchbox input')
+  field.element.focus()
+  await field.setValue('moon')
+  await vi.advanceTimersByTimeAsync(160)
+  await press('ArrowDown')
+  expect(await press('Enter', { keyCode: 229 })).toBe(false)
+  expect(catalog).toHaveBeenCalledOnce()
+  expect(document.activeElement).toBe(field.element)
+  await press('Enter')
+  expect(catalog).toHaveBeenLastCalledWith('local:source', 'epoch', '', [artist])
+})
+
 it('搜索候选可组合、键盘选中，收藏确认后可固定，改换书库隔离收藏', async () => {
   await open()
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
