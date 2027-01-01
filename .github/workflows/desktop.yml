@@ -1,13 +1,14 @@
 name: Desktop
-run-name: ${{ inputs.mac_cross && 'Mac 集中打包试验' || '' }}
+run-name: ${{ startsWith(inputs.build_mode, 'mac-cross') && 'Mac 集中打包试验' || '' }}
 
 'on':
   workflow_dispatch:
     inputs:
-      mac_cross:
-        description: 试验由一台 Mac 构建三个开发包，Windows 只验收
-        type: boolean
-        default: false
+      build_mode:
+        description: 原生并行构建，或试验由默认 Mac / Intel Mac 集中打包、Windows 验收
+        type: choice
+        default: native
+        options: [native, mac-cross, mac-cross-intel]
   push:
     branches: [main]
     tags: ['v[0-9]*']
@@ -58,9 +59,9 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name != 'push' || github.ref_type != 'tag' }}
       matrix:
-        os: ${{ fromJSON(inputs.mac_cross && '["mac"]' || '["windows","mac"]') }}
+        os: ${{ fromJSON(startsWith(inputs.build_mode, 'mac-cross') && '["mac"]' || '["windows","mac"]') }}
     # ARM64 托管机容量不足时，可临时用 Intel 跑原生验收。仍只排一个 macOS 作业。
-    runs-on: &runner-label ${{ matrix.os == 'windows' && 'windows-latest' || vars.UCM_MACOS_INTEL == 'true' && 'macos-26-intel' || 'macos-latest' }}
+    runs-on: &runner-label ${{ matrix.os == 'windows' && 'windows-latest' || (inputs.build_mode == 'mac-cross-intel' || vars.UCM_MACOS_INTEL == 'true') && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -85,7 +86,7 @@ jobs:
           cache-dependency-path: go.sum
       - run: npm ci
       - name: 核对桌面测试环境
-        if: ${{ !inputs.mac_cross }}
+        if: ${{ !startsWith(inputs.build_mode, 'mac-cross') }}
         id: tests
         env:
           TESTED: ${{ needs.viewer.outputs.tested }}
@@ -93,7 +94,7 @@ jobs:
         shell: bash
         run: node .github/scripts/test-environment.mjs desktop "$LABEL"
       - run: npm test
-        if: ${{ !inputs.mac_cross && steps.tests.outputs.reuse != 'true' }}
+        if: ${{ !startsWith(inputs.build_mode, 'mac-cross') && steps.tests.outputs.reuse != 'true' }}
       - uses: actions/download-artifact@v8
         if: needs.viewer.outputs.manifest != ''
         with:
@@ -121,18 +122,18 @@ jobs:
           node package.mjs --test -count=1 -v -run '^TestSwitchAndRestore$' ./acceptance | tee build/launch.log
           grep -q '^--- PASS: TestSwitchAndRestore ' build/launch.log
       - name: 验证其余桌面功能
-        if: ${{ !inputs.mac_cross && steps.tests.outputs.reuse != 'true' }}
+        if: ${{ !startsWith(inputs.build_mode, 'mac-cross') && steps.tests.outputs.reuse != 'true' }}
         env:
           EHV_TEST_LAUNCH: '1'
         run: node package.mjs --test -count=1 -skip '^TestSwitchAndRestore$' ./...
       - uses: actions/upload-artifact@v7
-        if: github.ref_type == 'branch' && !inputs.mac_cross
+        if: github.ref_type == 'branch' && !startsWith(inputs.build_mode, 'mac-cross')
         with:
           name: ${{ steps.tests.outputs.name }}
           path: build/test-environment.json
           if-no-files-found: error
       - name: 交叉编译 Windows x64 应用与验收程序
-        if: github.event_name == 'workflow_dispatch' && inputs.mac_cross
+        if: github.event_name == 'workflow_dispatch' && startsWith(inputs.build_mode, 'mac-cross')
         id: cross
         run: bash .github/scripts/cross-windows.sh
       - name: 分别制作 Apple 芯片和 Intel 安装镜像
@@ -212,7 +213,7 @@ jobs:
           compression-level: 0
           if-no-files-found: error
       - uses: actions/upload-artifact@v7
-        if: inputs.mac_cross
+        if: startsWith(inputs.build_mode, 'mac-cross')
         with:
           name: trial-windows-${{ github.sha }}
           path: |
@@ -222,7 +223,7 @@ jobs:
           if-no-files-found: error
 
   windows-trial:
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.mac_cross && needs.desktop.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && startsWith(inputs.build_mode, 'mac-cross') && needs.desktop.result == 'success' }}
     needs: desktop
     runs-on: windows-latest
     timeout-minutes: 10

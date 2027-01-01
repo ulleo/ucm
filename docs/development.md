@@ -115,7 +115,7 @@ go test ./internal/library -run '^$' -bench '^BenchmarkBatchPackLargePages$' -be
 
 手动运行 Desktop 可按架构下载[开发版安装包](#安装包与校验)，产物名含提交号。需要验证 Android 时另行运行 Viewer。
 
-**Mac 集中打包试验**　手动运行 `gh workflow run desktop.yml --ref 分支名 -f mac_cross=true`。一台 Mac 复用同一份前端产物，制作两种 DMG，并用[固定版本的 Zig](../.github/scripts/cross-windows.sh) 交叉编译 Windows x64 ZIP 和独立验收程序。Windows 作业核对两份文件的 SHA-256，解压后直接运行验收，覆盖 WebP、两次启动和工作库恢复。开发版 ZIP 在 `trial-windows-<提交号>` 产物中，验收程序放在 ZIP 外。试验不签发 Viewer、不发布，也不能替代主分支的原生完整测试。对照时分别记录 Mac 排队、编译和 Windows 验收耗时。
+**Mac 集中打包试验**　手动运行 `gh workflow run desktop.yml --ref 分支名 -f build_mode=mac-cross`。排队较久时可选 `build_mode=mac-cross-intel`，只为本次试验指定 Intel Mac，仓库变量保持原值。默认的 `native` 仍在各自平台并行构建。一台 Mac 复用同一份前端产物，制作两种 DMG，并用[固定版本的 Zig](../.github/scripts/cross-windows.sh) 交叉编译 Windows x64 ZIP 和独立验收程序。Windows 作业核对两份文件的 SHA-256，解压后直接运行验收，覆盖 WebP、两次启动和工作库恢复。开发版 ZIP 在 `trial-windows-<提交号>` 产物中，验收程序放在 ZIP 外。试验不签发 Viewer、不发布，也不能替代主分支的原生完整测试。对照时分别记录 Mac 排队、编译和 Windows 验收耗时。
 
 **标签复用源码测试**　[发布前检查](../.github/scripts/main-tests.mjs)按[发布范围](#选择发布方式)核对本仓库 `main` 上同一完整提交号的推送或手动运行。按最近更新时间取每个工作流的结果，排除集中打包试验。缺少成功运行、对应平台或必需步骤时，在签名前停止。路径过滤导致漏跑时，在该提交仍为 `main` 最新提交时手动补跑，再继续发布。修改步骤名称时同步核对检查脚本，执行 `node --test .github/scripts/main-tests.test.mjs`。
 
