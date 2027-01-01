@@ -2,6 +2,11 @@ name: Desktop
 
 'on':
   workflow_dispatch:
+    inputs:
+      mac_cross:
+        description: 试验由一台 Mac 构建三个开发包，Windows 只验收
+        type: boolean
+        default: false
   push:
     branches: [main]
     tags: ['v[0-9]*']
@@ -35,6 +40,8 @@ jobs:
 
   desktop:
     needs: viewer
+    outputs:
+      trial_digest: ${{ steps.cross.outputs.digest }}
     # 仅开发构建允许跳过 Viewer。发布缺清单时在版本检查步骤报错。
     if: >-
       !cancelled() && github.event.deleted != true &&
@@ -47,11 +54,9 @@ jobs:
     strategy:
       fail-fast: ${{ github.event_name != 'push' || github.ref_type != 'tag' }}
       matrix:
-        os:
-          - windows-latest
-          # ARM64 托管机容量不足时，可临时用 Intel 跑原生验收。仍只排一个 macOS 作业。
-          - ${{ vars.UCM_MACOS_INTEL == 'true' && 'macos-26-intel' || 'macos-latest' }}
-    runs-on: ${{ matrix.os }}
+        os: ${{ fromJSON(inputs.mac_cross && '["mac"]' || '["windows","mac"]') }}
+    # ARM64 托管机容量不足时，可临时用 Intel 跑原生验收。仍只排一个 macOS 作业。
+    runs-on: ${{ matrix.os == 'windows' && 'windows-latest' || vars.UCM_MACOS_INTEL == 'true' && 'macos-26-intel' || 'macos-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -76,6 +81,7 @@ jobs:
           cache-dependency-path: go.sum
       - run: npm ci
       - run: npm test
+        if: ${{ !inputs.mac_cross }}
       - uses: actions/download-artifact@v8
         if: needs.viewer.outputs.manifest != ''
         with:
@@ -96,9 +102,19 @@ jobs:
       - name: 构建本地桌面应用
         run: npm run package
       - name: 验证桌面功能、产物启动、重开与旧库恢复
+        if: ${{ !inputs.mac_cross }}
         env:
           EHV_TEST_LAUNCH: '1'
         run: node package.mjs --test -count=1 ./...
+      - name: 验收试验包的启动、重开与旧库恢复
+        if: inputs.mac_cross
+        env:
+          EHV_TEST_LAUNCH: '1'
+        run: node package.mjs --test -count=1 -run '^TestSwitchAndRestore$' ./acceptance
+      - name: 交叉编译 Windows x64 应用与验收程序
+        if: github.event_name == 'workflow_dispatch' && inputs.mac_cross
+        id: cross
+        run: bash .github/scripts/cross-windows.sh
       - name: 分别制作 Apple 芯片和 Intel 安装镜像
         if: env.EXPORT_INSTALLERS == 'true' && runner.os == 'macOS'
         run: |
@@ -157,6 +173,43 @@ jobs:
           path: build/ucm.zip
           compression-level: 0
           if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: inputs.mac_cross
+        with:
+          name: trial-windows-${{ github.sha }}
+          path: |
+            build/ucm.zip
+            build/acceptance.test.exe
+          compression-level: 0
+          if-no-files-found: error
+
+  windows-trial:
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.mac_cross && needs.desktop.result == 'success' }}
+    needs: desktop
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: trial-windows-${{ github.sha }}
+          path: build
+      - name: 核对 Mac 产物，直接运行解压后的 Windows 程序
+        working-directory: acceptance
+        env:
+          EXPECTED: ${{ needs.desktop.outputs.trial_digest }}
+          EHV_TEST_LAUNCH: '1'
+        run: |
+          $digest = (Get-FileHash ../build/ucm.zip).Hash + (Get-FileHash ../build/acceptance.test.exe).Hash
+          if ($digest -ne $env:EXPECTED) { throw "下载文件与 Mac 产物不一致" }
+          Expand-Archive ../build/ucm.zip -DestinationPath ../build
+          foreach ($file in 'ucm.exe', 'LICENSE.txt', 'libwebp.txt') {
+            if (!(Test-Path "../build/$file" -PathType Leaf)) { throw "ZIP 缺少 $file" }
+          }
+          $env:UCM_EXPECT_VERSION = "dev-" + $env:GITHUB_SHA.Substring(0, 7)
+          & ../build/acceptance.test.exe -test.v -test.timeout 6m
 
   publish:
     needs: [viewer, desktop]

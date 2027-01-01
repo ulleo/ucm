@@ -115,6 +115,8 @@ go test ./internal/library -run '^$' -bench '^BenchmarkBatchPackLargePages$' -be
 
 手动运行 Desktop 可按架构下载[开发版安装包](#安装包与校验)，产物名含提交号。需要验证 Android 时另行运行 Viewer。
 
+**Mac 集中打包试验**　手动运行 `gh workflow run desktop.yml --ref 分支名 -f mac_cross=true`。一台 Mac 复用同一份前端产物，制作两种 DMG，并用[固定版本的 Zig](../.github/scripts/cross-windows.sh) 交叉编译 Windows x64 ZIP 和独立验收程序。Windows 作业核对两份文件的 SHA-256，解压后直接运行验收，覆盖 WebP、两次启动和工作库恢复。开发版 ZIP 在 `trial-windows-<提交号>` 产物中，验收程序放在 ZIP 外。试验不签发 Viewer、不发布，也不能替代主分支的原生完整测试。对照时分别记录 Mac 排队、编译和 Windows 验收耗时。
+
 **macOS 排队超时**　若 GitHub 明确提示 ARM64 运行器容量不足，先重跑受影响的作业。连续未分配机器时，可临时将仓库 Actions 变量 `UCM_MACOS_INTEL` 设为 `true`，再触发 Desktop。此时在 GitHub 的 `macos-26-intel` 上原生启动验收，交叉编译 Apple 芯片包。每次只用一台 Mac，两个架构的签名、架构和镜像校验保持不变。若要发布，确认同一提交的构建通过后再推标签，等发布完成再还原变量。未设置或值为其他内容时使用 `macos-latest`。实际应用测试只覆盖构建机的原生架构。
 
 ## 版本与发布
