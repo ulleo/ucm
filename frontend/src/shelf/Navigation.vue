@@ -10,7 +10,9 @@ const chooser = ref<HTMLElement>()
 function dismiss(event: FocusEvent) {
   if (!chooser.value?.contains(event.relatedTarget as Node)) open.value = false
 }
-function outside(event: Event) {
+function outside(event: PointerEvent) {
+  // Let the shelf consume a side button as a single dismissal on mousedown.
+  if (event.button === 3 || event.button === 4 || event.buttons === 8 || event.buttons === 16) return
   if (!chooser.value?.contains(event.target as Node)) open.value = false
 }
 function escape(event: KeyboardEvent) {
