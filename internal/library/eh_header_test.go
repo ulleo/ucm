@@ -39,6 +39,17 @@ func TestEHHeaderAlreadyAccountedForAtSeal(t *testing.T) {
 	}
 	defer j.release()
 	defer tx.Rollback()
+	// Recovery before seal must already recognize the final journal, even
+	// when Windows reuses the creation time of the preceding transaction.
+	saved, err := s.openEHJournal(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest, err := saved.fingerprint()
+	saved.root.Close()
+	if err != nil || len(digest) == 0 {
+		t.Fatal("saved reservation does not identify the live journal", err)
+	}
 	if _, err := tx.Exec("INSERT INTO config(key,value,updated_at) VALUES('desktop.eh_received:71','test','now')"); err != nil {
 		t.Fatal(err)
 	}
