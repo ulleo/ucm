@@ -380,8 +380,29 @@ func TestEHSyncScopeAndRevocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.book(t, "11", phoneZIP(t, "11"), 401)
-	if got := checkProgress(t, s, v.batch, "allow", "stopped"); !got.PhoneRevoked || got.PhoneClean {
-		t.Fatal(got)
+	// Either the approval or the background monitor can notice removal first.
+	// If the monitor already stopped this batch, a late approval must fail.
+	got, err := s.EHSync(v.batch, "allow", true)
+	if err != nil {
+		if err.Error() != "本批不再等待接收确认" {
+			t.Fatal(err)
+		}
+		got = checkProgress(t, s, v.batch, "", "stopped")
+	}
+	checkRevoked := func(p remote.EHProgress) {
+		t.Helper()
+		if p.Batch != v.batch || p.State != "stopped" || p.Reason != "设备授权已撤销" || !p.PhoneRevoked || p.PhoneClean || p.ExportReady || p.Succeeded != 0 {
+			t.Fatal(p)
+		}
+	}
+	checkRevoked(got)
+	s.ServiceShutdown()
+	opt.Interfaces = nil // Check the saved decision before another monitor can run.
+	reopened := remote.New(opt)
+	defer reopened.ServiceShutdown()
+	checkRevoked(checkProgress(t, reopened, v.batch, "", "stopped"))
+	if _, err := reopened.EHSync(v.batch, "allow", true); err == nil || err.Error() != "本批不再等待接收确认" {
+		t.Fatal("late approval after restart", err)
 	}
 	if entries, err := os.ReadDir(p.Download); err != nil || len(entries) != 0 {
 		t.Fatal(entries, err)
