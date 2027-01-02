@@ -248,6 +248,14 @@ function submit() {
   }
   run(async () => {
     const request: Setup = { ...setup.value }
+    if (request.mode === 'save') {
+      // An approved phone batch can switch this hidden setting while the
+      // user edits network or packing preferences. Keep their visible draft.
+      const active = await currentPaths()
+      if (active.database !== request.paths.database) throw new Error('当前工作库已变化，请重新打开设置。')
+      request.expected_ehviewer_database = active.ehviewer_database ?? ''
+      request.paths = { ...request.paths, ehviewer_database: request.expected_ehviewer_database }
+    }
     const { savedNetwork } = draft.value
     // Sending even an unchanged Cookie would detach a legacy Cookie file.
     for (const [key] of networkFields) {

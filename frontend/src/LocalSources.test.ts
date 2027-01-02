@@ -37,7 +37,8 @@ async function open(results: Record<string, unknown> = {}) {
   const defaults: Record<string, unknown> = {
     Resume: page, Search: page, Settings: { database: '/work.db', kavita_library: '/书库', ehviewer_download: '', ehviewer_database: '' }, TaskProgress: { task_id: '' },
     StartLocalPreview: 'scan', StartLocalApply: 'apply', TaskSeen: true, PendingLocalPreview: null,
-    LocalSources: [source], Select: source.root, SaveLocalSource: source, ...results,
+    LocalSources: [source], Select: source.root, SaveLocalSource: source,
+    EHHistory: { pending: false, key: '', previous: '' }, ...results,
   }
   invoke.mockImplementation(async (name: string, arg) => {
     const method = name.split('.').pop()!
@@ -50,6 +51,7 @@ async function open(results: Record<string, unknown> = {}) {
     }
     if (!(method in defaults)) throw new Error(name)
     if (defaults[method] instanceof Error) throw defaults[method]
+    if (typeof defaults[method] === 'function') return defaults[method](arg)
     if (method === 'Configure') defaults.Settings = { ...arg.paths, ehviewer_download: arg.paths.ehviewer_download.replace(/^~/, '/home') }
     return defaults[method]
   })
@@ -643,7 +645,7 @@ it('EhViewer 从同一个入口配置。保留书库和翻译路径，不读取�
   await app.get('#export').setValue('/导出.db')
   await click('保存来源')
   expect(invoke).toHaveBeenCalledWith(service + '.Configure', { mode: 'save', legacy_config: '', legacy_database: '',
-    paths: { ...paths, ehviewer_download: '~/下载/EhViewer', ehviewer_database: '/导出.db' } })
+    expected_ehviewer_database: '', paths: { ...paths, ehviewer_download: '~/下载/EhViewer', ehviewer_database: '/导出.db' } })
   expect(invoke).not.toHaveBeenCalledWith(service + '.NetworkSettings')
   expect(invoke).not.toHaveBeenCalledWith(service + '.StartScan')
   expect(app.get('dialog').text()).not.toContain('设置 EhViewer')
@@ -657,6 +659,138 @@ it('EhViewer 从同一个入口配置。保留书库和翻译路径，不读取�
   await click('取消')
   expect(app.get('dialog').text()).not.toContain('/错误目录')
   expect(app.get('dialog').text()).toContain('/home/下载/EhViewer')
+})
+
+it('从上一份导出库手动回退只修改草稿，保存后切换路径，不触发扫描', async () => {
+  const paths = { database: '/work.db', ehviewer_download: '/downloads', ehviewer_database: '/current.db' }
+  await open({ Settings: paths, EHHistory: { previous: '/previous.db', key: '原回执', pending: false }, Configure: page })
+  await click('漫画来源')
+  await click('编辑 EhViewer')
+  expect(app.get('dialog').text()).toContain('上一份导出库 · /previous.db')
+  expect(app.get('dialog').text()).not.toContain('重试清理旧导出库')
+  await click('改用上一份')
+  expect(app.get<HTMLInputElement>('#export').element.value).toBe('/previous.db')
+  expect(invoke.mock.calls.some(([name]) => name.endsWith('.Configure'))).toBe(false)
+  await click('保存来源')
+  expect(invoke).toHaveBeenCalledWith(service + '.Configure', expect.objectContaining({
+    expected_ehviewer_database: '/current.db', ehviewer_rollback_key: '原回执', paths: { ...paths, ehviewer_database: '/previous.db' },
+  }))
+  expect(app.get('dialog').text()).toContain('导出库 · /previous.db')
+  expect(invoke).not.toHaveBeenCalledWith(service + '.StartScan')
+})
+
+it('从来源设置按当前工作库重试历史清理，回执过期时先重查，保留编辑内容且无需再次同步', async () => {
+  const paths = { database: '/甲.db', ehviewer_download: '/下载', ehviewer_database: '/当前.db' }
+  const history = vi.fn()
+    .mockResolvedValueOnce({ pending: true, key: '甲-第一次', previous: '/上次.db' })
+    .mockResolvedValueOnce({ pending: true, key: '甲-第二次', previous: '/上次.db' })
+    .mockResolvedValue({ pending: false, key: '甲-第二次', previous: '/上次.db' })
+  const retry = vi.fn().mockRejectedValueOnce(new Error('导出库回执已变化')).mockResolvedValue(undefined)
+  await open({ Settings: paths, EHHistory: history, RetryEHHistory: retry })
+  await click('漫画来源')
+  await click('编辑 EhViewer')
+  expect(app.get('dialog').text()).toContain('重试清理旧导出库')
+  await app.get('#export').setValue('/手改.db')
+  await click('重试清理旧导出库')
+  expect(retry.mock.calls).toEqual([['甲-第一次']])
+  expect(app.get('dialog [role=alert]').text()).toContain('回执已变化')
+  expect(history).toHaveBeenCalledTimes(2)
+  await click('重试清理旧导出库')
+  expect(retry.mock.calls).toEqual([['甲-第一次'], ['甲-第二次']])
+  expect(history).toHaveBeenCalledTimes(3)
+  expect(app.get('dialog').text()).not.toContain('重试清理旧导出库')
+  expect(app.get('dialog').text()).toContain('上一份导出库 · /上次.db')
+  expect(app.get<HTMLInputElement>('#export').element.value).toBe('/手改.db')
+  expect(invoke.mock.calls.some(([name]) => /\.(EHSync|Configure|StartScan)$/.test(name))).toBe(false)
+})
+
+it.each(['', '/外部.db'])('手动保存导出库为“%s”后重开来源，用新回执重试并核实回退版本', async path => {
+  const paths = { database: '/工作库.db', ehviewer_download: '/下载', ehviewer_database: '/C.db' }
+  const history = vi.fn()
+    .mockResolvedValueOnce({ pending: true, key: '保存前', previous: '/B.db' })
+    .mockResolvedValueOnce({ pending: true, key: '保存后', previous: '' })
+    .mockResolvedValue({ pending: false, key: '保存后', previous: '/C.db' })
+  const retry = vi.fn()
+  await open({ Settings: paths, EHHistory: history, RetryEHHistory: retry, Configure: page, Select: path })
+  await click('漫画来源')
+  await click('编辑 EhViewer')
+  await click('改用上一份')
+  if (path) await click('选择文件')
+  else await app.get('#export').setValue('')
+  await click('保存来源')
+  expect(invoke).toHaveBeenCalledWith(service + '.Configure', expect.objectContaining({
+    expected_ehviewer_database: '/C.db', paths: { ...paths, ehviewer_database: path },
+  }))
+  await click('编辑 EhViewer')
+  expect(app.get('dialog').text()).toContain('无法核实旧导出库')
+  expect(app.get('dialog').text()).not.toContain('改用上一份')
+  await click('重试清理旧导出库')
+  expect(retry.mock.calls).toEqual([['保存后']])
+  expect(app.get('dialog').text()).not.toContain('重试清理旧导出库')
+  expect(app.get<HTMLInputElement>('#export').element.value).toBe(path)
+  await click('改用上一份')
+  await click('保存来源')
+  expect(invoke).toHaveBeenCalledWith(service + '.Configure', expect.objectContaining({
+    expected_ehviewer_database: path, ehviewer_rollback_key: '保存后', paths,
+  }))
+  expect(invoke).not.toHaveBeenCalledWith(service + '.StartScan')
+})
+
+it('导出库历史暂时无法读取时可单独重查，不能用空回执清理', async () => {
+  const history = vi.fn().mockRejectedValueOnce(new Error('磁盘离线'))
+    .mockResolvedValue({ pending: true, key: '本库' })
+  await open({ EHHistory: history })
+  await click('漫画来源')
+  await click('设置 EhViewer')
+  expect(app.get('dialog').text()).not.toContain('重试清理旧导出库')
+  await click('重新检查旧导出库')
+  expect(button('重试清理旧导出库')).toBeDefined()
+  expect(invoke.mock.calls.some(([name]) => name.endsWith('.RetryEHHistory'))).toBe(false)
+})
+
+it('新批复用同一路径时忽略迟到的历史查询结果', async () => {
+  let finish!: (state: { key: string; pending: boolean }) => void
+  const delayed = new Promise(resolve => { finish = resolve })
+  const history = vi.fn().mockReturnValueOnce(delayed)
+    .mockResolvedValueOnce({ pending: true, key: '新批次' })
+    .mockResolvedValue({ pending: false, key: '' })
+  const paths = { database: '/工作库.db', ehviewer_download: '/下载', ehviewer_database: '/相同.db' }
+  await open({ Settings: paths, EHHistory: history, RetryEHHistory: undefined })
+  await click('漫画来源')
+  await click('编辑 EhViewer')
+  invoke.mockResolvedValueOnce({ ...paths })
+  await (app.vm as unknown as { refreshExport(): Promise<void> }).refreshExport()
+  await flushPromises()
+  finish({ pending: true, key: '旧批次' })
+  await flushPromises()
+  await click('重试清理旧导出库')
+  expect(invoke).toHaveBeenCalledWith(service + '.RetryEHHistory', '新批次')
+  expect(invoke).not.toHaveBeenCalledWith(service + '.RetryEHHistory', '旧批次')
+})
+
+it.each([true, false])('手机切换导出库后保留打开的来源编辑，旧设置不能意外回写，手改路径 %s', async edited => {
+  const paths = { database: '/work.db', ehviewer_download: '/downloads', ehviewer_database: '/old.db' }
+  await open({ Settings: paths, EHHistory: { previous: '/old.db', key: '回执', pending: false }, Configure: page })
+  await click('漫画来源')
+  await click('编辑 EhViewer')
+  await app.get('#downloads').setValue('/draft-download')
+  if (edited) await app.get('#export').setValue('/draft.db')
+  invoke.mockResolvedValueOnce({ ...paths, ehviewer_database: '/new.db' })
+  await (app.vm as unknown as { refreshExport(): Promise<void> }).refreshExport()
+  await flushPromises()
+  expect(app.get<HTMLInputElement>('#downloads').element.value).toBe('/draft-download')
+  expect(app.get<HTMLInputElement>('#export').element.value).toBe(edited ? '/draft.db' : '/new.db')
+  if (edited) {
+    expect(button('保存来源').attributes('disabled')).toBeDefined()
+    await app.get('#eh-form').trigger('submit')
+    expect(invoke.mock.calls.some(([name]) => name.endsWith('.Configure'))).toBe(false)
+    await click('使用当前路径')
+  }
+  await click('保存来源')
+  expect(invoke).toHaveBeenCalledWith(service + '.Configure', expect.objectContaining({
+    expected_ehviewer_database: '/new.db',
+    paths: { ...paths, ehviewer_download: '/draft-download', ehviewer_database: '/new.db' },
+  }))
 })
 
 it('编辑 EhViewer 保存失败保留输入，既有目录和本地来源不受影响', async () => {
@@ -999,4 +1133,61 @@ it('扫描预览按识别时的章号和卷号名次独立排序，缺失值始�
   expect(rows()).toEqual(['E', 'D', 'C', 'A', 'B'])
   await reverse()
   expect(rows()).toEqual(['A', 'C', 'D', 'E', 'B'])
+})
+
+it.each([true, false])('回退草稿遇到新回执后须重新选定，路径改变 %s', async changed => {
+  const paths = { database: '/work.db', ehviewer_download: '/downloads', ehviewer_database: '/B.db' }
+  const current = changed ? '/C.db' : '/B.db'
+  const prior = changed ? '/B.db' : '/A.db'
+  const history = vi.fn().mockResolvedValueOnce({ key: '旧', pending: false, previous: '/A.db' })
+    .mockResolvedValue({ key: '新', pending: false, previous: prior })
+  await open({ Settings: paths, EHHistory: history, Configure: page })
+  await click('漫画来源')
+  await click('编辑 EhViewer')
+  await app.get('#downloads').setValue('/draft-download')
+  await click('改用上一份')
+  invoke.mockResolvedValueOnce({ ...paths, ehviewer_database: current })
+  await (app.vm as unknown as { refreshExport(): Promise<void> }).refreshExport()
+  await flushPromises()
+  if (changed) await click('保留我的输入')
+  expect(app.get<HTMLInputElement>('#export').element.value).toBe('/A.db')
+  expect(button('保存来源').attributes('disabled')).toBeDefined()
+  await app.get('#eh-form').trigger('submit')
+  expect(invoke.mock.calls.some(([name]) => name.endsWith('.Configure'))).toBe(false)
+  expect(app.get('dialog').text()).toContain('重新选择')
+  await click('改用上一份')
+  expect(app.get<HTMLInputElement>('#export').element.value).toBe(prior)
+  await click('保存来源')
+  expect(invoke).toHaveBeenCalledWith(service + '.Configure', expect.objectContaining({
+    expected_ehviewer_database: current, ehviewer_rollback_key: '新',
+    paths: { ...paths, ehviewer_download: '/draft-download', ehviewer_database: prior },
+  }))
+})
+
+it.each(['输入', '选择文件'])('保存时文件失效后刷新回退状态，手动%s按普通路径保存', async action => {
+  const paths = { database: '/work.db', ehviewer_download: '/downloads', ehviewer_database: '/B.db' }
+  const history = vi.fn().mockResolvedValueOnce({ key: '回执', pending: false, previous: '/A.db' })
+    .mockResolvedValue({ key: '回执', pending: false, previous: '' })
+  const save = vi.fn().mockRejectedValueOnce(new Error('上一份导出库已变化或不可用，请重新选择。')).mockResolvedValue(page)
+  await open({ Settings: paths, EHHistory: history, Configure: save, Select: '/A.db' })
+  await click('漫画来源')
+  await click('编辑 EhViewer')
+  await click('改用上一份')
+  await app.get('#downloads').setValue('/other')
+  await click('保存来源')
+  expect(save.mock.calls[0][0].ehviewer_rollback_key).toBe('回执')
+  expect(history).toHaveBeenCalledTimes(2)
+  expect(app.get('dialog').text()).not.toContain('改用上一份')
+  expect(app.get('dialog').text()).toContain('重新选择')
+  expect(button('保存来源').attributes('disabled')).toBeDefined()
+  await app.get('#eh-form').trigger('submit')
+  expect(save).toHaveBeenCalledTimes(1)
+  expect(app.get<HTMLInputElement>('#downloads').element.value).toBe('/other')
+  if (action === '输入') await app.get('#export').setValue('/manual.db')
+  else await click('选择文件')
+  expect(app.get('dialog').text()).not.toContain('请重新选择')
+  await click('保存来源')
+  expect(save).toHaveBeenCalledTimes(2)
+  expect(save.mock.calls[1][0]).not.toHaveProperty('ehviewer_rollback_key')
+  expect(save.mock.calls[1][0].paths.ehviewer_database).toBe(action === '输入' ? '/manual.db' : '/A.db')
 })

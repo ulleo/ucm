@@ -11,17 +11,32 @@ import android.view.MotionEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.requiredHeight
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.test.platform.app.InstrumentationRegistry
 import com.ulleo.ucm.viewer.*
+import com.ulleo.ucm.viewer.sync.EhBook
+import com.ulleo.ucm.viewer.sync.EhSync
+import com.ulleo.ucm.viewer.sync.LocalSyncEntry
+import com.ulleo.ucm.viewer.sync.SyncEntry
+import com.ulleo.ucm.viewer.sync.SyncPhase
+import com.ulleo.ucm.viewer.sync.SyncState
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.serialization.json.Json
 import org.json.JSONObject
 import org.junit.After
@@ -99,6 +114,7 @@ class ShelfScreenTest {
     private fun onShelf(
         tv: Boolean, extraBooks: Int = 0, updateNotice: State<String?>? = null, tags: List<ShelfTag> = emptyList(),
         extraGroups: List<Group> = emptyList(), onSettings: () -> Unit = {}, pinned: Boolean = false,
+        sync: SyncEntry? = null, height: State<Int>? = null,
         verify: (Desktop) -> Unit,
     ) {
         val context = test.targetContext
@@ -117,10 +133,14 @@ class ShelfScreenTest {
         try {
             test.runOnMainSync {
                 activity.setContent {
-                    CompositionLocalProvider(LocalContext provides sandbox) {
+                    CompositionLocalProvider(LocalContext provides sandbox, LocalSyncEntry provides sync) {
                         ViewerTheme(tv, nightMode.value) {
-                            ShelfScreen(desktop, tv, onSettings, updateNotice?.value,
-                                toggleNightMode = { nightMode.value = !nightMode.value })
+                            val bounds = if (height == null) Modifier else Modifier.systemBarsPadding()
+                                .requiredHeight(height.value.dp).consumeWindowInsets(WindowInsets.ime)
+                            Box(bounds) {
+                                ShelfScreen(desktop, tv, onSettings, updateNotice?.value,
+                                    toggleNightMode = { nightMode.value = !nightMode.value })
+                            }
                         }
                     }
                 }
@@ -300,6 +320,80 @@ class ShelfScreenTest {
             awaitHidden("书库分组")
             await(selected)
             await("这个分组还没有漫画")
+        }
+    }
+
+    @Test fun phoneSyncDoesNotHideDrawerGroups() {
+        val groups = List(60) { Group("extra:$it", "合成组$it", "folder") }
+        val height = mutableStateOf(600)
+        val state = MutableStateFlow(SyncState())
+        val opened = AtomicBoolean()
+        val settings = AtomicBoolean()
+        val entry = SyncEntry(EhSync.get(test.targetContext), state, {}) { opened.set(true) }
+        val idle = SyncState(available = true)
+        val sending = idle.copy(phase = SyncPhase.Sending, books = listOf(EhBook("1")))
+        val paused = sending.copy(phase = SyncPhase.Paused)
+        val density = test.targetContext.resources.displayMetrics.density
+        fun control(name: String) = generateSequence(await(name)) { it.parent }.first { it.isClickable || !it.isEnabled }
+        fun bounds(name: String) = Rect().also(control(name)::getBoundsInScreen)
+        fun show() {
+            tap("打开分类")
+            await("设置")
+            ui.waitForIdle(350, 3000)
+        }
+        onShelf(false, tags = listOf(ShelfTag("group", "spring", "春天")), pinned = true,
+            extraGroups = groups, onSettings = { settings.set(true) }, sync = entry, height = height) {
+            show()
+            for (dp in listOf(600, 360, 320, 280, 260)) {
+                test.runOnMainSync { height.value = dp }
+                for (value in listOf(SyncState(), idle, sending, paused)) {
+                    state.value = value
+                    ui.waitForIdle(220, 3000)
+                    val sync = bounds("EhViewer 同步")
+                    assertEquals(value.available, control("EhViewer 同步").isEnabled)
+                    assertTrue("$dp dp 同步入口 $sync", sync.height() >= (48 * density).toInt())
+                    val first = bounds("A组")
+                    assertTrue("$dp dp ${value.phase} 首行 $first", first.height() >= (40 * density).toInt())
+                    assertFalse(Rect.intersects(first, sync))
+                    assertFalse(Rect.intersects(sync, bounds("设置")))
+                    assertFalse(Rect.intersects(sync, bounds("切换到夜间模式")))
+                    if (dp == 600) {
+                        await("春天")
+                        assertTrue(sync.bottom <= bounds("设置").top)
+                    } else await("固定标签")
+                }
+            }
+            tap("切换到夜间模式")
+            await("切换到日间模式")
+            tap("固定标签")
+            tap("春天")
+            await("取消收藏标签春天")
+            show()
+            val first = bounds("A组")
+            val bottom = bounds("设置")
+            // Start inside the small list viewport, then drag past its top.
+            for (i in 1..6) {
+                input("swipe ${first.centerX()} ${first.centerY()} ${first.centerX()} 0 85")
+                ui.waitForIdle(350, 4000)
+                if (find(groups.last().name) != null) break
+            }
+            assertEquals(bottom, bounds("设置"))
+            tap(groups.last().name)
+            await("这个分组还没有漫画")
+            await(groups.last().name)
+            show()
+            tap("设置")
+            await("打开分类")
+            assertTrue(settings.get())
+            show()
+            tap("EhViewer 同步")
+            await("打开分类")
+            assertTrue(opened.getAndSet(false))
+            tap("已暂停 · 已成功 0 本")
+            assertTrue(opened.getAndSet(false))
+            state.value = sending
+            tap("同步中 · 已处理 0/1 本")
+            assertTrue(opened.get())
         }
     }
 

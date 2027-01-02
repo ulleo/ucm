@@ -57,7 +57,8 @@ export function recordView(action: 'TreeView' | 'ListView' | 'TreeFilter') {
 
 export const Call = {
   ByName(method: string, ...args: unknown[]) {
-    if (!enabled || method === recordMethod) return native.ByName(method, ...args)
+    if (!enabled || method === recordMethod || method === remote + '.EHSync' ||
+        method === remote + '.EHCover' || method === remote + '.EHPhoneCovers') return native.ByName(method, ...args)
     let action = method.slice(method.lastIndexOf('.') + 1)
     if (action === 'Configure') {
       const mode = (args[0] as Setup)?.mode

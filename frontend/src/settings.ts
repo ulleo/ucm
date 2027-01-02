@@ -18,6 +18,8 @@ export interface NetworkSettings {
 
 export interface Setup extends Partial<NetworkSettings> {
   mode: 'create' | 'import' | 'open' | 'save'
+  expected_ehviewer_database?: string
+  ehviewer_rollback_key?: string
   legacy_config: string
   legacy_database: string
   paths: Paths
@@ -32,6 +34,8 @@ export interface TagSyncResult {
 
 export const resume = (): Promise<Page | null> => Call.ByName(service + '.Resume')
 export const currentPaths = (): Promise<Paths> => Call.ByName(service + '.Settings')
+export const ehHistory = (): Promise<{ key: string; pending: boolean; previous: string }> => Call.ByName(service + '.EHHistory')
+export const retryEHHistory = (key: string): Promise<void> => Call.ByName(service + '.RetryEHHistory', key)
 export const currentNetwork = (): Promise<NetworkSettings> => Call.ByName(service + '.NetworkSettings')
 export const syncTags = (): Promise<TagSyncResult> => Call.ByName(service + '.SyncTags')
 export const configure = (setup: Setup): Promise<Page & { library_changed?: boolean }> => Call.ByName(service + '.Configure', setup)

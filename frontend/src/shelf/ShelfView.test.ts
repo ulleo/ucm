@@ -262,6 +262,21 @@ it('组合条件与固定标签在同类型译名冲突时附上原名', async (
   expect(catalog).toHaveBeenLastCalledWith('local:source', 'epoch', '', tags)
 })
 
+it.each(['same', 'epoch', 'scope'])('快捷阅读等候期间同步刷新书架 %s', async change => {
+  await open()
+  let finish!: (card: Card) => void
+  vi.mocked(detail).mockImplementationOnce(() => new Promise(done => { finish = done }))
+  await click('.hover-read')
+  const next = { ...data, cards: [...data.cards] }
+  if (change === 'epoch') next.epoch = 'next epoch'
+  if (change === 'scope') next.scope = 'other workspace'
+  vi.mocked(catalog).mockResolvedValueOnce(next)
+  await view.vm.refresh()
+  finish(series)
+  await flushPromises()
+  expect(readBook).toHaveBeenCalledTimes(change === 'same' ? 1 : 0)
+})
+
 it('离开书架后迟到的快捷阅读核验不再开册，即使已经切回书架', async () => {
   await open()
   let finish!: (card: Card) => void

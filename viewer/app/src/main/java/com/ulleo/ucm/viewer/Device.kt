@@ -98,6 +98,16 @@ internal fun Computer.newLogin(token: String, session: Session): Login {
     return if (address == primaryAddress) saved else saved.backup(address)
 }
 
+// 未获局域网权限时不会启动登录恢复。仅在确认删除后读取本地记录，
+// 不恢复会话。损坏的记录仍允许删除，但不能猜测它属于哪次授权。
+internal fun forgetStoredLogin(
+    loaded: SavedComputer?, restore: () -> SavedComputer?, forget: () -> Unit,
+): Login? {
+    val previous = loaded ?: try { restore() } catch (_: Exception) { null }
+    forget()
+    return previous as? Login
+}
+
 internal class Device(private val context: Context) {
     private val loginFile = AtomicFile(File(context.noBackupFilesDir, "login"))
     private val alias = "viewer-login"
@@ -164,8 +174,12 @@ internal class Device(private val context: Context) {
         File(context.cacheDir, "installer").deleteRecursively()
     }
 
-    fun forget() {
+    fun deleteLogin() {
         loginFile.delete()
+        if (hasSavedComputer()) throw ViewerFailure("storage", "未能删除本机连接配置，请重试")
+    }
+
+    fun clearLoginData() {
         clearCache()
         store.deleteEntry(alias)
     }

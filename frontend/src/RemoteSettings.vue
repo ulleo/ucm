@@ -6,6 +6,10 @@ import {
 } from './remote'
 import monoIcon from '../tray.svg'
 
+function showSync() {
+  window.dispatchEvent(new Event('ucm:eh-sync'))
+}
+
 const trayStyles = [
   { color: false, name: '纯色', icon: monoIcon },
   { color: true, name: '彩色', icon: '/ucm.svg' },
@@ -252,6 +256,14 @@ onBeforeUnmount(() => {
           </div>
           <p v-if="state.hasPassword" class="text-amber-800">更改密码会让所有设备退出登录。请在 Viewer 中用新密码重新登录。</p>
         </div>
+      </section>
+
+      <section class="card">
+        <div>
+          <h3>EhViewer 同步</h3>
+          <p class="hint mt-1">手机仅可在局域网发起同步。先在「漫画来源」设置 EhViewer 下载目录，每批在电脑上确认后接收。</p>
+        </div>
+        <button class="secondary" type="button" aria-haspopup="dialog" @click="showSync">查看同步进度</button>
       </section>
 
       <section class="card">

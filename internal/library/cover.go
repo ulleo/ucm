@@ -2,6 +2,7 @@ package library
 
 import (
 	"archive/zip"
+	"context"
 	"encoding/base64"
 	"os"
 	"path/filepath"
@@ -137,4 +138,34 @@ func coverPreview(data []byte) string {
 		return ""
 	}
 	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(preview.Data)
+}
+
+// EHLocalCover is called only by the desktop approval panel. Neither a
+// directory name supplied by a phone nor a path from the WebView is used.
+func EHLocalCover(s *Service, scope EHScope, item EHItem, accepted bool) string {
+	if !ehGID.MatchString(item.GID) || item.Kind != "register" && !accepted || VerifyEHSource(s, scope) != nil {
+		return ""
+	}
+	dirs, err := ehDirectories(scope.Physical)
+	d := dirs[item.GID]
+	if err != nil || d.path == "" || d.problem != "" {
+		return ""
+	}
+	if item.Kind == "register" {
+		if !ehOriginalMatches(context.Background(), d.path, item.Identity) {
+			return ""
+		}
+	} else if filepath.Base(d.path) != item.GID {
+		return ""
+	}
+	imageSlots <- struct{}{}
+	defer func() { <-imageSlots }()
+	if physical, err := safepath.Physical(d.path); err != nil || physical != d.path {
+		return ""
+	}
+	data, err := local.Cover(local.Source{Root: d.path}, local.Record{Path: ".", Kind: "dir"}, imageBytes)
+	if err != nil || VerifyEHSource(s, scope) != nil {
+		return ""
+	}
+	return coverPreview(data)
 }

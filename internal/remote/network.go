@@ -78,6 +78,7 @@ func (s *Service) monitor() {
 				s.updates.automatic(s.cfg.Enabled && s.failure == nil, time.Now())
 			}
 			s.mu.Unlock()
+			s.receiver.tick()
 		}
 	}
 }

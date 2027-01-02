@@ -45,6 +45,11 @@ type Manga struct {
 }
 
 type Service struct {
+	ehExportCheck    atomic.Pointer[ehExportCheck] // last external DB format check, bound to its exact version
+	ehReserved       atomic.Pointer[ehReservation] // remains an output until cleanup succeeds
+	ehPending        atomic.Pointer[ehReceiptPin]  // workspace needed to reconcile an unacknowledged write
+	ehBatch          atomic.Pointer[string]        // excludes background writers, not foreground edits
+	ehEpoch          string                        // host profile generation for phone approvals
 	viewer           atomic.Pointer[Viewer]
 	viewerDir        string // reserved under writer even if Viewer fails to load
 	viewerGeneration uint64
@@ -106,13 +111,22 @@ func (s *Service) Open() (*Page, error) {
 			return nil, err
 		}
 		v := s.viewer.Load()
-		if v != nil {
+		if v != nil || len(s.managedExports) > 0 {
 			if err := s.rememberLibrary(path, true); err != nil {
 				return nil, err
 			}
+		}
+		if v != nil {
 			v.protect(s.current)
 			if err := v.CheckDirectory(); err != nil {
 				return nil, err
+			}
+			// A temporary switch to a read-only file must also invalidate
+			// phone approvals, including after reopening the working copy.
+			if s.current.Download != "" {
+				if err := s.revokeEHOnBrowse(v); err != nil {
+					return nil, err
+				}
 			}
 		}
 		s.tasks.Restore(tasks.Progress{})

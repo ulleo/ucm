@@ -1237,7 +1237,10 @@ func TestViewerSeriesRenameAndReusedNumber(t *testing.T) {
 }
 
 func TestViewerSettingsCannotBeUsedAsDatabase(t *testing.T) {
-	for _, name := range []string{"libraries.json", "remote.json", "desktop-client.json", "update.cache", "update-preview.cache", "update.check"} {
+	for _, name := range []string{
+		"libraries.json", "remote.json", "desktop-client.json", "update.cache", "update-preview.cache", "update.check",
+		"eh-sync.json", "eh-selection-a.json", "eh-selection-b.json", "eh-transaction.json", "eh-export-pending.json",
+	} {
 		for _, alias := range []bool{false, true} {
 			t.Run(name+"/alias="+strconv.FormatBool(alias), func(t *testing.T) {
 				dir := t.TempDir()

@@ -96,7 +96,9 @@
 
 [授权与书库设置](../../internal/library/viewer_settings.go)共用设置目录身份。启动时通过目录句柄记录最近的现有目录身份，避免 Windows 在首次保存时才按路径识别目录。写入前再次核对，拒绝向[同名替换目录](../../internal/remote/library_test.go)写入，再逐级创建缺少的子目录。首次启动时若日志先建好中间目录，核验目录身份和来源边界后沿用。临时文件、发布和清理都通过已核对的目录句柄执行。首次发布用独占链接，以后替换前复核文件身份和内容摘要。
 
-读取远程书库记录前即预留书库身份、远程服务、桌面配对三份设置和三个更新文件的物理路径。即使记录损坏导致服务不可用，桌面仍禁止在这些位置建库或打开工作库，含只读打开和别名，见[路径冲突和替换测试](../../internal/library/viewer_test.go)。
+读取远程书库记录前即预留书库身份、远程服务、桌面配对、三个更新文件和五个手机同步文件（进度、两份清单、工作库事务记录和导出库暂存记录）的物理路径。即使记录损坏导致服务不可用，桌面仍禁止在这些位置建库或打开工作库，含只读打开和别名，见[路径冲突和替换测试](../../internal/library/viewer_test.go)。
+
+[手机增量同步](library.md#手机增量同步)也使用该目录。`eh-sync.json` 保存批次状态、整份导出库的切换结果、在途 GID、累计接收量、清理情况和逐本结果。`eh-export-pending.json` 记录本批导出库暂存的目录及文件身份。`eh-selection-a.json` 与 `eh-selection-b.json` 交替保存清单，包括设备标识、工作库和下载目录身份、导出库的名称、大小和摘要、选中作品的必要建档资料，以及其他手机最近一批的核对结果。补回原件只需核对标题、编号、来源身份和文件统计。`eh-transaction.json` 保存接收事务的数据库路径、文件身份和 SQLite 回滚日志核对信息。WAL 工作库记录两份侧文件身份，正常合并后清空该记录。设置修复后可从同步窗口点「重试加载」重新加载未能读取的批次。普通阅读可用时也能单独重试。
 
 电脑用 macOS 钥匙串或 Windows DPAPI 保护根密钥，按地址签发证书。Viewer 从实际证书计算校验码，以 Android Keystore 保护登录。见[服务测试](../../internal/remote/service_test.go)和[重连测试](../../viewer/app/src/test/java/com/ulleo/ucm/viewer/ConnectionTest.kt)。
 
@@ -204,7 +206,7 @@ Viewer 按册解析分组，旧服务或缓存缺少分组时从结构化标签�
 
 **随便看看**　[书架](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/ShelfScreen.kt)按全库书目缓存[可读卡片集合](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/Browse.kt)，只有完整书目参与。点按时随机选一张卡，在当前页面打开普通详情，保留书架焦点和滚动位置。无需重新查询书目。用[书架测试](../../viewer/app/src/test/java/com/ulleo/ucm/viewer/shelf/ShelfTest.kt)检查短预览、空库、部分可读的系列、分组与搜索返回。
 
-手机[分类与收藏抽屉](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/CategoryDrawer.kt)共用一个 `AnchoredDraggableState`，从已打开的一侧长拖关闭时不会越过中间位置打开另一侧。背景延伸至状态栏，正文单独留出系统栏区域。手机工具栏移除收藏菜单按钮，仅用左滑打开右侧收藏。提前测量左侧列表。手机把快捷入口、固定标签、书库分组标题和底部设置放在分组滚动区外，按分组列表中的位置恢复当前项。高度不足时固定标签收进标题旁的选择按钮。用长分组列表检查首项移出屏幕后各固定项的位置，横屏再验证固定标签和最末分组可选。
+手机[分类与收藏抽屉](../../viewer/app/src/main/java/com/ulleo/ucm/viewer/shelf/CategoryDrawer.kt)共用一个 `AnchoredDraggableState`，从已打开的一侧长拖关闭时不会越过中间位置打开另一侧。背景延伸至状态栏，正文单独留出系统栏区域。手机工具栏移除收藏菜单按钮，仅用左滑打开右侧收藏。提前测量左侧列表。手机把快捷入口、固定标签、书库分组标题和底部设置放在分组滚动区外，按分组列表中的位置恢复当前项。高度不足时固定标签收进标题旁的选择按钮，EhViewer 同步与设置、夜间模式共用底栏，设置页保留完整说明。[侧栏测试](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/shelf/ShelfScreenTest.kt)提供实际同步入口，用长分组列表检查首项移出屏幕后各固定项的位置，横屏再验证固定标签和最末分组可选。[连接面板测试](../../viewer/app/src/androidTest/java/com/ulleo/ucm/viewer/ConnectionPanelTest.kt)覆盖低高度下从设置和连接页返回同步。
 
 手机「书库分组」右侧的放大镜打开独立的分组搜索弹窗。弹窗单独保存输入和滚动位置，复用菜单的分组、固定标签和星标操作，关闭时丢弃弹窗输入。右侧收藏标签仅在可见时加载图标。关闭动画退到不足半个像素时收尾，避免不可见遮罩吞掉第一次点击。关闭时不放置内容、隐藏读屏节点，并复位搜索与焦点。
 

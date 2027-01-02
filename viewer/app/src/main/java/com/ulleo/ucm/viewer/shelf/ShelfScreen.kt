@@ -38,6 +38,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.ulleo.ucm.viewer.CacheSize
 import com.ulleo.ucm.viewer.ViewerFailure
 import com.ulleo.ucm.viewer.ViewerRemote
+import com.ulleo.ucm.viewer.sync.PhoneSyncEntry
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 
@@ -245,6 +246,7 @@ fun ShelfScreen(
                             }
                         }
                     }
+                    if (!tv) PhoneSyncEntry()
                     val note = when {
                         message.isNotEmpty() -> if (tv) "$message · 请在左侧菜单刷新" else "$message · 请在顶部下拉刷新"
                         loading && incomplete -> "正在整理书目…"

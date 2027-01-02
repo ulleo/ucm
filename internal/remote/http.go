@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/ulleo/ucm/internal/library"
@@ -66,8 +67,10 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, "invalid", "无效请求")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
 	path := r.URL.Path
+	if !strings.HasPrefix(path, "/v1/sync/") {
+		r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	}
 	var a *access
 	if path != "/v1/hello" && path != "/v1/login" {
 		a = s.authenticate(r)
@@ -95,6 +98,10 @@ func (s *Service) handle(w http.ResponseWriter, r *http.Request) {
 			r = r.WithContext(ctx)
 			w = guardedWriter{w, a.ctx}
 		}
+	}
+	if op, ok := strings.CutPrefix(path, "/v1/sync/"); ok {
+		s.handleSync(w, r, a, op)
+		return
 	}
 	switch path {
 	case "/v1/hello", "/v1/login", "/v1/session":
@@ -189,3 +196,5 @@ func (w guardedWriter) Write(data []byte) (int, error) {
 	}
 	return w.ResponseWriter.Write(data)
 }
+
+func (w guardedWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }

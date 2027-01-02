@@ -5,18 +5,23 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
+	"github.com/ulleo/ucm/internal/cbz"
 	"github.com/ulleo/ucm/internal/safepath"
 )
 
 // Only the writer updates the history. A source remains read-only after
 // switching catalogs, removing its last record, or redirecting an alias.
 type sourceHistory struct {
+	managedExports map[string]ehManagedExport
 	downloads      []string
+	localRoots     []string
 	pendingRoots   []string
 	sources        map[string]struct{}
 	savedSources   int
 	savedDownloads int
+	savedLocals    int
 }
 
 func (h *sourceHistory) remember(paths ...string) {
@@ -59,6 +64,7 @@ func includeDownloads(history []string, roots ...string) []string {
 }
 
 func (h *sourceHistory) rememberConfig(p Paths) {
+	h.noteExportUse(p)
 	h.remember(p.Export)
 	h.downloads = includeDownloads(h.downloads, p.Download)
 	for _, root := range h.downloads {
@@ -67,9 +73,13 @@ func (h *sourceHistory) rememberConfig(p Paths) {
 }
 
 func (h *sourceHistory) restore(saved profile) {
+	if h.managedExports == nil {
+		h.managedExports = saved.ManagedExports
+	}
 	h.pendingRoots = nil
 	h.savedSources = len(saved.Sources)
 	h.savedDownloads = len(saved.Downloads)
+	h.savedLocals = len(saved.LocalRoots)
 	h.downloads = includeDownloads(h.downloads, saved.Downloads...)
 	if saved.ResolvedRoots {
 		h.remember(saved.Sources...)
@@ -77,6 +87,55 @@ func (h *sourceHistory) restore(saved profile) {
 		h.restoreMixedSources(saved)
 	}
 	h.rememberConfig(saved.Paths)
+	h.rememberLocals(saved.LocalRoots...)
+	if saved.LocalRoots == nil {
+		h.restoreLegacyLocals(saved.Sources, includeDownloads(slices.Clone(saved.Downloads), saved.Paths.Download))
+	}
+}
+
+// Keep the roles separate even if a later workspace selects exactly the
+// same path (or the physical target of an alias) as its download root.
+func (h *sourceHistory) rememberLocals(paths ...string) {
+	h.localRoots = includeDownloads(h.localRoots, paths...)
+	h.remember(paths...)
+}
+
+// Old profiles had only a mixed set of protected paths and a set of known
+// download roots. Preserve independent roots before adding a new download.
+// A root in both lists was normal for EhViewer, but loose pictures or ZIPs
+// at its top level are evidence that it also served as a local collection.
+func (h *sourceHistory) restoreLegacyLocals(sources, downloads []string) {
+	known := safepath.NewDownloads(downloads...)
+	for _, name := range sources {
+		// Coverage protects every direct child against ordinary writes.
+		// For phone appends, only an actual gallery name can explain a
+		// separately recorded child without an independent source role.
+		if name == "" || known.Covers(name) && (slices.Contains(downloads, name) || galleryPrefix.MatchString(filepath.Base(name))) {
+			continue
+		}
+		if info, err := os.Stat(name); err == nil && !info.IsDir() {
+			continue
+		}
+		h.rememberLocals(name)
+	}
+	for _, root := range downloads {
+		if root == "" {
+			continue
+		}
+		entries, err := safepath.ReadEntries(root)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || strings.HasPrefix(entry.Name(), ".") {
+				continue
+			}
+			if cbz.ImageName(entry.Name()) || strings.EqualFold(filepath.Ext(entry.Name()), ".zip") {
+				h.rememberLocals(root)
+				break
+			}
+		}
+	}
 }
 
 // Older profiles may name a root by an alias that has since moved. Its
@@ -138,13 +197,14 @@ func (h *sourceHistory) restoreMixedSources(saved profile) {
 // A writer and the logger each own a snapshot of names. Never cache the
 // current link targets or share the history's mutable map between them.
 type sourceSnapshot struct {
-	downloads safepath.Downloads
-	other     []string
+	downloads  safepath.Downloads
+	localRoots []string
+	other      []string
 }
 
 func (h *sourceHistory) snapshot(p Paths) sourceSnapshot {
 	roots := safepath.NewDownloads(includeDownloads(slices.Clone(h.downloads), p.Download)...).WithPendingRoots(h.pendingRoots)
-	snapshot := sourceSnapshot{downloads: roots, other: []string{p.Export}}
+	snapshot := sourceSnapshot{downloads: roots, localRoots: slices.Clone(h.localRoots), other: []string{p.Export}}
 	for path := range h.sources {
 		if path != p.Export && !roots.Covers(path) {
 			snapshot.other = append(snapshot.other, path)
@@ -170,6 +230,14 @@ func (snapshot sourceSnapshot) check(outputs ...string) ([]string, error) {
 }
 
 func (s *Service) outputs(p Paths) []string {
+	outputs := s.profileOutputs(p)
+	if held := s.ehReserved.Load(); held != nil {
+		outputs = append(outputs, held.paths...)
+	}
+	return outputs
+}
+
+func (s *Service) profileOutputs(p Paths) []string {
 	outputs := []string{p.Database, p.Database + ".backup", s.settingsFile, p.Kavita}
 	if v := s.viewer.Load(); v != nil {
 		outputs = append(outputs, v.dir)
@@ -197,8 +265,8 @@ func (s *Service) retainScanSources(p Paths, aliases []string) error {
 	}
 	// Persist before a scan can move or remove the last database reference.
 	s.rememberConfig(p)
-	if s.savedSources != len(s.sources) || s.savedDownloads != len(s.downloads) {
-		return s.saveProfile(s.settingsFile, p)
+	if s.savedSources != len(s.sources) || s.savedDownloads != len(s.downloads) || s.savedLocals != len(s.localRoots) {
+		return s.saveSourceHistory(p)
 	}
 	return nil
 }
@@ -229,8 +297,24 @@ func (s *Service) rememberLibrary(path string, browsing bool) error {
 		return err
 	}
 	defer db.Close()
-	_, err = s.protectSources(db, browsing)
-	return err
+	var outputs []string
+	if held := s.ehReserved.Load(); held != nil {
+		outputs = held.paths
+	}
+	if _, err = s.protectSources(db, browsing, outputs...); err != nil || !browsing || len(s.managedExports) == 0 {
+		return err
+	}
+	// A read-only visit has no later saveProfile call. Persist a discovered
+	// cross-catalog reference without migrating any desktop preferences.
+	w, found, err := readWorkspaceSettings(db)
+	if err != nil || !found || !s.noteExportUse(Paths{Database: path, Export: w.Export}) {
+		// Minimal read-only catalogs can lack config entirely.
+		return nil
+	}
+	if _, err = s.snapshot(s.current).check(s.settingsFile); err != nil {
+		return err
+	}
+	return s.patchProfile(map[string]any{"managed_ehviewer_exports": s.managedExports})
 }
 
 func (s *Service) protectSources(db *sql.DB, browsing bool, outputs ...string) (hasLocal bool, err error) {
@@ -271,6 +355,14 @@ func (s *Service) protectSources(db *sql.DB, browsing bool, outputs ...string) (
 			sources = append(sources, src.Root)
 		}
 	}
+	localCount := len(sources)
+	protect := func() (bool, error) {
+		if err := s.protectPaths(outputs, sources); err != nil {
+			return hasLocal, err
+		}
+		s.localRoots = includeDownloads(s.localRoots, sources[:localCount]...)
+		return hasLocal, nil
+	}
 	// Some list-only copies omit the source column. Still protect config
 	// roots and fail on any schema or query error, including on import.
 	if browsing {
@@ -279,7 +371,7 @@ func (s *Service) protectSources(db *sql.DB, browsing bool, outputs ...string) (
 			return false, err
 		}
 		if !hasSource {
-			return hasLocal, s.protectPaths(outputs, sources)
+			return protect()
 		}
 	}
 	if err := visitSources(db, func(source string) {
@@ -289,7 +381,7 @@ func (s *Service) protectSources(db *sql.DB, browsing bool, outputs ...string) (
 	}); err != nil {
 		return false, err
 	}
-	return hasLocal, s.protectPaths(outputs, sources)
+	return protect()
 }
 
 func visitSources(db *sql.DB, visit func(string)) error {

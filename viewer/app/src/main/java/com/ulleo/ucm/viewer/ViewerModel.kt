@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.ulleo.ucm.viewer.sync.EhSync
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -110,7 +111,8 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
             val saved = try {
                 withContext(Dispatchers.IO) {
                     runCatching { device.restore() }.getOrElse {
-                        device.forget()
+                        device.deleteLogin()
+                        device.clearLoginData()
                         throw ViewerFailure("invalid", "本机登录信息已失效，请重新登录")
                     }
                 }
@@ -225,7 +227,7 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
     fun authenticate(password: String) = operate {
         check(panel == Panel.Password)
         val link = checkNotNull(pairing)
-        link.finishPairing(password, Build.MODEL, savedComputer) { next ->
+        link.finishPairing(password, Build.MODEL, savedComputer, onReplaced = ::endSyncGrant) { next ->
             saveAddress(next)
             attach(link, next)
         }
@@ -355,13 +357,19 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    private suspend fun endSyncGrant(previous: Login) {
+        EhSync.endStoredGrant(getApplication(), previous)
+    }
+
     private suspend fun expireLogin(interrupted: Job? = null) {
-        val remembered = login?.expired() ?: return
+        val previous = login ?: return
+        val remembered = previous.expired()
         stopAccess()
         savedComputer = remembered
         savingAddress = true
         try {
             val stored = withContext(NonCancellable + Dispatchers.IO) {
+                endSyncGrant(previous)
                 // 阅读或检查更新发现撤权时，先等正在写入的旧登录结束，避免其覆盖撤权结果。
                 interrupted?.join()
                 runCatching { device.expire(remembered) }.isSuccess
@@ -372,12 +380,21 @@ internal class ViewerModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
-    private suspend fun clearConnection() {
+    private suspend fun clearConnection() = withContext(NonCancellable) {
+        val loaded = savedComputer
         stopAccess()
+        val previous = withContext(Dispatchers.IO) {
+            forgetStoredLogin(loaded, device::restore, device::deleteLogin)
+        }
         checkedLogin = true
         savedComputer = null
         addressForm = AddressFormState()
-        withContext(NonCancellable + Dispatchers.IO) { device.forget() }
+        try {
+            withContext(Dispatchers.IO) { device.clearLoginData() }
+        } finally {
+            // 即便缓存或密钥清理失败，本机已不能恢复刚删除的登录。
+            if (previous != null) endSyncGrant(previous)
+        }
     }
 
     fun deleteConnection() = operate {

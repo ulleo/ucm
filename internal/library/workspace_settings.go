@@ -24,6 +24,9 @@ type workspaceSettings struct {
 	Translations string  `json:"translations"`
 	DisableWebP  bool    `json:"disable_webp"`
 	Delay        float64 `json:"delay"`
+	// Which side of the last receipt was in use before a manual choice
+	// left both paths. A new sync replaces this direction.
+	FromRollback bool `json:"ehviewer_from_rollback,omitempty"`
 }
 
 func workspacePreferences(p Paths) workspaceSettings {
@@ -31,6 +34,11 @@ func workspacePreferences(p Paths) workspaceSettings {
 		Version: 1, Download: p.Download, Export: p.Export, Kavita: p.Kavita,
 		Translations: p.Translations, DisableWebP: p.DisableWebP, Delay: p.Network.Delay,
 	}
+}
+
+func (w workspaceSettings) matches(p Paths) bool {
+	w.FromRollback = false // Internal history is not a user-editable path.
+	return w == workspacePreferences(p)
 }
 
 func (w workspaceSettings) valid() bool {
@@ -76,7 +84,10 @@ func loadWorkspaceSettings(p *Paths) (bool, error) {
 }
 
 func writeWorkspaceSettings(tx *sql.Tx, p Paths) error {
-	w := workspacePreferences(p)
+	return writeWorkspacePreferences(tx, workspacePreferences(p))
+}
+
+func writeWorkspacePreferences(tx *sql.Tx, w workspaceSettings) error {
 	if !w.valid() {
 		return errors.New("请检查工作库路径和请求间隔。")
 	}
@@ -98,7 +109,7 @@ func writeWorkspaceSettings(tx *sql.Tx, p Paths) error {
 	return nil
 }
 
-func (s *Service) saveWorkspace(p Paths, page *Page, verify bool) (*Page, error) {
+func (s *Service) saveWorkspace(p Paths, page *Page, verify bool, rollbackKey *string) (*Page, error) {
 	db, err := openWritable(p.Database)
 	if err != nil {
 		return nil, err
@@ -118,13 +129,33 @@ func (s *Service) saveWorkspace(p Paths, page *Page, verify bool) (*Page, error)
 			return nil, err
 		}
 	}
-	return page, s.commitWorkspace(tx, p)
+	return page, s.commitWorkspace(tx, p, rollbackKey)
 }
 
 // Destination changes and any packed status updates are indivisible. If
 // publishing the host profile fails, the caller rolls back the transaction.
-func (s *Service) commitWorkspace(tx *sql.Tx, p Paths) error {
-	if err := writeWorkspaceSettings(tx, p); err != nil {
+func (s *Service) commitWorkspace(tx *sql.Tx, p Paths, rollbackKey *string) error {
+	next := workspacePreferences(p)
+	previous, found, err := readWorkspaceSettings(tx)
+	if err != nil {
+		return err
+	}
+	next.FromRollback = previous.FromRollback
+	if rollbackKey != nil || found && previous.Export != next.Export {
+		r, err := readEHExport(tx)
+		if err != nil {
+			return err
+		}
+		if rollbackKey != nil && (!found || !s.validEHRollback(r, previous, p, *rollbackKey)) {
+			return errEHRollback
+		}
+		if next.Export == r.Path || next.Export != "" && next.Export == r.Previous {
+			next.FromRollback = false
+		} else if previous.Export != "" && (previous.Export == r.Path || previous.Export == r.Previous) {
+			next.FromRollback = previous.Export == r.Previous
+		}
+	}
+	if err := writeWorkspacePreferences(tx, next); err != nil {
 		return err
 	}
 	// The active catalog can be read-only or absent. Restore the actual
@@ -134,12 +165,13 @@ func (s *Service) commitWorkspace(tx *sql.Tx, p Paths) error {
 	if err != nil && !missing {
 		return err
 	}
-	sources, downloads := s.savedSources, s.savedDownloads
+	sources, downloads, locals := s.savedSources, s.savedDownloads, s.savedLocals
+	s.rememberConfig(p)
 	if err := s.saveProfile(s.settingsFile, p); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
-		s.savedSources, s.savedDownloads = sources, downloads
+		s.savedSources, s.savedDownloads, s.savedLocals = sources, downloads, locals
 		if missing {
 			return errors.Join(err, os.Remove(s.settingsFile))
 		}

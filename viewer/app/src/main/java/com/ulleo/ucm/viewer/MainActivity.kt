@@ -39,12 +39,23 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.ulleo.ucm.viewer.shelf.ShelfScreen
+import com.ulleo.ucm.viewer.sync.EhSync
+import com.ulleo.ucm.viewer.sync.LocalSyncEntry
+import com.ulleo.ucm.viewer.sync.PhoneSyncHost
+import com.ulleo.ucm.viewer.sync.SyncEntry
 
 class MainActivity : ComponentActivity() {
     private val model by viewModels<ViewerModel>()
+    private var syncOpen by mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == EhSync.openAction) syncOpen = true
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        syncOpen = intent.action == EhSync.openAction
         val systemTV = intent.hasCategory(Intent.CATEGORY_LEANBACK_LAUNCHER) ||
             intent.component?.className?.endsWith(".TV") == true ||
             resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK == Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -72,7 +83,10 @@ class MainActivity : ComponentActivity() {
             }
             ViewerTheme(tv, nightMode) {
                 Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-                    Viewer(model, tv)
+                    val entry = remember(tv) { if (tv) null else SyncEntry(EhSync.get(this@MainActivity)) { syncOpen = true } }
+                    CompositionLocalProvider(LocalSyncEntry provides entry) {
+                        Viewer(model, tv, syncOpen) { syncOpen = false }
+                    }
                 }
             }
         }
@@ -153,7 +167,7 @@ internal fun PhoneDialogBars(darkBackground: Boolean) {
 }
 
 @Composable
-private fun Viewer(model: ViewerModel, tv: Boolean) {
+private fun Viewer(model: ViewerModel, tv: Boolean, syncOpen: Boolean, closeSync: () -> Unit) {
     val context = LocalContext.current
     var permitted by remember { mutableStateOf(context.canReachLan()) }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permitted = it }
@@ -196,5 +210,14 @@ private fun Viewer(model: ViewerModel, tv: Boolean) {
             val insets = if (permitted && !tv && model.panel == Panel.Settings) Modifier else Modifier.systemBarsPadding()
             Box(Modifier.fillMaxSize().then(insets).imePadding()) { content() }
         }
+    }
+    val login = model.login.takeIf { permitted }
+    if (!tv) {
+        val settings = model.panel == Panel.Settings
+        val toShelf = if (settings && shelf != null && permitted && !model.busy) model::back else null
+        PhoneSyncHost(login, settings, syncOpen, closeSync, toShelf)
+    } else LaunchedEffect(login) {
+        // Changing UI mode must not leave a previous phone login active.
+        EhSync.current()?.connect(login)
     }
 }

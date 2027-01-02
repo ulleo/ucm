@@ -132,7 +132,7 @@ func packedOutside(tx *sql.Tx, root string) ([]string, error) {
 
 // Saving a new destination never opens its CBZs. A later scan or pack can
 // transfer each registration after verifying the archive.
-func (s *Service) saveLibrarySwitch(p Paths) (*Page, error) {
+func (s *Service) saveLibrarySwitch(p Paths, rollbackKey *string) (*Page, error) {
 	if sameDirectoryWithDifferentCase(s.current.Kavita, p.Kavita) {
 		p.Kavita = s.current.Kavita
 	}
@@ -176,8 +176,7 @@ func (s *Service) saveLibrarySwitch(p Paths) (*Page, error) {
 	if err != nil {
 		return nil, err
 	}
-	s.rememberConfig(p)
-	if err := s.commitWorkspace(tx, p); err != nil {
+	if err := s.commitWorkspace(tx, p, rollbackKey); err != nil {
 		return nil, err
 	}
 	s.current = p

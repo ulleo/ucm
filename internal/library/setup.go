@@ -22,6 +22,8 @@ type Paths struct {
 }
 
 type Setup struct {
+	ExpectedExport *string `json:"expected_ehviewer_database,omitempty"`
+	RollbackKey    *string `json:"ehviewer_rollback_key,omitempty"`
 	// Omitted fields preserve imported or saved values. An explicit
 	// empty string clears the credential, including a legacy file fallback.
 	Cookie         *string  `json:"cookie,omitempty"`
@@ -42,6 +44,10 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 		return nil, err
 	}
 	defer s.unlockWrite()
+	if req.RollbackKey != nil && (req.Mode != "save" || *req.RollbackKey == "" ||
+		req.ExpectedExport == nil || *req.ExpectedExport != s.current.Export) {
+		return nil, errEHRollback
+	}
 	s.autoCreate = false
 	p := req.Paths
 	if err := p.resolve(); err != nil {
@@ -57,6 +63,11 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 	}
 	if s.activity != nil {
 		s.activity.protect(p.Download, p.Export, p.Database, p.Kavita)
+	}
+	if req.Mode == "open" && p.Database == saved.Database {
+		if err := s.recoverEHTransaction(saved); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.validatePaths(p); err != nil {
 		return nil, err
@@ -77,7 +88,7 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 			p.DisableWebP = s.current.DisableWebP
 		}
 	}
-	write := &workspaceWrite{}
+	write := &workspaceWrite{rollbackKey: req.RollbackKey}
 	previous := saved
 	switch req.Mode {
 	case "create":
@@ -103,6 +114,9 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 		if err != nil {
 			return nil, err
 		}
+		if found {
+			s.noteExportUse(stored)
+		}
 		if req.Mode == "import" && !found {
 			previous = p
 			break
@@ -121,6 +135,9 @@ func (s *Service) Configure(req Setup) (*Page, error) {
 			previous = p // No known destination for the imported archives.
 		}
 	case "save":
+		if req.ExpectedExport != nil && *req.ExpectedExport != s.current.Export {
+			return nil, errors.New("EhViewer 导出库已更换，请重新打开设置后再保存。")
+		}
 		p.Network, p.CookieFile = s.current.Network, s.current.CookieFile
 		write.expected = s.identity
 		if write.expected == nil || p.Database != s.current.Database {
@@ -175,7 +192,8 @@ func createDatabase(p Paths) error {
 // Only create, import and explicit settings changes write catalog preferences.
 // Saving the active working copy also requires matching the open file identity.
 type workspaceWrite struct {
-	expected os.FileInfo
+	expected    os.FileInfo
+	rollbackKey *string
 }
 
 func (s *Service) activate(p Paths, previous *Paths, write *workspaceWrite) (*Page, error) {
@@ -184,12 +202,16 @@ func (s *Service) activate(p Paths, previous *Paths, write *workspaceWrite) (*Pa
 		return nil, err
 	}
 	saving := write != nil && write.expected != nil
+	var rollbackKey *string
+	if write != nil {
+		rollbackKey = write.rollbackKey
+	}
 	if saving && !os.SameFile(write.expected, file) {
 		return nil, errors.New("工作库文件已替换，请重新打开。")
 	}
 	if saving && p.Kavita != "" && p.Kavita != s.current.Kavita {
 		oldTarget := s.current.Kavita
-		page, err := s.saveLibrarySwitch(p)
+		page, err := s.saveLibrarySwitch(p, rollbackKey)
 		if err == nil {
 			s.viewerGeneration++
 			if s.current.Kavita != oldTarget && s.onTargetSwitch != nil {
@@ -204,15 +226,17 @@ func (s *Service) activate(p Paths, previous *Paths, write *workspaceWrite) (*Pa
 	}
 	openingAnother := !saving && previous != nil && (p.Database != previous.Database || p.Kavita != previous.Kavita)
 	verify := openingAnother && page.Stats.Packed != 0 && archiveRootAvailable(p.Kavita)
-	s.rememberConfig(p)
 	if verify || write != nil {
-		page, err = s.saveWorkspace(p, page, verify)
+		page, err = s.saveWorkspace(p, page, verify, rollbackKey)
 		if err != nil {
 			return nil, err
 		}
-	} else if previous != nil {
-		if err := s.saveProfile(s.settingsFile, p); err != nil {
-			return nil, err
+	} else {
+		s.rememberConfig(p)
+		if previous != nil {
+			if err := s.saveProfile(s.settingsFile, p); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return s.installWorkspace(p, file, page, saving), nil
