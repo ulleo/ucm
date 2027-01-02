@@ -70,6 +70,34 @@ class SyncCoversTest {
         assertFalse(actionBody("batch", false, false, emptyList()).contains("covers"))
     }
 
+    @Test fun returnsFinishedCoversWhileAVisibleBookIsStillLoading() = runBlocking {
+        val batch = view.copy(books = listOf(book, book.copy(gid = "2")), selected = setOf("1", "2"))
+        val release = CountDownLatch(1)
+        val reads = mutableListOf<String>()
+        var polls = 0
+        try {
+            withTimeout(5000) {
+                waitForApproval(waiting.copy(coverGids = listOf("1", "2")), batch, this@runBlocking, read = { row, _ ->
+                    reads += row.gid
+                    if (row.gid == "2") release.await(6, TimeUnit.SECONDS)
+                    row.gid.encodeToByteArray()
+                }) { covers ->
+                    if (++polls == 1) {
+                        assertEquals(setOf("1"), covers.keys)
+                        release.countDown()
+                        waiting.copy(coverGids = listOf("2"))
+                    } else {
+                        assertEquals(setOf("2"), covers.keys)
+                        waiting.copy(state = "ready")
+                    }
+                }
+            }
+            assertEquals(listOf("1", "2"), reads)
+        } finally {
+            release.countDown()
+        }
+    }
+
     @Test fun aBlockedReadCannotHoldUpApprovalOrTriggerAnotherPost() = runBlocking {
         val release = CountDownLatch(1)
         val started = CountDownLatch(1)

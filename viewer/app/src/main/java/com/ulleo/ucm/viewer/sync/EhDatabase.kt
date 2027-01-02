@@ -10,6 +10,9 @@ private val namespaces = listOf("artist", "cosplayer", "character", "group", "la
 
 private fun String.field() = lowercase().replace("_", "")
 
+internal fun downloadRecordTime(record: Map<String, String>) =
+    downloadTimeMillis(record["time"]) ?: downloadTimeMillis(record["downloadtime"])
+
 // Only fixed table names and recognized columns enter the projection. A large
 // exported file can contain unrelated history and cached blobs.
 private fun SQLiteDatabase.rows(
@@ -100,7 +103,7 @@ internal fun readEhDatabase(file: File, check: () -> Unit = {}, afterOpen: () ->
                     language = data["simplelanguage"].orEmpty(), token = data["token"].orEmpty(),
                     category = data["category"]?.toIntOrNull() ?: 0, tags = tags[gid].orEmpty(),
                     pages = evidence.pages, incomplete = folders.issue(gid).ifBlank { evidence.problem },
-                    downloadTimeMillis = downloadTimeMillis(record["time"] ?: record["downloadtime"]))
+                    downloadTimeMillis = downloadRecordTime(record))
             }
             return EhRecords(books, folders.verified())
         }

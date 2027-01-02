@@ -37,6 +37,13 @@ class EhPreviewTest {
         assertEquals("2024-01-01", downloadDate(instant, ZoneOffset.ofHours(8)))
     }
 
+    @Test fun validAlternateDownloadTimeIsUsedWhenThePrimaryColumnIsAPlaceholder() {
+        val row = mapOf("time" to "0", "downloadtime" to "1704067200123")
+        assertEquals(1_704_067_200_123L, downloadRecordTime(row))
+        assertEquals(1_704_067_200_000L, downloadRecordTime(row + ("time" to "1704067200")))
+        assertNull(downloadRecordTime(row + ("downloadtime" to "bad")))
+    }
+
     @Test fun desktopFilenameRulesApplyBeforeAnyOriginalIsOpened() {
         fun checkName(name: String) = pageManifest(EhBook("1"),
             listOf(EhEntry("cover", "1.jpg", false, 8), EhEntry("file", name, false, 8)), { it }, open = null)

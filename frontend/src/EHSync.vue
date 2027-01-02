@@ -50,11 +50,13 @@ const rows = computed(() => books.value.slice((page.value - 1) * listPageSize, p
 const list = ref<HTMLElement>()
 const phoneBatch = computed(() => progress.value?.state === 'waiting' && progress.value.books?.length ? progress.value.batch : '')
 const phoneCovers = ref<Record<string, string>>({})
+const documentHidden = ref(document.hidden)
+function visibilityChanged() { documentHidden.value = document.hidden }
 
 // 每页共用一个观察器，向手机提交完整的可见待取集合。空串表示已确认缺图。
-watch([list, phoneBatch], ([element, batch], _, onCleanup) => {
-  phoneCovers.value = {}
-  if (!element || !batch || !window.IntersectionObserver) return
+watch([list, phoneBatch, documentHidden], ([element, batch, hidden], [oldList, oldBatch], onCleanup) => {
+  if (element !== oldList || batch !== oldBatch) phoneCovers.value = {}
+  if (hidden || !element || !batch || !window.IntersectionObserver) return
   const pending = new Set<string>()
   let timer: ReturnType<typeof setTimeout>
   let version = 0
@@ -191,12 +193,14 @@ function close() {
 }
 onMounted(() => {
   window.addEventListener('ucm:eh-sync', open)
+  document.addEventListener('visibilitychange', visibilityChanged)
   void update()
 })
 onUnmounted(() => {
   revision++
   clearTimeout(timer)
   window.removeEventListener('ucm:eh-sync', open)
+  document.removeEventListener('visibilitychange', visibilityChanged)
 })
 </script>
 

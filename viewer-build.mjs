@@ -16,7 +16,7 @@ const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT
 const tools = join(sdk ?? '', 'build-tools', '37.0.0')
 const windows = process.platform === 'win32'
 export const notes = [
-  '电脑核对 EhViewer 同步清单时，可查看手机按需发送的已选漫画缩略图。小图仅在内存中临时显示。',
+  '电脑核对 EhViewer 同步清单时，可查看手机按需发送的已选漫画缩略图。小图仅在内存中临时显示，读好的图可先显示。',
   '手机同步预览按 EhViewer 下载时间从新到旧排列，能读到下载日期时会显示在 GID 下方。',
   '手机可在局域网按 GID 预览和选择 EhViewer 下载。电脑确认后先接收整份导出库（含未勾选记录），再逐本接收，也可只更新导出库。',
   '同步期间可继续阅读，在通知中暂停或继续。重开后从书架找回进度，已接收的书无需重传。',
