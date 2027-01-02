@@ -50,7 +50,8 @@ func desktopExecutable(t *testing.T) string {
 	return binary
 }
 
-func requestClose(t *testing.T, app *os.Process, _ <-chan struct{}, _ launchLog) {
+func requestClose(t *testing.T, app *os.Process, done <-chan struct{}, log launchLog) {
 	t.Helper()
+	check(t, log.waitForRestore(done, func() bool { return true }))
 	check(t, app.Signal(syscall.SIGTERM)) // Wails handles SIGTERM via app.Quit.
 }

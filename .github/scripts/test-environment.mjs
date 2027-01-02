@@ -11,10 +11,6 @@ const record = {
   image: env.ImageOS, revision: env.ImageVersion, node: process.version,
   java: version('java', '--version'),
 }
-if (kind === 'desktop') {
-  record.go = version('go', 'version')
-  record.cc = version(version('go', 'env', 'CC'), '--version')
-}
 const content = JSON.stringify(record, null, 2)
 const hash = createHash('sha256').update(content).digest('hex')
 const reuse = env.GITHUB_EVENT_NAME === 'push' && env.GITHUB_REF_TYPE === 'tag' &&

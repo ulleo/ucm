@@ -53,11 +53,6 @@ func launchDesktop(t *testing.T, home string, round int) {
 			t.Logf("启动诊断 %q", markers.FindAll(data, -1))
 		}
 	}()
-	select {
-	case <-done:
-		t.Fatalf("桌面进程提前退出，退出码 %d", app.ProcessState.ExitCode())
-	case <-time.After(10 * time.Second):
-	}
 	requestClose(t, app.Process, done, activity)
 	select {
 	case <-done:
@@ -141,7 +136,6 @@ func (log launchLog) pending() (string, error) {
 }
 
 func (log launchLog) waitForRestore(done <-chan struct{}, visible func() bool) error {
-	// Windows has already waited 10s. Keep the 75s cold WebView2 budget.
 	timeout := time.After(65 * time.Second)
 	for {
 		missing, err := log.pending()
@@ -169,7 +163,7 @@ func (log launchLog) waitForRestore(done <-chan struct{}, visible func() bool) e
 	}
 }
 
-func checkLaunches(t *testing.T, home string) {
+func checkLaunches(t *testing.T, home string, want int) {
 	t.Helper()
 	log, err := os.Open(activityPath(home))
 	check(t, err)
@@ -195,8 +189,8 @@ func checkLaunches(t *testing.T, home string) {
 		}
 	}
 	check(t, lines.Err())
-	if len(starts) != 2 || starts[""] || !maps.Equal(starts, resumes) {
-		t.Fatalf("两次启动都应由 WebView 成功调用 Resume，启动 %d 个会话，恢复 %d 个会话", len(starts), len(resumes))
+	if len(starts) != want || starts[""] || !maps.Equal(starts, resumes) {
+		t.Fatalf("应由 WebView 成功调用 Resume %d 次，启动 %d 个会话，恢复 %d 个会话", want, len(starts), len(resumes))
 	}
 	if regexp.MustCompile(`^dev(-[0-9a-f]{7}(-dirty)?)?$`).MatchString(version) {
 		checkPackageVersion(t, version, "0.0.0", "1")
