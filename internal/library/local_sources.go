@@ -122,6 +122,7 @@ func (s *Service) SaveLocalSource(src local.Source) (local.Source, error) {
 				return err
 			}
 		}
+		s.rememberLocals(src.Root)
 		if err := s.retainScanSources(p, []string{src.Root}); err != nil {
 			return err
 		}

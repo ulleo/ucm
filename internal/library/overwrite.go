@@ -32,8 +32,13 @@ func (s *Service) workspaceFingerprint(archive, dir, hash string) string {
 
 func (s *Service) currentBackup(archive string) *CurrentBackup {
 	path := s.current.Database
-	if s.identity == nil || path == "" || path != s.path {
+	if s.identity == nil || path == "" || path != s.path || s.ehBatch.Load() != nil {
 		return nil
+	}
+	if pending := s.ehPending.Load(); pending != nil {
+		if _, id := viewerLocation(path, false, s.identity); id == "" || id == pending.databaseID {
+			return nil
+		}
 	}
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || !singleLink(path, info) || !os.SameFile(s.identity, info) {

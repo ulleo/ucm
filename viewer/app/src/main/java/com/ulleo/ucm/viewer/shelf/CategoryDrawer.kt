@@ -62,6 +62,7 @@ import androidx.compose.ui.zIndex
 import com.ulleo.ucm.viewer.LocalPhoneNight
 import com.ulleo.ucm.viewer.PhoneDialogBars
 import com.ulleo.ucm.viewer.R
+import com.ulleo.ucm.viewer.sync.PhoneSyncEntry
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -272,7 +273,14 @@ private fun PhoneCategories(
     }) {
         val showTitle = maxHeight >= 480.dp
         val compact = maxHeight < 360.dp
-        Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 8.dp)) {
+        // Allow five 48 dp rows (three shortcuts, heading and one group),
+        // 52 dp for settings and 40 dp for padding, dividers and rounding.
+        val fonts = MaterialTheme.typography
+        val syncText = with(LocalDensity.current) {
+            fonts.titleSmall.lineHeight.toDp() + fonts.bodySmall.lineHeight.toDp() * 2
+        }
+        val inlineSync = maxHeight < 332.dp + syncText
+        Column(Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = if (compact) 6.dp else 8.dp)) {
             if (showTitle) Row(Modifier.heightIn(min = 52.dp).padding(start = 10.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Image(painterResource(R.drawable.viewer_icon), null, Modifier.size(28.dp))
@@ -327,15 +335,17 @@ private fun PhoneCategories(
                 }
             }
             HorizontalDivider(color = colors.onSurface.copy(alpha = .12f))
+            if (visible && !inlineSync) PhoneSyncEntry(settings = true, closeDrawer = close)
             val update = if (hasUpdate) Modifier.semantics { stateDescription = "有新版本" } else Modifier
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).then(exitRight).press(false, action = settings).then(update)
-                    .heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    .heightIn(min = 52.dp).padding(horizontal = if (inlineSync) 6.dp else 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (inlineSync) 6.dp else 12.dp)) {
                     Icon(Icons.Filled.Settings, null, Modifier.size(20.dp), tint = colors.primary)
                     Text("设置", color = colors.primary)
                     if (hasUpdate) Spacer(Modifier.size(8.dp).background(colors.primary, CircleShape))
                 }
+                if (visible && inlineSync) PhoneSyncEntry(settings = true, compact = true, closeDrawer = close)
                 NightModeButton(toggleNightMode)
             }
         }

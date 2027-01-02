@@ -221,6 +221,20 @@ it('未能自动开库或只读打开时直接提供三项工作库操作，默�
   }))
 })
 
+it('保存书库草稿前重新取手机已切换的导出库，并约束实际保存时的路径', async () => {
+  const panel = mount(Settings, { props: { writable: true } })
+  await flushPromises()
+  await panel.get('[aria-label="书库"]').setValue('/draft')
+  currentPaths.mockResolvedValueOnce({ database: '/sample/work.db', ehviewer_database: '/phone.db' })
+  await panel.get('form').trigger('submit')
+  await flushPromises()
+  expect(saved.mock.lastCall?.[0]).toMatchObject({
+    mode: 'save', expected_ehviewer_database: '/phone.db',
+    paths: { kavita_library: '/draft', ehviewer_database: '/phone.db', ehviewer_download: '/sample/downloads' },
+  })
+  panel.unmount()
+})
+
 it('重新打开设置时沿用已关闭的 WebP 开关，重新勾选后保存为开启', async () => {
   currentPaths.mockResolvedValueOnce({ database: '/sample/work.db', disable_webp: true })
   const panel = mount(Settings, { props: { writable: true } })

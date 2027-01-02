@@ -40,7 +40,7 @@ func (s *Service) startScan(mode scanMode, checkSources bool) (string, error) {
 	})
 }
 
-var galleryPrefix = regexp.MustCompile(`^(\p{Nd}+)-`)
+var galleryPrefix = regexp.MustCompile(`^(\p{Nd}+)(?:-|$)`)
 
 type scanFolder struct{ gid, title, path string }
 
@@ -73,7 +73,7 @@ func (s *Service) scanFolders(p Paths, result *tasks.Result) ([]scanFolder, erro
 			continue
 		}
 		gid := "ehv:" + match[1]
-		folders = append(folders, scanFolder{gid, strings.TrimPrefix(entry.Name(), match[0]), path})
+		folders = append(folders, scanFolder{gid, cmp.Or(strings.TrimPrefix(entry.Name(), match[0]), match[1]), path})
 	}
 	if err := s.retainScanSources(p, aliases); err != nil {
 		return nil, err
@@ -81,7 +81,7 @@ func (s *Service) scanFolders(p Paths, result *tasks.Result) ([]scanFolder, erro
 	return folders, nil
 }
 
-// os.ReadDir sorts by name, so all candidates for one "<gid>-" prefix
+// os.ReadDir sorts by name, so "<gid>" and all "<gid>-" candidates
 // are adjacent. Exclude the entire group before importing even its first row.
 func skipConflicts(folders []scanFolder, result *tasks.Result) ([]scanFolder, map[string]string) {
 	unique := folders[:0]
@@ -279,7 +279,11 @@ func missingExportWarning(tx *sql.Tx, addedByGID map[string]bool) (string, error
 	return fmt.Sprintf("EhViewer 导出库缺少 %d 本漫画的下载记录，其中 %d 本待整理。%s", total, pending, lines.String()), nil
 }
 
-func importGallery(tx *sql.Tx, gid, source, title string, g *gallery) (bool, error) {
+type galleryWriter interface {
+	Exec(string, ...any) (sql.Result, error)
+}
+
+func importGallery(tx galleryWriter, gid, source, title string, g *gallery) (bool, error) {
 	now := timestamp()
 	if g != nil && g.title != "" {
 		title = g.title
@@ -299,14 +303,16 @@ func importGallery(tx *sql.Tx, gid, source, title string, g *gallery) (bool, err
 		}
 		return count > 0, err
 	}
-	// Don't bump updated_at when the scan changes nothing.
-	_, err = tx.Exec(`UPDATE manga SET source_path=?1,token=?2,
+	// An omitted field in a minimal export carries no update. Preserve
+	// explicit NULLs from a full export and avoid bumping unchanged rows.
+	_, err = tx.Exec(`UPDATE manga SET source_path=?1,token=CASE WHEN ?9 THEN token ELSE ?2 END,
    title=coalesce(nullif(?3,''),title), title_japanese=coalesce(nullif(?4,''),title_japanese),
-   category=nullif(?5,''), language=coalesce(nullif(?6,''),language), updated_at=?7
-   WHERE gid=?8 AND (source_path IS NOT ?1 OR token IS NOT ?2 OR
+   category=CASE WHEN ?10 THEN category ELSE nullif(?5,'') END,
+   language=coalesce(nullif(?6,''),language), updated_at=?7
+   WHERE gid=?8 AND (source_path IS NOT ?1 OR (NOT ?9 AND token IS NOT ?2) OR
    (?3<>'' AND title IS NOT ?3) OR (?4<>'' AND title_japanese IS NOT ?4) OR
-   category IS NOT nullif(?5,'') OR (?6<>'' AND language IS NOT ?6))`,
-		source, g.token, g.title, g.japanese, g.category, g.language, now, gid)
+   (NOT ?10 AND category IS NOT nullif(?5,'')) OR (?6<>'' AND language IS NOT ?6))`,
+		source, g.token, g.title, g.japanese, g.category, g.language, now, gid, g.keepToken, g.keepCategory)
 	if err != nil {
 		return false, err
 	}

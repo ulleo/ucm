@@ -150,7 +150,8 @@ class Connection internal constructor(val computer: Computer) {
     suspend fun logout(token: String) = request("logout", "{}", token) { Unit }
 
     internal suspend fun finishPairing(
-        password: String, deviceName: String, previous: SavedComputer?, commit: suspend (Login) -> Unit,
+        password: String, deviceName: String, previous: SavedComputer?,
+        onReplaced: suspend (Login) -> Unit = {}, commit: suspend (Login) -> Unit,
     ) {
         val known = previous?.matches(computer) == true
         val same = (previous as? Login)?.takeIf { known }
@@ -171,8 +172,11 @@ class Connection internal constructor(val computer: Computer) {
             currentCoroutineContext().ensureActive()
             throw e
         }
-        // 仅在新登录保存后，向同一身份的电脑注销本机的旧授权。
-        if (same != null && same.token != token) discardGrant(same.token)
+        // 唯一登录已被替换，旧批次只能保留本机结果。只有同一电脑才可收到旧令牌。
+        if (previous is Login && (!known || previous.token != token)) {
+            withContext(NonCancellable) { onReplaced(previous) }
+            if (known) discardGrant(previous.token)
+        }
     }
 
     private suspend fun discardGrant(token: String) {

@@ -22,6 +22,7 @@ const emit = defineEmits<{ restored: [opened: boolean]; workspace: []; published
 
 const browser = ref<InstanceType<typeof LibraryBrowser>>()
 const { start, progress, running, restoreTasks } = provideTasks(() => browser.value?.refresh())
+defineExpose({ refreshSynced: () => browser.value?.refresh(), refreshExport: () => readPaths(true) })
 const generation = ref(0)
 const settings = ref(false)
 const sources = ref(false)
@@ -149,9 +150,9 @@ async function openReview() {
 }
 
 let pathRequest = 0
-async function readPaths() {
+async function readPaths(keepEditor = false) {
   const id = ++pathRequest
-  paths.value = undefined
+  if (!keepEditor) paths.value = undefined
   pathError.value = false
   if (!page.value?.writable) return
   try {
@@ -162,6 +163,12 @@ async function readPaths() {
   } catch {
     if (id === pathRequest) pathError.value = true
   }
+}
+
+function configured(saved: Paths) {
+  ++pathRequest
+  paths.value = saved
+  pathError.value = false
 }
 
 function opened(result: Page) {
@@ -252,8 +259,8 @@ async function load(restore = false) {
           <span class="size-1.5 shrink-0 rounded-full" :class="!page.writable ? 'bg-slate-400' : running ? 'bg-amber-500' : 'bg-emerald-600'"></span>
           <span class="shrink-0">{{ !page.writable ? '只读模式' : running ? '暂停写入' : '可写' }}</span>
         </div>
-        <p v-if="target" :title="target" class="truncate text-xs text-slate-600">目标目录 · {{ target }}</p>
-        <button v-else-if="pathError" class="block! max-w-full truncate p-0! text-xs! text-rose-800" title="无法读取路径，点击重试" @click="readPaths">无法读取路径，点击重试</button>
+        <button v-if="pathError" class="block! max-w-full truncate p-0! text-xs! text-rose-800" title="无法读取路径，点击重试" @click="readPaths()">无法读取路径，点击重试</button>
+        <p v-else-if="target" :title="target" class="truncate text-xs text-slate-600">目标目录 · {{ target }}</p>
         <button v-else-if="paths && page.writable" class="choose-target" :disabled="busy || running" aria-haspopup="dialog"
                 title="打开工作库与打包设置，选择存放 CBZ 的目标目录" @click="settings = true">
           选择目标目录<UiIcon name="next" class="size-3.5" />
@@ -332,7 +339,7 @@ async function load(restore = false) {
   </main>
   <BatchPackDialog v-if="packMode && target && page?.writable" :target="target" :disabled="busy || running" :webp-enabled="!paths?.disable_webp"
                    :selected-only="packMode === 'selected'" :load="loadRepack" @close="packMode = undefined" />
-  <MangaSources v-if="sources && paths" :paths="paths" :ready-source="ready?.source" @configured="paths = $event"
+  <MangaSources v-if="sources && paths" :paths="paths" :ready-source="ready?.source" @configured="configured"
                 @changed="changeSources" @close="sources = false" @preview="preview" @review="openReview" @ready="ready = $event"
                 @scan="sources = false; start(startScan)" />
   <LocalPreviewDialog v-if="ready" :key="ready.task" ref="review" :task="ready.task" @detail="browser?.showDetail($event)" />

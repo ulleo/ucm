@@ -407,6 +407,9 @@ func TestViewerUpdateRetryAfterRestoringSettings(t *testing.T) {
 	if state, err := s.Retry(); err != nil || !state.CanCheckUpdate {
 		t.Fatalf("重试未恢复更新 %v %v", state, err)
 	}
+	if _, err := s.EHSync("", "", false); err != nil {
+		t.Fatalf("重试未恢复手机同步 %v", err)
+	}
 	if _, err := s.ExportAPK(); err != nil {
 		t.Fatal(err)
 	}

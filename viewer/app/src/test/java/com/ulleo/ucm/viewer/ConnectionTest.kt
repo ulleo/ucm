@@ -143,7 +143,12 @@ class ConnectionTest {
             pc.enqueue(MockResponse().setBody(protocol.encodeToString(session)))
             link.hello()
             var saved = old
-            link.finishPairing("密码", "手机", old) { saved = it }
+            val replaced = mutableListOf<Login>()
+            link.finishPairing("密码", "手机", old, onReplaced = {
+                assertTrue(saved.matches(peer))
+                replaced += it
+            }) { saved = it }
+            assertEquals(listOf(old), replaced)
             assertEquals(3, pc.requestCount)
             for (path in listOf("/v1/hello", "/v1/login")) {
                 val request = pc.takeRequest()
@@ -155,6 +160,100 @@ class ConnectionTest {
             assertEquals(address, saved.address)
             assertEquals(lan, saved.backupAddress)
             assertNotEquals(old.cacheSlot, saved.cacheSlot)
+        }
+    }
+
+    @Test fun switchingComputersTwiceAfterRestartEndsOnlyTheReplacedLocalLogin() = runBlocking {
+        desktop().use { a ->
+            desktop().use { b ->
+                val first = probe(Endpoint("127.0.0.1", a.port))
+                val second = probe(Endpoint("127.0.0.1", b.port))
+                var stored = first.newLogin("a-old", session).encode()
+                for ((pc, peer, token) in listOf(Triple(b, second, "b-new"), Triple(a, first, "a-new"))) {
+                    val previous = SavedComputer.decode(stored) as Login
+                    pc.enqueue(MockResponse().setBody("""{"token":"$token"}"""))
+                    pc.enqueue(MockResponse().setBody(protocol.encodeToString(session)))
+                    val retired = mutableListOf<Login>()
+                    peer.connect().finishPairing("密码", "手机", previous, onReplaced = {
+                        assertEquals(token, (SavedComputer.decode(stored) as Login).token)
+                        retired += it
+                    }) { stored = it.encode() }
+                    assertSame(previous, retired.single())
+                    assertEquals(2, pc.requestCount)
+                    val login = pc.takeRequest()
+                    assertEquals("/v1/login", login.path)
+                    assertNull(login.getHeader("Authorization"))
+                    assertFalse(login.body.readUtf8().contains(previous.token))
+                    val verify = pc.takeRequest()
+                    assertEquals("/v1/session", verify.path)
+                    assertEquals("Bearer $token", verify.getHeader("Authorization"))
+                }
+                assertEquals(2, a.requestCount)
+                assertEquals(2, b.requestCount)
+            }
+        }
+    }
+
+    @Test fun matchingIdentityAndTokenKeepTheGrantAfterAnAddressChange() = runBlocking {
+        val ca = root()
+        desktop(root = ca).use { pc ->
+            val next = probe(Endpoint("127.0.0.1", pc.port))
+            val previous = Login(lan, ca.certificate.encoded, "unchanged", session)
+            pc.enqueue(MockResponse().setBody("""{"token":"unchanged"}"""))
+            pc.enqueue(MockResponse().setBody(protocol.encodeToString(session)))
+            next.connect().finishPairing("密码", "手机", previous,
+                onReplaced = { fail("仅更换地址时原登录仍然有效") }) {
+                assertEquals(next.address, it.address)
+                assertEquals(previous.cacheSlot, it.cacheSlot)
+            }
+            assertEquals(2, pc.requestCount)
+        }
+    }
+
+    @Test fun aDifferentComputerIsANewLocalGrantEvenIfTheTokenTextCoincides() = runBlocking {
+        desktop().use { pc ->
+            val peer = probe(Endpoint("127.0.0.1", pc.port))
+            val previous = Login(peer.address, root().certificate.encoded, "same-text", session)
+            pc.enqueue(MockResponse().setBody("""{"token":"same-text"}"""))
+            pc.enqueue(MockResponse().setBody(protocol.encodeToString(session)))
+            val retired = mutableListOf<Login>()
+            peer.connect().finishPairing("密码", "手机", previous, onReplaced = { retired += it }) {
+                assertNotEquals(previous.cacheSlot, it.cacheSlot)
+            }
+            assertEquals(listOf(previous), retired)
+            assertEquals(2, pc.requestCount)
+        }
+    }
+
+    @Test fun coldDeletionFindsTheLocalLoginAndOnlyRetiresItAfterRemoval() {
+        val previous = Login(lan, root().certificate.encoded, "synthetic", session)
+        var stored: String? = previous.encode()
+        val actions = mutableListOf<String>()
+        fun load(): SavedComputer? {
+            actions += "read"
+            return stored?.let { SavedComputer.decode(it) }
+        }
+        fun remove() {
+            actions += "delete"
+            stored = null
+        }
+        val retired = forgetStoredLogin(null, ::load, ::remove)
+        assertEquals(listOf("read", "delete"), actions)
+        assertNull(stored)
+        assertEquals(previous.encode(), retired?.encode())
+        assertNull(forgetStoredLogin(null, ::load, ::remove))
+
+        stored = previous.encode()
+        assertThrows(java.io.IOException::class.java) {
+            forgetStoredLogin(null, ::load) { throw java.io.IOException("删除失败") }
+        }
+        assertEquals(previous.encode(), stored)
+        assertSame(previous, forgetStoredLogin(previous, { error("已有登录无需重复读取") }, ::remove))
+        assertNull(stored)
+        for (unavailable in listOf(previous.expired().encode(), "corrupt")) {
+            stored = unavailable
+            assertNull(forgetStoredLogin(null, ::load, ::remove))
+            assertNull(stored)
         }
     }
 
@@ -301,18 +400,26 @@ class ConnectionTest {
             assertNull(pc.takeRequest().getHeader("Authorization"))
             var saved = old
             pc.enqueue(MockResponse().setResponseCode(401).setBody("""{"code":"password","message":"访问密码不正确"}"""))
-            val error = runCatching { link.finishPairing("错误密码", "手机", old) { saved = it } }.exceptionOrNull()
+            val retired = mutableListOf<Login>()
+            val error = runCatching {
+                link.finishPairing("错误密码", "手机", old, onReplaced = { retired += it }) { saved = it }
+            }.exceptionOrNull()
             assertEquals("password", (error as ViewerFailure).code)
+            assertTrue(retired.isEmpty())
             assertNull(pc.takeRequest().getHeader("Authorization"))
             assertSame(old, saved)
 
             pc.enqueue(MockResponse().setBody("""{"token":"new"}"""))
             pc.enqueue(MockResponse().setBody(protocol.encodeToString(session)))
             pc.enqueue(MockResponse().setBody("{}"))
-            link.finishPairing("密码", "手机", old) {
+            link.finishPairing("密码", "手机", old, onReplaced = {
+                assertEquals("new", saved.token)
+                retired += it
+            }) {
                 assertEquals(4, pc.requestCount)
                 saved = it
             }
+            assertEquals(listOf(old), retired)
             assertEquals("new", saved.token)
             assertEquals(old.cacheSlot, saved.cacheSlot)
             assertEquals(external, saved.address)
@@ -336,7 +443,7 @@ class ConnectionTest {
                     else MockResponse().setBody(protocol.encodeToString(session)))
                 pc.enqueue(MockResponse().setBody("{}"))
                 val error = runCatching {
-                    peer.connect().finishPairing("密码", "手机", old) {
+                    peer.connect().finishPairing("密码", "手机", old, onReplaced = { fail("保存失败不注销旧授权") }) {
                         assertFalse(denied)
                         assertEquals(lan, it.backupAddress)
                         assertFalse(it.useBackup)
@@ -362,7 +469,9 @@ class ConnectionTest {
             pc.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
             pc.enqueue(MockResponse().setBody("{}"))
             val pending = async(Dispatchers.IO) {
-                peer.connect().finishPairing("密码", "手机", old) { fail("取消后不能保存") }
+                peer.connect().finishPairing("密码", "手机", old, onReplaced = { fail("取消后不得结束旧登录") }) {
+                    fail("取消后不能保存")
+                }
             }
             assertEquals("/v1/login", pc.takeRequest(3, TimeUnit.SECONDS)?.path)
             assertEquals("/v1/session", pc.takeRequest(3, TimeUnit.SECONDS)?.path)

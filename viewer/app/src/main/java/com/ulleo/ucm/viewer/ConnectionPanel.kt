@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.ulleo.ucm.viewer.shelf.scrollableText
+import com.ulleo.ucm.viewer.sync.PhoneSyncEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.tv.material3.Button as TVButton
@@ -70,7 +71,10 @@ private val fieldShape @Composable get() = if (LocalTV.current) OutlinedTextFiel
 @Composable
 internal fun ConnectionPanel(model: ViewerModel, tv: Boolean, permitted: Boolean, requestAccess: () -> Unit) {
     val step = if (permitted) model.panel else Panel.Computers
-    if (step == Panel.Settings && !tv) return PhoneSettings(model)
+    if (step == Panel.Settings && !tv) {
+        model.login?.let { PhoneSettings(model, it) }
+        return
+    }
     val heading = when (step) {
         Panel.Computers -> "连接电脑"
         Panel.Confirm -> "核对电脑身份"
@@ -139,6 +143,7 @@ internal fun ConnectionPanel(model: ViewerModel, tv: Boolean, permitted: Boolean
 
 @Composable
 private fun ConnectionForm(model: ViewerModel, step: Panel, permitted: Boolean, requestAccess: () -> Unit) {
+    if (step == Panel.Computers && !LocalTV.current) PhoneSyncEntry()
     when {
         !permitted -> PermissionPanel(model, requestAccess)
         step == Panel.Computers -> Computers(model)
@@ -517,8 +522,7 @@ private fun ComputerInfo(saved: Login) {
 }
 
 @Composable
-private fun PhoneSettings(model: ViewerModel) {
-    val saved = model.login ?: return
+internal fun PhoneSettings(model: ViewerModel, saved: Login) {
     val shape = RoundedCornerShape(16.dp)
     Column(Modifier.fillMaxSize().background(colors.background)
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)),
@@ -549,6 +553,8 @@ private fun PhoneSettings(model: ViewerModel) {
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     ComputerInfo(saved)
                     HorizontalDivider(Modifier.padding(top = 6.dp), color = colors.outlineVariant)
+                    PhoneSyncEntry(settings = true, enabled = !model.busy)
+                    HorizontalDivider(color = colors.outlineVariant)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TextButton(model::retry, Modifier.weight(1f), enabled = !model.busy) { Text("重新连接") }
                         VerticalDivider(Modifier.height(18.dp), color = colors.outlineVariant)

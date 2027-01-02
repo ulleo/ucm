@@ -32,11 +32,28 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getAllSemanticsNodes
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import com.ulleo.ucm.viewer.sync.EhBook
+import com.ulleo.ucm.viewer.sync.EhSync
+import com.ulleo.ucm.viewer.sync.LocalSyncEntry
+import com.ulleo.ucm.viewer.sync.PhoneSyncEntry
+import com.ulleo.ucm.viewer.sync.RetryRound
+import com.ulleo.ucm.viewer.sync.SyncEntry
+import com.ulleo.ucm.viewer.sync.SyncPhase
+import com.ulleo.ucm.viewer.sync.SyncResult
+import com.ulleo.ucm.viewer.sync.SyncState
+import kotlinx.coroutines.flow.MutableStateFlow
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
@@ -411,6 +428,75 @@ class ConnectionPanelTest {
         assertTrue(reopened.nightMode)
         reopened.toggleNightMode()
         assertFalse(ViewerModel(app).nightMode)
+    }
+
+    @Test fun narrowShelfShortcutWrapsTheEntireRecoveredRetryMessage() {
+        val books = (1..4).map { EhBook(it.toString(), kind = "new") }
+        val state = MutableStateFlow(SyncState(phase = SyncPhase.Offline, recovered = true, books = books,
+            results = books.associate { it.gid to SyncResult(it.gid, it.gid == "1" || it.gid == "3") },
+            retryRound = RetryRound(null, setOf("2", "3", "4"), failed = setOf("2"))))
+        val entry = SyncEntry(EhSync.get(test.targetContext), state, {}) {}
+        lateinit var root: RootForTest
+        onPhone({
+            root = LocalView.current as RootForTest
+            CompositionLocalProvider(LocalSyncEntry provides entry) {
+                Box(Modifier.width(300.dp)) { PhoneSyncEntry() }
+            }
+        }) {
+            val summary = "上次同步未完成 · 累计成功 2 本 · 本次重试 2/3 本"
+            for ((phase, label) in listOf(SyncPhase.Offline to "$summary · 等待重新连接", SyncPhase.Paused to summary)) {
+                state.value = state.value.copy(phase = phase)
+                await(label)
+                // An ellipsized Text can still expose the full accessibility label.
+                val layouts = mutableListOf<TextLayoutResult>()
+                test.runOnMainSync {
+                    val text = root.semanticsOwner.getAllSemanticsNodes(mergingEnabled = false).single {
+                        it.config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == label
+                    }
+                    text.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts)
+                }
+                val layout = layouts.single()
+                assertFalse(layout.hasVisualOverflow)
+                assertFalse(layout.isLineEllipsized(layout.lineCount - 1))
+                assertEquals(label.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+            }
+        }
+    }
+
+    @Test fun shortPhoneCanReopenSyncFromSettingsAndConnection() = withViewerPreferences { app ->
+        val model = ViewerModel(app)
+        val session = Session(1, 1, "ok", "合成电脑", "1.0", ViewerLibrary("work", "target", "epoch", false), false)
+        val saved = Login(Endpoint("192.0.2.5", 1500), byteArrayOf(), "test", session)
+        val state = MutableStateFlow(SyncState(phase = SyncPhase.Paused))
+        val taps = AtomicInteger()
+        val entry = SyncEntry(EhSync.get(test.targetContext), state, {}) { taps.incrementAndGet() }
+        for (settings in listOf(true, false)) onPhone({
+            CompositionLocalProvider(LocalSyncEntry provides entry) {
+                Box(Modifier.width(460.dp).height(260.dp)) {
+                    if (settings) PhoneSettings(model, saved)
+                    else ConnectionPanel(model, tv = false, permitted = false) {}
+                }
+            }
+        }) {
+            val anchor = await(if (settings) "电脑连接" else "连接电脑")
+            val label = if (settings) "EhViewer 同步" else "已暂停 · 已成功 0 本"
+            val scroll = generateSequence(anchor) { it.parent }.first { it.isScrollable }
+            val threshold = (48 * test.targetContext.resources.displayMetrics.density).toInt()
+            fun button() = generateSequence(find(label)) { it.parent }.firstOrNull { it.isClickable }
+            val deadline = SystemClock.uptimeMillis() + 4000
+            while (SystemClock.uptimeMillis() < deadline) {
+                val rect = Rect()
+                button()?.getBoundsInScreen(rect)
+                if (rect.height() >= threshold) break
+                assertTrue(scroll.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD))
+                ui.waitForIdle(300, 2000)
+            }
+            val action = checkNotNull(button())
+            assertTrue(Rect().also(action::getBoundsInScreen).height() >= threshold)
+            assertTrue(action.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            test.waitForIdleSync()
+            assertEquals(if (settings) 1 else 2, taps.get())
+        }
     }
 
     @Test fun versionSectionKeepsUpdateCheckVisibleOnNarrowScreensAndReachableByRemote() = withViewerPreferences { app ->

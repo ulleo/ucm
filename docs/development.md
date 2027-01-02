@@ -16,7 +16,7 @@
 
 | 专题 | 按问题定位 |
 | --- | --- |
-| [扫描、编辑与整理](development/library.md) | [状态和分组](development/library.md#状态和分组) · [首扫、复扫和清理](development/library.md#扫描和建档) · [标签来源与刷新](development/library.md#标签和编辑) · [批量范围与系列归属](development/library.md#整理和系列) |
+| [扫描、编辑与整理](development/library.md) | [状态和分组](development/library.md#状态和分组) · [首扫、复扫和清理](development/library.md#扫描和建档) · [手机增量同步](development/library.md#手机增量同步) · [标签来源与刷新](development/library.md#标签和编辑) · [批量范围与系列归属](development/library.md#整理和系列) |
 | [桌面与远程阅读](development/reading.md) | [桌面书架](development/reading.md#桌面书架) · [独立阅读窗口](development/reading.md#浏览漫画) · [远程服务与授权](development/reading.md#远程阅读开发与验收) · [书目查询](development/reading.md#书目与查询) · [取图与缓存](development/reading.md#取图与缓存) |
 | [CBZ 打包与恢复](development/packing.md) | [路径、内容与写入](development/packing.md#从整理记录到-cbz) · [批量打包](development/packing.md#目录和全库打包流水线) · [校验范围](development/packing.md#校验能证明什么) · [接回原件](development/packing.md#接回原件) · [WebP 转换](development/packing.md#webp-转换) |
 | [工作库和后台任务](development/workspace.md) | [设置与启动](development/workspace.md#设置与启动) · [备份与恢复](development/workspace.md#备份与恢复) · [切库与来源保护](development/workspace.md#工作库读写边界) · [任务事件与进度](development/workspace.md#服务与后台任务) |

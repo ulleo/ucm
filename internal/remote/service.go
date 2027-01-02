@@ -86,6 +86,7 @@ type Service struct {
 	failures int
 	retryAt  time.Time
 	updates  viewerUpdates
+	receiver ehReceiver
 	quit     chan struct{}
 	viewer   *library.Viewer
 	settings *library.ViewerSettings
@@ -104,6 +105,7 @@ func New(options Options) *Service {
 		}
 		return s
 	}
+	s.receiver.init(s)
 	s.updates.trial.dir = options.TrialDir
 	s.updates.init(options, s.settings)
 	s.updates.setProxy(s.cfg.UseViewerProxy)
@@ -206,6 +208,10 @@ func (s *Service) Reuse(id string) (State, error) {
 
 func (s *Service) Retry() (State, error) {
 	defer s.controlsChanged()
+	// Keep the same lock order as the receiver's grant check. A retry
+	// must also re-pin sync files if the original settings load failed.
+	s.receiver.mu.Lock()
+	defer s.receiver.mu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.failure != nil {
@@ -219,6 +225,9 @@ func (s *Service) Retry() (State, error) {
 		for _, g := range s.cfg.Grants {
 			s.authorize(g)
 		}
+	}
+	if s.failure == nil && s.receiver.loadErr != nil && s.options.Books != nil {
+		s.receiver.init(s)
 	}
 	for _, l := range s.links {
 		if l.Issue != "" {
@@ -360,6 +369,7 @@ func (s *Service) SetEnabled(enable bool) (State, error) {
 }
 
 func (s *Service) ServiceShutdown() error {
+	defer s.receiver.shutdown()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {

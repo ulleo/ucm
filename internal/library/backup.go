@@ -23,7 +23,10 @@ type backupSettings struct {
 	Delay     float64  `json:"delay"`
 	Sources   []string `json:"protected_sources"`
 	Downloads []string `json:"protected_downloads"`
-	Pending   []string `json:"pending_roots,omitempty"`
+	// v1 settings must round-trip without adding a field. A new archive
+	// always includes this history, even when it is an empty array.
+	LocalRoots []string `json:"protected_local_roots,omitzero"`
+	Pending    []string `json:"pending_roots,omitempty"`
 	// Decode only on explicit opt-in. Older readers and restores that skip
 	// credentials can use the same two-entry v1 archive without a password.
 	Cookie json.RawMessage `json:"encrypted_cookie,omitempty"`
@@ -47,7 +50,7 @@ func (a *backupArchive) locations() (map[string]location, error) {
 	}
 	for _, paths := range [][]string{
 		{p.Database, p.Download, p.Export, p.Kavita, p.Translations},
-		a.settings.Sources, a.settings.Downloads, a.settings.Pending,
+		a.settings.Sources, a.settings.Downloads, a.settings.LocalRoots, a.settings.Pending,
 	} {
 		for _, path := range paths {
 			if path != "" && !filepath.IsAbs(path) {
@@ -111,7 +114,7 @@ func (s *Service) exportBackup(path, password string, guard func(*os.Root) bool)
 	}
 	s.remember(aliases...)
 	settings := backupSettings{Paths: p, Delay: p.Network.Delay, Sources: slices.Sorted(maps.Keys(s.sources)),
-		Downloads: s.downloads, Pending: s.pendingRoots}
+		Downloads: s.downloads, LocalRoots: append([]string{}, s.localRoots...), Pending: s.pendingRoots}
 	var cookie string
 	if password != "" {
 		cookie = networkCookie(p)
@@ -364,6 +367,10 @@ func (s *Service) importBackup(path, fingerprint, currentFingerprint string, p P
 	history := &Service{}
 	history.remember(a.settings.Sources...)
 	history.downloads = includeDownloads(nil, a.settings.Downloads...)
+	history.rememberLocals(a.settings.LocalRoots...)
+	if a.settings.LocalRoots == nil {
+		history.restoreLegacyLocals(a.settings.Sources, includeDownloads(slices.Clone(a.settings.Downloads), a.settings.Paths.Download))
+	}
 	history.pendingRoots = a.settings.Pending
 	history.rememberConfig(a.settings.Paths)
 	if _, err := history.protectSources(a.db, false); err != nil {
@@ -399,8 +406,15 @@ func (s *Service) importBackup(path, fingerprint, currentFingerprint string, p P
 		}
 		// Stage the combined history until the profile has been published.
 		originalHistory := s.sourceHistory
+		// Only this host can establish ownership. A restored database has a
+		// new identity, even when it will replace the original at the same
+		// path. Mark shared references against the verified staging file,
+		// without mutating the live map if publication rolls back.
+		history.managedExports = maps.Clone(s.managedExports)
+		history.noteExportUse(p)
 		maps.Copy(history.sources, s.sources)
 		history.downloads = includeDownloads(history.downloads, s.downloads...)
+		history.rememberLocals(s.localRoots...)
 		history.pendingRoots = append(history.pendingRoots, s.pendingRoots...)
 		s.sourceHistory = history.sourceHistory
 		var activateErr error

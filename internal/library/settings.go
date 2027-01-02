@@ -1,6 +1,7 @@
 package library
 
 import (
+	"crypto/rand"
 	"errors"
 	"maps"
 	"math"
@@ -15,12 +16,15 @@ import (
 )
 
 type profile struct {
-	WebPBackup    string   `yaml:"webp_backup,omitempty"`
-	ResolvedRoots bool     `yaml:"resolved_download_roots,omitempty"`
-	Downloads     []string `yaml:"protected_downloads,omitempty"`
-	Sources       []string `yaml:"protected_sources,omitempty"`
-	Desktop       bool     `yaml:"desktop"`
-	Paths         Paths    `yaml:"paths"`
+	ManagedExports map[string]ehManagedExport `yaml:"managed_ehviewer_exports,omitempty"`
+	EHEpoch        string                     `yaml:"sync_generation,omitempty"`
+	WebPBackup     string                     `yaml:"webp_backup,omitempty"`
+	ResolvedRoots  bool                       `yaml:"resolved_download_roots,omitempty"`
+	Downloads      []string                   `yaml:"protected_downloads,omitempty"`
+	LocalRoots     []string                   `yaml:"protected_local_roots"`
+	Sources        []string                   `yaml:"protected_sources,omitempty"`
+	Desktop        bool                       `yaml:"desktop"`
+	Paths          Paths                      `yaml:"paths"`
 }
 
 func (s *Service) Settings() Paths {
@@ -88,6 +92,9 @@ func (s *Service) resume(desktop bool) (*Page, error) {
 		return nil, nil
 	}
 	var page *Page
+	if err := s.recoverEHTransaction(p); err != nil {
+		return nil, err
+	}
 	if _, err = loadWorkspaceSettings(&p); err == nil {
 		page, err = s.activate(p, nil, nil)
 	}
@@ -161,6 +168,9 @@ func (s *Service) savedPaths() (Paths, error) {
 		return Paths{}, err
 	}
 	s.restore(saved)
+	if s.path == "" {
+		s.ehEpoch = saved.EHEpoch
+	}
 	s.webPBackup = saved.WebPBackup
 	// Activation and scans persist all known sources here. The selected
 	// database is checked again in checkWorking. Reopening a different
@@ -169,15 +179,99 @@ func (s *Service) savedPaths() (Paths, error) {
 }
 
 func (s *Service) saveProfile(path string, p Paths) error {
+	if s.current.Database != "" && (s.current.Database != p.Database ||
+		s.current.Download != p.Download || s.current.Export != p.Export) {
+		return s.saveEHChange(path, p)
+	}
 	return s.publishProfile(p, func(data []byte) error { return writeProfile(path, data) })
+}
+
+// Persist the generation together with a switch, so returning to the
+// previous path cannot revive an older approval. An ordinary restart keeps it.
+func (s *Service) saveEHChange(path string, p Paths) error {
+	old := s.ehEpoch
+	s.ehEpoch = rand.Text()
+	err := s.publishProfile(p, func(data []byte) error { return writeProfile(path, data) })
+	if err != nil {
+		s.ehEpoch = old
+	} else {
+		s.ehBatch.Store(nil)
+	}
+	return err
+}
+
+// Open is a read-only browse operation. In particular an older database may
+// still rely on all of desktop.yaml's paths and preferences. Never run the
+// normal profile migration merely to revoke an approval.
+func (s *Service) revokeEHOnBrowse(v *Viewer) error {
+	// A paused or waiting batch can also exist on disk after a restart.
+	// Without a batch leave both the profile and its generation untouched.
+	if _, err := os.Lstat(filepath.Join(v.dir, syncFiles[0])); s.ehBatch.Load() == nil && os.IsNotExist(err) {
+		return nil
+	}
+	epoch := rand.Text()
+	if err := s.validatePaths(s.current); err != nil {
+		return err
+	}
+	if err := s.patchProfile(map[string]any{"sync_generation": epoch}); err != nil {
+		return err
+	}
+	s.ehEpoch = epoch
+	s.ehBatch.Store(nil)
+	return nil
+}
+
+// Only an explicit workspace save may move legacy preferences out of the
+// profile. Keep all other fields when a writer merely records source history.
+func (s *Service) patchProfile(changes map[string]any) error {
+	data, err := os.ReadFile(s.settingsFile)
+	if err != nil {
+		return err
+	}
+	var fields map[string]yaml.Node
+	if err := yaml.Unmarshal(data, &fields); err != nil || fields == nil {
+		return errors.New("无法核对旧版桌面设置。")
+	}
+	for key, value := range changes {
+		var node yaml.Node
+		if err := node.Encode(value); err != nil {
+			return err
+		}
+		fields[key] = node
+	}
+	data, err = yaml.Marshal(fields)
+	if err != nil {
+		return err
+	}
+	return writeProfile(s.settingsFile, data)
+}
+
+func (s *Service) saveSourceHistory(p Paths) error {
+	err := s.patchProfile(map[string]any{
+		"managed_ehviewer_exports": s.managedExports,
+		"protected_sources":        slices.Sorted(maps.Keys(s.sources)),
+		"protected_downloads":      s.downloads,
+		"protected_local_roots":    s.localRoots,
+		"resolved_download_roots":  len(s.pendingRoots) == 0,
+	})
+	if os.IsNotExist(err) {
+		return s.saveProfile(s.settingsFile, p)
+	}
+	if err != nil {
+		return err
+	}
+	s.recordSavedSources(p)
+	return nil
 }
 
 func (s *Service) publishProfile(p Paths, write func([]byte) error) error {
 	host := Paths{Database: p.Database, CookieFile: p.CookieFile,
 		Network: Network{Cookie: p.Network.Cookie, Proxy: p.Network.Proxy}}
 	data, err := yaml.Marshal(profile{
-		Desktop: true, Paths: host, WebPBackup: s.webPBackup, Sources: slices.Sorted(maps.Keys(s.sources)),
-		ResolvedRoots: len(s.pendingRoots) == 0, Downloads: s.downloads,
+		ManagedExports: s.managedExports,
+		EHEpoch:        s.ehEpoch,
+		Desktop:        true, Paths: host, WebPBackup: s.webPBackup, Sources: slices.Sorted(maps.Keys(s.sources)),
+		ResolvedRoots: len(s.pendingRoots) == 0, Downloads: s.downloads, LocalRoots: s.localRoots,
 	})
 	if err != nil {
 		return err
@@ -185,12 +279,17 @@ func (s *Service) publishProfile(p Paths, write func([]byte) error) error {
 	if err := write(data); err != nil {
 		return err
 	}
+	s.recordSavedSources(p)
+	return nil
+}
+
+func (s *Service) recordSavedSources(p Paths) {
 	s.savedSources = len(s.sources)
 	s.savedDownloads = len(s.downloads)
+	s.savedLocals = len(s.localRoots)
 	if v := s.viewer.Load(); v != nil {
 		v.protect(p)
 	}
-	return nil
 }
 
 func writeProfile(path string, data []byte) error {

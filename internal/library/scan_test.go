@@ -69,7 +69,7 @@ func TestOfflineScanOnlyTopLevelFoldersAndFinishBeforeShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	done, err := s.TaskProgress(id)
-	if err != nil || done.Status != "completed" || done.Result == nil || done.Result.Total != 1 || done.Result.New != 1 || !strings.Contains(strings.Join(done.Result.Warnings, " "), "EhViewer") {
+	if err != nil || done.Status != "completed" || done.Result == nil || done.Result.Total != 2 || done.Result.New != 2 || !strings.Contains(strings.Join(done.Result.Warnings, " "), "EhViewer") {
 		t.Fatal(done, err)
 	}
 	if _, err := s.StartScan(); err == nil {
@@ -77,8 +77,13 @@ func TestOfflineScanOnlyTopLevelFoldersAndFinishBeforeShutdown(t *testing.T) {
 	}
 	next := desktop(t, root)
 	page, err := next.Resume()
-	if err != nil || page.Total != 1 || page.Items[0].GID != "ehv:123" || page.Items[0].Title != "样本" || page.Items[0].Status != "pending" || page.Items[0].HasToken {
+	if err != nil || page.Total != 2 {
 		t.Fatal(page, err)
+	}
+	for _, book := range page.Items {
+		if book.Title != map[string]string{"ehv:123": "样本", "ehv:789": "789"}[book.GID] || book.Status != "pending" || book.HasToken {
+			t.Fatal(book)
+		}
 	}
 	if _, err := os.Stat(p.Export); !os.IsNotExist(err) {
 		t.Fatal("创建了导出库")

@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { Events } from '@wailsio/runtime'
 import App from './App.vue'
+import EHSync from './EHSync.vue'
 import AboutDialog from './AboutDialog.vue'
 import { startupMode } from './desktopMode'
 import DesktopToolbar from './DesktopToolbar.vue'
@@ -17,6 +18,8 @@ const mode = ref<Mode>()
 const prefs = useShelfPreferences()
 const started = ref(false)
 const organizerMounted = ref(false)
+const organizer = ref<InstanceType<typeof App>>()
+const syncOpen = ref(false)
 const restored = ref(false)
 let awaitingLocal = false
 const hasWorkspace = ref(false)
@@ -157,13 +160,13 @@ function forgotten() {
 
 <template>
   <div v-if="organizerMounted" v-show="mode === 'organize'" class="desktop">
-    <App @workspace="workspace" @restored="ready" @published="published">
+    <App ref="organizer" @workspace="workspace" @restored="ready" @published="published">
       <template #navigation><Navigation organizer @shelf="select(previous === 'remote')" @about="about = $event"/></template>
     </App>
   </div>
   <div class="desktop" :class="{ night: prefs.dark && mode !== 'organize' }">
     <div v-if="source" v-show="onShelf" class="shelf-container">
-      <ShelfView :key="source + revision" ref="shelf" :prefs="prefs" :source-key="source" :active="onShelf && !connect && !about"
+      <ShelfView :key="source + revision" ref="shelf" :prefs="prefs" :source-key="source" :active="onShelf && !connect && !about && !syncOpen"
                  @connect="connect = true" @organize="organize" @retry="select(remote, true)" @changed="revision++">
         <template #navigation>
           <Navigation :host="host" :remote="remote" :busy="busy" @organize="organize" @source="select" @connect="connect = true" @about="about = $event"/>
@@ -201,6 +204,8 @@ function forgotten() {
       </section>
       <p v-else class="m-auto text-sm" role="status">{{ remote ? '正在连接远程书库…' : '正在打开…' }}</p>
     </main>
+    <EHSync v-if="started" @received="organizer?.refreshSynced(); published()"
+            @exported="organizer?.refreshExport()" @dialog="syncOpen = $event"/>
     <AboutDialog v-if="about" :opener="about" @close="about = undefined"/>
     <ConnectionDialog v-if="connect" :host="host" @close="connect = false" @connected="connected" @forgotten="forgotten"/>
   </div>

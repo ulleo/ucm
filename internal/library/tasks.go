@@ -34,12 +34,17 @@ func (s *Service) TaskSeen(id string) bool {
 }
 
 var errRunning = errors.New("已有后台任务正在运行，请等待完成后重试。")
+var errEHBusy = errors.New("手机正在同步 EhViewer，请暂停或结束同步后重试。")
 
 // The worker owns writer from admission through cleanup. Reject writes
 // instead of queuing them against a possibly different library or record.
 func (s *Service) startTask(phase string, work func(*sql.DB, Paths, tasks.Report) (tasks.Result, error)) (string, error) {
 	if err := s.reserveWriter(); err != nil {
 		return "", err
+	}
+	if s.ehBatch.Load() != nil {
+		s.writer.Unlock()
+		return "", errEHBusy
 	}
 	if s.identity == nil {
 		s.writer.Unlock()

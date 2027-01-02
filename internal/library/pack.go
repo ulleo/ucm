@@ -38,6 +38,9 @@ func (s *Service) pack(gid string, disk packStorage) (*PackResult, error) {
 		return nil, err
 	}
 	defer s.writer.Unlock()
+	if s.ehBatch.Load() != nil {
+		return nil, errEHBusy
+	}
 	db, p, err := s.openLiveWriter()
 	if err != nil {
 		return nil, err

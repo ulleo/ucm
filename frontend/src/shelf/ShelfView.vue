@@ -91,7 +91,10 @@ const shown = computed(() => {
 
 function message(error: unknown) {
   const text = error instanceof Error ? error.message : String(error)
-  if (text.includes('书库已切换') && !disposed) emit('changed')
+  if (text.includes('书库已切换') && !disposed) {
+    openRequest++
+    emit('changed')
+  }
   return text
 }
 function notify(error: unknown) {
@@ -109,6 +112,7 @@ async function refresh() {
     const next = await catalog(props.sourceKey, data.value?.epoch)
     if (disposed || id !== refreshId) return
     if (data.value && next.scope !== data.value.scope) {
+      openRequest++
       emit('changed')
       return
     }
@@ -159,7 +163,7 @@ async function read(card: Card, member?: Member, page = 1, offset = 0, imageId =
       // A catalog only advertises registration. Recheck before choosing the
       // first readable chapter or jumping over an unavailable one.
       card = await detail(props.sourceKey, library.epoch, card.cardId, 'counts')
-      if (disposed || request !== openRequest || library !== data.value) return
+      if (disposed || request !== openRequest || library.scope !== data.value?.scope || library.epoch !== data.value.epoch) return
       const next = history(card).resume
       if (!next) {
         notify(card.members.find(m => m.reason)?.reason || '等待更新')

@@ -37,7 +37,21 @@ var viewerFiles = [...]string{"libraries.json", "remote.json", viewerAPK, viewer
 
 const desktopClientFile = "desktop-client.json"
 
-var viewerProfileFiles = append(viewerFiles[:], desktopClientFile)
+// Keep the immutable phone selection separate from the small per-book receipt
+// log. The inactive slot can be written before switching the log atomically.
+var syncFiles = [...]string{"eh-sync.json", "eh-selection-a.json", "eh-selection-b.json"}
+
+const ehTransactionFile = "eh-transaction.json"
+
+var viewerProfileFiles = append(append(viewerFiles[:], desktopClientFile, ehTransactionFile, ehExportFile), syncFiles[:]...)
+
+func (d *ViewerSettings) LoadEHSync(slot int) ([]byte, error) {
+	return d.load(syncFiles[slot])
+}
+
+func (d *ViewerSettings) SaveEHSync(slot int, data any) error {
+	return d.saveJSON(syncFiles[slot], data)
+}
 
 var errViewerDirectory = errors.New("远程阅读设置目录已更换。")
 
