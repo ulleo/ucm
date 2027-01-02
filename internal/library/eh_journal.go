@@ -128,44 +128,58 @@ func (s *Service) reserveEHJournal(tx *sql.Tx, p Paths, scope EHScope) (*ehJourn
 	if _, err := s.snapshot(p).check(filepath.Join(j.root.Name(), tmp)); err != nil {
 		return nil, err
 	}
-	f, err := j.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
+	if err := j.reserveFile(tmp, physical, scope.DatabaseID); err != nil {
 		return nil, err
-	}
-	owner, _ := viewerFileID(f)
-	info, err := f.Stat()
-	f.Close()
-	if err != nil || owner == "" {
-		return nil, errEHJournal
-	}
-	defer func() {
-		if entry, err := j.root.Lstat(tmp); err == nil && os.SameFile(info, entry) && entry.Size() == 0 && sameDirectory(j.root, j.root.Name()) {
-			_ = j.root.Remove(tmp)
-		}
-	}()
-	j.record = ehJournalRecord{Database: physical, DatabaseID: scope.DatabaseID, JournalID: owner}
-	if err := j.settings.saveJSON(ehTransactionFile, j.record); err != nil {
-		return nil, err
-	}
-	dir, err := j.root.Open(".")
-	if err != nil {
-		return nil, err
-	}
-	defer dir.Close()
-	if entry, err := j.root.Lstat(tmp); err != nil || !os.SameFile(info, entry) || !sameDirectory(j.root, j.root.Name()) {
-		return nil, errEHJournal
-	}
-	if err := ehRename(dir, dir, tmp, j.name, false); err != nil {
-		return nil, err
-	}
-	if data, err := j.fingerprint(); err != nil || len(data) > 0 {
-		return nil, errEHJournal
 	}
 	if err := prepareEHHeader(tx); err != nil {
 		return nil, err
 	}
 	ok = true
 	return j, nil
+}
+
+func (j *ehJournal) reserveFile(tmp, database, databaseID string) error {
+	f, err := j.root.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	owner, _ := viewerFileID(f)
+	info, err := f.Stat()
+	if err != nil || owner == "" {
+		return errEHJournal
+	}
+	defer func() {
+		if entry, err := j.root.Lstat(tmp); err == nil && os.SameFile(info, entry) && entry.Size() == 0 && sameDirectory(j.root, j.root.Name()) {
+			_ = j.root.Remove(tmp)
+		}
+	}()
+	j.record = ehJournalRecord{Database: database, DatabaseID: databaseID, JournalID: owner}
+	if err := j.settings.saveJSON(ehTransactionFile, j.record); err != nil {
+		return err
+	}
+	dir, err := j.root.Open(".")
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	if entry, err := j.root.Lstat(tmp); err != nil || !os.SameFile(info, entry) || !sameDirectory(j.root, j.root.Name()) {
+		return errEHJournal
+	}
+	if err := ehRename(dir, dir, tmp, j.name, false); err != nil {
+		return err
+	}
+	// NTFS may restore the last journal's creation time on rename. Take
+	// the final identity from the original handle and independently check
+	// the destination before recording it or letting SQLite write.
+	j.record.JournalID, _ = viewerFileID(f)
+	if data, err := j.fingerprint(); err != nil || len(data) > 0 {
+		return errEHJournal
+	}
+	if j.record.JournalID != owner {
+		return j.settings.saveJSON(ehTransactionFile, j.record)
+	}
+	return nil
 }
 
 // SQLite must update the database header when committing. Include that page

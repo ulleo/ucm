@@ -77,6 +77,7 @@ func ehRename(from, to *os.File, old, name string, directory bool) error {
 	}
 	rename.Length = uint32((len(dest) - 1) * 2)
 	copy(rename.Name[:], dest)
-	size := uint32(unsafe.Offsetof(rename.Name)) + rename.Length
+	// A one-digit GID still requires a full FILE_RENAME_INFORMATION buffer.
+	size := uint32(unsafe.Sizeof(rename))
 	return windows.NtSetInformationFile(handle, &io, (*byte)(unsafe.Pointer(&rename)), size, windows.FileRenameInformation)
 }
