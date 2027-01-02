@@ -14,7 +14,8 @@ import (
 	"github.com/ulleo/ucm/internal/tasks"
 )
 
-func TestSwitchAndRestore(t *testing.T) {
+func isolatedHome(t *testing.T) (string, string) {
+	t.Helper()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	check(t, err)
 	for _, key := range []string{"HOME", "APPDATA", "USERPROFILE", "LOCALAPPDATA", "XDG_CONFIG_HOME"} {
@@ -25,6 +26,11 @@ func TestSwitchAndRestore(t *testing.T) {
 	if rel, err := filepath.Rel(home, config); err != nil || !filepath.IsLocal(rel) {
 		t.Fatal("需要隔离的临时用户配置目录")
 	}
+	return home, config
+}
+
+func TestSwitchAndRestore(t *testing.T) {
+	home, config := isolatedHome(t)
 	root := filepath.Join(home, "sample")
 	check(t, os.Mkdir(root, 0700))
 	seed(t, root)
@@ -53,7 +59,7 @@ func TestSwitchAndRestore(t *testing.T) {
 	organize(t, open(), root)
 	if launch {
 		launchDesktop(t, home, 2)
-		checkLaunches(t, home)
+		checkLaunches(t, home, 2)
 	}
 	reopened := open()
 	resumeWork(t, reopened, root)

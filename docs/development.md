@@ -69,9 +69,9 @@ node package.mjs --test -count=1 ./...
 | macOS | `EHV_TEST_LAUNCH=1 go test -count=1 ./acceptance` |
 | Windows PowerShell | `cmd.exe /c "set EHV_TEST_LAUNCH=1&& go test -count=1 ./acceptance"` |
 
-[启动测试](../acceptance/launch_test.go)在导入和整理后各启动一次应用。每次至少运行 10 秒，检查界面成功调用 `Resume` 并正常退出，再核对启动日志和系统版本字段。macOS 另查签名和最低系统版本，Windows 另查本进程的可见主窗口。
+[启动测试](../acceptance/launch_test.go)在导入和整理后各启动一次应用。每轮等本次启动的 WebView 成功调用 `Resume` 再请求退出，最后核对启动日志和系统版本字段。macOS 另查签名和最低系统版本，Windows 另查本进程的可见主窗口。只需验收一次启动和 Viewer 端口时，在上面的命令中为 `go test` 加上 `-run ^TestDesktopSmoke$`。
 
-[Windows 验收](../acceptance/launch_windows_test.go)每轮启动前记下日志位置。主窗口可见时 WebView2 可能还在恢复。启动满 10 秒后，等新增的完整日志行出现 `app_start` 和同会话的 `Resume/ok`、本进程主窗口可见，再请求关闭。启动等待合计最多 75 秒，退出另限 30 秒。恢复报错、超时或提前退出时报告轮次和失败阶段。用 [TestWaitForRestore](../acceptance/launch_ready_test.go) 验证迟到的日志、旧会话、错误和超时，用开启启动验收的 `TestSwitchAndRestore` 验证实际应用。
+[Windows 验收](../acceptance/launch_windows_test.go)和 [macOS 验收](../acceptance/launch_unix_test.go)在每轮启动前记下日志位置。只认新增完整日志行中的 `app_start` 和同会话的 `Resume/ok`，避免在界面就绪前按固定时间关窗。启动等待最多 65 秒，退出另限 30 秒。恢复报错、超时或提前退出时报告轮次和失败阶段。用 [TestWaitForRestore](../acceptance/launch_ready_test.go) 验证迟到的日志、旧会话、错误和超时，用开启启动验收的 `TestSwitchAndRestore` 验证实际应用。
 
 两次启动共用隔离的 `APPDATA/ucm.exe`。主进程退出后 WebView2 仍可能写入。Go 清理临时目录前先清理这个目录，仅对目录非空、共享冲突和拒绝访问每 100 毫秒重试，最长 5 秒。持续占用和其他错误会让验收失败。用 `TestWebViewProfileCleanup` 验证重试边界。
 
@@ -109,17 +109,17 @@ go test ./internal/library -run '^$' -bench '^BenchmarkBatchPackLargePages$' -be
 | --- | --- | --- |
 | [Checks](../.github/workflows/checks.yml) | 每次推送 | Linux 上配置 JDK 21，执行[发布检查规则测试](../.github/scripts/main-tests.test.mjs)、前端测试与构建，运行 `./internal/...` 和 `./acceptance` 的 Go 测试和静态检查 |
 | [Viewer](../.github/workflows/viewer.yml) | 改动 `viewer/**`、`viewer-*`、`.github/workflows/viewer*.yml` 或 `version.mjs` | 一次 Gradle 调用运行单元测试、编译设备测试、构建未签名 Release APK。日常与手动运行均不分发 APK，也不在模拟器执行设备测试 |
-| [Desktop](../.github/workflows/desktop.yml) | 仅改动 `viewer/**`、`viewer-*`、`.github/workflows/viewer*.yml`、`README.md` 或 `docs/**` 时跳过 | 默认在 Intel Mac 和 Windows 上并行测试和构建。先运行 `TestSwitchAndRestore` 验收真实应用，再跳过该用例运行其余原生测试。一端失败时另一端继续，发布仍要求两端都通过。日常和手动构建都跳过内嵌 Viewer 作业 |
+| [Desktop](../.github/workflows/desktop.yml) | 仅改动 `viewer/**`、`viewer-*`、`.github/workflows/viewer*.yml`、`README.md` 或 `docs/**` 时跳过 | 默认在 Intel Mac 和 Windows 上并行构建。每个平台只执行一次 [TestDesktopSmoke](../acceptance/desktop_smoke_test.go)，验收应用启动和 Viewer 服务端口。一端失败时另一端继续，发布要求两端都通过。日常和手动构建都跳过内嵌 Viewer 作业 |
 
 两端日常构建可并行，改动共用的 `version.mjs` 会同时验证两端。每个工作流收到新的 `main` 推送时取消被取代的日常运行。手动任务和分支重跑按运行编号隔离，标签发布共用独立并发组。
 
-手动运行 `gh workflow run desktop.yml --ref 分支名` 默认使用 `native`，可按架构下载[开发版安装包](#安装包与校验)，产物名含提交号。Windows 使用 `windows-2025-vs2026`。手动原生构建时 Windows 在独立临时工作库中连续验收三轮，每轮启动、关闭、重开，共六次启动。每轮都须通过。日常推送和标签构建各验收一轮。需要验证 Android 时另行运行 Viewer。
+手动运行 `gh workflow run desktop.yml --ref 分支名` 默认使用 `native`，可按架构下载[开发版安装包](#安装包与校验)，产物名含提交号。Windows 使用 `windows-2025-vs2026`。手动、主分支和标签构建都只在隔离的空工作库中启动一次打包应用，等界面就绪后正常退出。验收进程另用同一套 Viewer 服务在 `127.0.0.1` 开临时端口，使用临时根证书验证 HTTPS 和 `POST /v1/hello` 的兼容响应。打包应用本身仍默认关闭远程阅读。前端和通用 Go 测试由 Checks 执行，Android 由 Viewer 验证。
 
-**Mac 集中打包试验**　手动运行 `gh workflow run desktop.yml --ref 分支名 -f build_mode=mac-cross` 选择 ARM64 Mac，`build_mode=mac-cross-intel` 选择 Intel Mac。选项仅影响本次试验，独立于原生构建的仓库变量。一台 Mac 复用同一份前端产物，制作两种 DMG，并用[固定版本的 Zig](../.github/scripts/cross-windows.sh) 交叉编译 Windows x64 ZIP 和独立验收程序。Windows 作业核对两份文件的 SHA-256，解压后直接运行验收，覆盖 WebP、两次启动和工作库恢复。开发版 ZIP 在 `trial-windows-<提交号>` 产物中，验收程序放在 ZIP 外。试验不签发 Viewer、不发布，也不能替代主分支的原生完整测试。对照时分别记录 Mac 排队、编译和 Windows 验收耗时。
+**Mac 集中打包试验**　手动运行 `gh workflow run desktop.yml --ref 分支名 -f build_mode=mac-cross` 选择 ARM64 Mac，`build_mode=mac-cross-intel` 选择 Intel Mac。选项仅影响本次试验，独立于原生构建的仓库变量。一台 Mac 复用同一份前端产物，制作两种 DMG，并用[固定版本的 Zig](../.github/scripts/cross-windows.sh) 交叉编译 Windows x64 ZIP 和独立验收程序。Windows 作业核对两份文件的 SHA-256，解压后直接运行验收，覆盖单次启动和 Viewer 服务端口。开发版 ZIP 在 `trial-windows-<提交号>` 产物中，验收程序放在 ZIP 外。试验不签发 Viewer、不发布，也不能替代主分支的原生验收。对照时分别记录 Mac 排队、编译和 Windows 验收耗时。
 
 **标签复用源码测试**　[发布前检查](../.github/scripts/main-tests.mjs)按[发布范围](#选择发布方式)核对本仓库 `main` 上同一完整提交号的推送或手动运行。按最近更新时间取每个工作流的结果，排除集中打包试验。缺少成功运行、对应平台或必需步骤时，在签名前停止。路径过滤导致漏跑时，在该提交仍为 `main` 最新提交时手动补跑，再继续发布。修改步骤名称时同步核对检查脚本，执行 `node --test .github/scripts/main-tests.test.mjs`。
 
-Desktop 和 Viewer 完整验证通过后记录[测试环境](../.github/scripts/test-environment.mjs)。同一提交固定工作流和依赖锁文件，标签另对照平台、架构、运行器镜像、Node、Java 和桌面端的 Go 与 C 编译器版本。只有匹配的作业能跳过重复的前端、Go 或 Viewer 源码测试。记录过期、缺失、重复或环境变化时在对应平台补测。标签仍按正式配置构建，桌面每个平台都验证实际程序的启动、重开、版本和旧库恢复。签名、内嵌内容、安装包校验始终保留。
+Viewer 完整验证通过后记录[测试环境](../.github/scripts/test-environment.mjs)。同一提交的发布标签对照平台、架构、运行器镜像、Node 和 Java 版本，仅在匹配时复用 Viewer 源码测试。记录过期、缺失、重复或环境变化时补测。桌面每个平台都实际启动正式构建并检查服务端口，保留版本、签名、内嵌内容和安装包校验。
 
 **Mac 运行器**　为降低 ARM64 托管机容量不足导致的排队超时风险，原生并行构建默认使用 `macos-26-intel`。需要改用 Apple 芯片时，将仓库 Actions 变量 `UCM_MACOS_INTEL` 设为 `false` 使用 `macos-latest`。每次只用一台 Mac，实际启动验收覆盖本机架构，另一架构交叉编译。两种 DMG 都做架构、签名和镜像校验。切换平台后须在所选平台上通过同一提交的主分支检查，发布完成前保持设置一致。
 
@@ -159,7 +159,7 @@ macOS 分开存储系统版本和构建号。Windows 将两者组成四段数字
 
 ### 安装包与校验
 
-手动运行 Desktop 或推送桌面版本标签，会生成 Apple 芯片和 Intel 各一份 DMG，以及一份 Windows x64 ZIP。macOS 的启动和重开测试仅在构建机原生架构上运行。`package.mjs` 总写入 `build/ucm.app`，因此先封装验收过的本机应用，再复用前端产物交叉编译另一架构。
+手动运行 Desktop 或推送桌面版本标签，会生成 Apple 芯片和 Intel 各一份 DMG，以及一份 Windows x64 ZIP。macOS 的启动测试仅在构建机原生架构上运行。`package.mjs` 总写入 `build/ucm.app`，因此先封装验收过的本机应用，再复用前端产物交叉编译另一架构。
 
 - macOS 用 `lipo -archs` 核对单一架构。`arm64` 对应 Apple 芯片，Go 的 `amd64` 对应 Intel 的 `x86_64` 和文件名中的 `x64`。用 `codesign --verify --strict` 验证签名，`hdiutil verify` 验证各自的镜像。仅 `hdiutil create` 明确返回 `Resource busy` 时，依次等 3 秒、6 秒重试创建。签名、校验或其他错误立即失败。集中打包试验在制作 DMG 前先上传 Windows 文件，镜像失败时仍可验收该 ZIP，整轮仍判失败。
 - Windows 解压 ZIP，比对可执行文件、许可证和 libwebp 许可文件的摘要。

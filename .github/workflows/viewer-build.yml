@@ -12,8 +12,6 @@ name: Build Viewer
       UCM_VIEWER_KEY_PASSWORD:
         required: false
     outputs:
-      tested:
-        value: ${{ jobs.viewer.outputs.tested }}
       tag_object:
         value: ${{ jobs.viewer.outputs.tag_object }}
       latest:
@@ -37,7 +35,6 @@ jobs:
     env:
       UCM_VIEWER_CERT_SHA256: ${{ vars.UCM_VIEWER_CERT_SHA256 }}
     outputs:
-      tested: ${{ steps.main.outputs.tested }}
       tag_object: ${{ steps.history.outputs.tag_object }}
       desktop: ${{ steps.history.outputs.desktop }}
       latest: ${{ steps.history.outputs.latest }}

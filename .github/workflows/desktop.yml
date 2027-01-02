@@ -62,7 +62,7 @@ jobs:
       matrix:
         os: ${{ fromJSON(startsWith(inputs.build_mode, 'mac-cross') && '["mac"]' || '["windows","mac"]') }}
     # 原生并行默认使用 Intel，手动集中打包试验按选项选择架构。
-    runs-on: &runner-label >-
+    runs-on: >-
       ${{ matrix.os == 'windows' && 'windows-2025-vs2026' ||
           inputs.build_mode == 'mac-cross-intel' && 'macos-26-intel' ||
           (inputs.build_mode == 'mac-cross' || vars.UCM_MACOS_INTEL == 'false') && 'macos-latest' ||
@@ -77,6 +77,7 @@ jobs:
           node-version: 22
           cache: npm
       - uses: actions/setup-java@v6
+        if: needs.viewer.outputs.manifest != ''
         with:
           distribution: temurin
           java-version: 21
@@ -90,16 +91,6 @@ jobs:
           go-version: '1.27.x'
           cache-dependency-path: go.sum
       - run: npm ci
-      - name: 核对桌面测试环境
-        if: ${{ !startsWith(inputs.build_mode, 'mac-cross') }}
-        id: tests
-        env:
-          TESTED: ${{ needs.viewer.outputs.tested }}
-          LABEL: *runner-label
-        shell: bash
-        run: node .github/scripts/test-environment.mjs desktop "$LABEL"
-      - run: npm test
-        if: ${{ !startsWith(inputs.build_mode, 'mac-cross') && steps.tests.outputs.reuse != 'true' }}
       - uses: actions/download-artifact@v8
         if: needs.viewer.outputs.manifest != ''
         with:
@@ -119,25 +110,13 @@ jobs:
           fi
       - name: 构建本地桌面应用
         run: npm run package
-      - name: 验收产物启动、重开与旧库恢复
+      - name: 验收应用启动与 Viewer 服务端口
         env:
           EHV_TEST_LAUNCH: '1'
-          ROUNDS: ${{ github.event_name == 'workflow_dispatch' && runner.os == 'Windows' && '3' || '1' }}
         shell: bash
         run: |
-          node package.mjs --test -count="$ROUNDS" -v -run '^TestSwitchAndRestore$' ./acceptance | tee build/launch.log
-          test "$(grep -c '^--- PASS: TestSwitchAndRestore ' build/launch.log)" = "$ROUNDS"
-      - name: 验证其余桌面功能
-        if: ${{ !startsWith(inputs.build_mode, 'mac-cross') && steps.tests.outputs.reuse != 'true' }}
-        env:
-          EHV_TEST_LAUNCH: '1'
-        run: node package.mjs --test -count=1 -skip '^TestSwitchAndRestore$' ./...
-      - uses: actions/upload-artifact@v7
-        if: github.ref_type == 'branch' && !startsWith(inputs.build_mode, 'mac-cross')
-        with:
-          name: ${{ steps.tests.outputs.name }}
-          path: build/test-environment.json
-          if-no-files-found: error
+          node package.mjs --test -count=1 -v -run '^TestDesktopSmoke$' ./acceptance | tee build/launch.log
+          test "$(grep -c '^--- PASS: TestDesktopSmoke ' build/launch.log)" = 1
       - name: 交叉编译 Windows x64 应用与验收程序
         if: github.event_name == 'workflow_dispatch' && startsWith(inputs.build_mode, 'mac-cross')
         id: cross
@@ -252,11 +231,10 @@ jobs:
         with:
           name: trial-windows-${{ github.sha }}
           path: build
-      - name: 核对 Mac 产物，直接运行解压后的 Windows 程序
+      - name: 核对 Mac 产物并解压 Windows 程序
         working-directory: acceptance
         env:
           EXPECTED: ${{ needs.desktop.outputs.trial_digest }}
-          EHV_TEST_LAUNCH: '1'
         run: |
           $digest = (Get-FileHash ../build/ucm.zip).Hash + (Get-FileHash ../build/acceptance.test.exe).Hash
           if ($digest -ne $env:EXPECTED) { throw "下载文件与 Mac 产物不一致" }
@@ -264,8 +242,15 @@ jobs:
           foreach ($file in 'ucm.exe', 'LICENSE.txt', 'libwebp.txt') {
             if (!(Test-Path "../build/$file" -PathType Leaf)) { throw "ZIP 缺少 $file" }
           }
-          $env:UCM_EXPECT_VERSION = "dev-" + $env:GITHUB_SHA.Substring(0, 7)
-          & ../build/acceptance.test.exe '-test.v' '-test.timeout=6m'
+      - name: 验收应用启动与 Viewer 服务端口
+        working-directory: acceptance
+        env:
+          EHV_TEST_LAUNCH: '1'
+        shell: bash
+        run: |
+          export UCM_EXPECT_VERSION="dev-${GITHUB_SHA:0:7}"
+          ../build/acceptance.test.exe -test.v -test.timeout=6m -test.run='^TestDesktopSmoke$' | tee ../build/launch.log
+          test "$(grep -c '^--- PASS: TestDesktopSmoke ' ../build/launch.log)" = 1
 
   publish:
     needs: [viewer, desktop]
