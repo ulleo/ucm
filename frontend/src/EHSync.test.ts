@@ -29,7 +29,7 @@ beforeEach(() => {
   call.mockReset().mockResolvedValueOnce({ ...selection, books: undefined }).mockResolvedValue(selection)
   panel = mount(EHSync)
 })
-afterEach(() => { panel.unmount(); vi.unstubAllGlobals(); vi.useRealTimers() })
+afterEach(() => { panel.unmount(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.useRealTimers() })
 
 it('请求只显示提示，确认时绑定所看的批次，重开从远程阅读设置找回', async () => {
   await flushPromises()
@@ -252,19 +252,24 @@ it('接收确认时显示可见的待同步、仅建档和补回原件缩略图'
   expect(panel.get('footer .primary').attributes('disabled')).toBeUndefined()
 })
 
-it('只轮询尚未就绪的可见缩略图，缺图不重试，移出视野后忽略迟到结果', async () => {
+async function openWithPendingCover(firstCover: string) {
   const show = observeCovers()
   let resolve!: (covers: Record<string, string>) => void
   const delayed = new Promise<Record<string, string>>(done => { resolve = done })
   call.mockImplementation(async (method: string, _batch: string, gids: string[]) => {
     if (!method.endsWith('.EHPhoneCovers')) return selection
-    if (gids.includes('11')) return { '11': '' }
+    if (gids.includes('11')) return { '11': firstCover }
     return gids.length ? delayed : {}
   })
   await flushPromises()
   await click('核对清单')
   await show('11', '33')
   await vi.advanceTimersByTimeAsync(1000)
+  return { show, resolve }
+}
+
+it('只轮询尚未就绪的可见缩略图，缺图不重试，移出视野后忽略迟到结果', async () => {
+  const { show, resolve } = await openWithPendingCover('')
   expect(phoneCalls()).toEqual([[selection.batch, ['11', '33']], [selection.batch, ['33']]])
   await show('11')
   expect(phoneCalls().at(-1)).toEqual([selection.batch, []])
@@ -275,6 +280,28 @@ it('只轮询尚未就绪的可见缩略图，缺图不重试，移出视野后�
   await show('11', '33')
   expect(phoneCalls().at(-2)).toEqual([selection.batch, ['33']])
   expect(panel.get('li img').attributes('src')).toBe(phoneCover)
+})
+
+it('页面隐藏时撤回手机缩略图请求，恢复后只补取仍可见且未加载的图', async () => {
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false)
+  const { show, resolve } = await openWithPendingCover(phoneCover)
+  expect(phoneCalls().at(-1)).toEqual([selection.batch, ['33']])
+  hidden.mockReturnValue(true)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await flushPromises()
+  expect(phoneCalls().at(-1)).toEqual([selection.batch, []])
+  resolve({ '33': phoneCover })
+  await show('11', '33')
+  await vi.advanceTimersByTimeAsync(2000)
+  expect(panel.findAll('li img')).toHaveLength(1)
+  hidden.mockReturnValue(false)
+  document.dispatchEvent(new Event('visibilitychange'))
+  await flushPromises()
+  await show('11')
+  expect(phoneCalls()).toHaveLength(3)
+  await show('11', '33')
+  expect(phoneCalls().at(-2)).toEqual([selection.batch, ['33']])
+  expect(panel.findAll('li img')).toHaveLength(2)
 })
 
 it('换批或关闭确认页时撤回请求，同一 GID 不复用旧批次的结果，接收成功后改取电脑图', async () => {

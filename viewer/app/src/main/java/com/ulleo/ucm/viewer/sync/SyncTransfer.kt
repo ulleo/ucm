@@ -7,6 +7,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -100,17 +101,15 @@ internal suspend fun waitForApproval(
 ): SyncReport {
     val selected by lazy { view.books.filter { it.transfer && it.gid in view.selected }.associateBy { it.gid } }
     var report = first
-    var requested = emptyList<String>()
-    var worker: Deferred<Map<String, String>>? = null
+    val workers = mutableMapOf<String, Deferred<String>>()
     try {
         while (report.state == "waiting") {
             val visible = report.coverGids
             val ids = visible.take(8).distinct().filter { it in selected }
-            if (ids != requested) {
-                worker?.cancel()
-                requested = ids
-                worker = if (ids.isEmpty()) null else scope.async(coverIO) {
-                    ids.associateWith { gid ->
+            for (gid in workers.keys - ids) workers.remove(gid)?.cancel()
+            for (gid in ids) {
+                workers.getOrPut(gid) {
+                    scope.async(coverIO) {
                         ensureActive()
                         try {
                             val jpeg = read(selected.getValue(gid)) { ensureActive() }
@@ -124,17 +123,17 @@ internal suspend fun waitForApproval(
                     }
                 }
             }
-            val pending = worker
-            val covers = if (pending == null) {
-                delay(1400)
-                emptyMap()
-            } else withTimeoutOrNull(1400) { pending.await() }.orEmpty()
+            // Keep a single decoder, but deliver completed rows on each poll.
+            // A slow row that stays visible keeps its original read in flight.
+            if (workers.isEmpty()) delay(1400)
+            else withTimeoutOrNull(1400) { workers.values.awaitAll() }
+            val covers = workers.filterValues { it.isCompleted }.mapValues { it.value.await() }
             report = poll(covers)
             if (covers.isNotEmpty() && report.state == "waiting" && report.coverGids == visible) delay(1400)
         }
         return report
     } finally {
-        worker?.cancel()
+        workers.values.forEach { it.cancel() }
     }
 }
 
